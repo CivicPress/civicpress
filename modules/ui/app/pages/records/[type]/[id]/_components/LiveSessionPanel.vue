@@ -47,6 +47,17 @@ const pickLive = (list: BroadcastSession[]) =>
   list.find((s) => FINALIZING.includes(s.status)) ??
   null;
 
+// The recording did not survive: the device lost it (restart, crash, power)
+// before it was stopped. True when the record's most recent session failed —
+// so it also shows after a reload, and clears once a new recording starts.
+const interrupted = ref(false);
+const latestFailed = (list: BroadcastSession[]) => {
+  const latest = [...list].sort((a, b) =>
+    (b.createdAt ?? '').localeCompare(a.createdAt ?? '')
+  )[0];
+  return latest?.status === 'failed';
+};
+
 const busy = ref(false);
 const stopBusy = ref(false);
 // Stays on screen until the next confirmed switch: the operator must not be
@@ -59,7 +70,9 @@ const switchVisibility = async (next: SessionVisibility) => {
   if (!current) return;
   busy.value = true;
   try {
-    session.value = await bb.setSessionVisibility(current.id, next);
+    const updated = await bb.setSessionVisibility(current.id, next);
+    answers += 1;
+    session.value = updated;
     switchError.value = '';
     toast.add({
       title: t('common.success'),
@@ -71,6 +84,13 @@ const switchVisibility = async (next: SessionVisibility) => {
     });
   } catch (err: unknown) {
     console.error('Visibility change failed:', err);
+    // 409: the device answered that it is not recording this session. That is
+    // not "try again" — re-read the session, which the server has now failed.
+    if ((err as { status?: number })?.status === 409) {
+      answers += 1;
+      await load().catch(() => undefined);
+      if (!session.value) return;
+    }
     switchError.value =
       visibility.value === 'in_camera'
         ? t('settings.broadcastBox.live.notConfirmedStillInCamera')
@@ -92,7 +112,9 @@ const stop = async () => {
   if (!current) return;
   stopBusy.value = true;
   try {
-    session.value = await bb.stopSession(current.id);
+    const stopped = await bb.stopSession(current.id);
+    answers += 1;
+    session.value = stopped;
     toast.add({
       title: t('common.success'),
       description: t('settings.broadcastBox.sessionStopped'),
@@ -112,17 +134,24 @@ const pollFailures = ref(0);
 // Polling gave up: what is on screen may no longer match the device.
 const stale = computed(() => pollFailures.value >= MAX_POLL_FAILURES);
 
+// Bumped whenever a switch or stop gets its answer from the server. A session
+// list requested BEFORE that answer is older than it, and must not overwrite
+// it — otherwise the banner could briefly show the state before the switch.
+let answers = 0;
+
 const load = async () => {
   const hadSession = !!session.value;
+  const asOf = answers;
   const list = await bb.listSessionsForRecord(props.recordId);
-  // A switch or stop that started while this request was in flight wins.
-  if (busy.value || stopBusy.value) return;
+  if (asOf !== answers) return;
   session.value = pickLive(list);
+  interrupted.value = !session.value && latestFailed(list);
   pollFailures.value = 0;
   if (hadSession && !session.value) emit('ended');
 };
 
 const poll = async () => {
+  // Not while a switch is in flight: its answer is newer than a poll's.
   if (!session.value || busy.value || stopBusy.value || stale.value) return;
   try {
     await load();
@@ -173,7 +202,20 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <UCard v-if="session" class="overflow-visible" data-testid="live-session">
+  <UAlert
+    v-if="interrupted"
+    :title="t('settings.broadcastBox.live.interrupted')"
+    :description="t('settings.broadcastBox.live.interruptedHelp')"
+    color="error"
+    variant="solid"
+    icon="i-lucide-circle-x"
+    data-testid="live-interrupted"
+  />
+  <UCard
+    v-else-if="session"
+    class="overflow-visible"
+    data-testid="live-session"
+  >
     <template #header>
       <div class="flex items-center justify-between gap-3">
         <div class="min-w-0">

@@ -211,3 +211,50 @@ headless Chromium: log in, full load of `/settings/broadcast-box` → stays ther
 Steps 4–9 are unblocked. Please do not start a recording you care about without
 saying so first — and the build session will not restart the appliance without
 checking for one.
+
+## Update — a recording the device has lost (2026-12-11, build session)
+
+Both proposals from the reply above are now built.
+
+- **The server notices.** Each device status report names the session the device
+  is recording. If a device keeps disowning a session CivicPress holds as
+  `recording` for 25 s (two consecutive reports — devices report every 30 s),
+  the session is marked `failed` ("Recording interrupted…") and a
+  `session.interrupted` device event is logged. A single stale report never does
+  it, and a later matching report resets the clock.
+  (`SessionController.reconcileWithDeviceReport`, called from the device room's
+  status handling.)
+- **A switch that hits a lost session says so.** `ERR_SESSION_NOT_ACTIVE` from
+  the device fails the session at once and the visibility endpoint answers
+  **409** `{ error.code: "SESSION_LOST_ON_DEVICE" }` instead of 502.
+- **The panel shows it.** When the record's most recent session is `failed`, the
+  panel is a red **Recording interrupted** notice with no controls — also after
+  a reload — until a new recording starts on that record.
+- Also fixed in the panel: a slow poll could briefly overwrite the answer to a
+  switch with the state from before it.
+
+### Test users for the next pass
+
+Three accounts exist on the test instance for the permission checks. Their
+passwords are not recorded here — the maintainer has them.
+
+| User            | Expect on a live session page               |
+| --------------- | ------------------------------------------- |
+| `test-clerk`    | Full controls; can start sessions           |
+| `test-observer` | Status banner only, no buttons              |
+| `test-public`   | Cannot open the draft session record at all |
+
+Note for whoever deploys: on that instance the `clerk` role had **no**
+BroadcastBox permissions and no `records:view_unpublished` (its `roles.yml`
+predates both), so a clerk could not have opened the page a new session lands
+on. The shipped defaults grant them; older instances need their `roles.yml`
+brought up to date.
+
+### Added steps for the browser pass
+
+10. As `test-observer`, open a live session: banner, no buttons.
+11. As `test-public`, open the same URL: no access to the record.
+12. As `test-clerk`: start a session, go in camera, resume, stop.
+13. Interruption (coordinate with the maintainer first — it needs the
+    appliance's service restarted mid-recording): within about a minute the
+    panel becomes **Recording interrupted**; reload — it still says so.

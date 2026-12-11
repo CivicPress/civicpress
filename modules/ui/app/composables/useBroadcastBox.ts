@@ -50,6 +50,8 @@ export interface BroadcastSession {
     | 'failed';
   startedAt?: string;
   stoppedAt?: string;
+  /** Why the session failed, when `status` is `failed`. */
+  error?: string;
   metadata?: Record<string, unknown> & { visibility?: SessionVisibilityState };
   createdAt: string;
   updatedAt: string;

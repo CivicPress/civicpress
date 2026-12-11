@@ -769,7 +769,9 @@
         "finalizing": "Finalisation de l'enregistrement",
         "finalizingHelp": "L'appareil téléverse l'enregistrement. La vidéo et la transcription apparaîtront ici une fois le traitement terminé.",
         "stale": "Connexion au serveur perdue — cet état n'est peut-être plus à jour.",
-        "openLive": "Ouvrir les contrôles en direct"
+        "openLive": "Ouvrir les contrôles en direct",
+        "interrupted": "Enregistrement interrompu",
+        "interruptedHelp": "L'appareil a cessé d'enregistrer cette séance avant qu'elle soit terminée (redémarrage ou séance perdue). Rien n'est enregistré en ce moment. Démarrez une nouvelle séance pour continuer."
       }
     },
     "title": "Paramètres",

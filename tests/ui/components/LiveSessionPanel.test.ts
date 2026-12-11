@@ -54,8 +54,9 @@ const calls = (url: string) =>
 const stubs = {
   UCard: { template: '<div><slot name="header" /><slot /></div>' },
   UAlert: {
-    props: ['title'],
-    template: '<div class="alert">{{ title }}<slot name="footer" /></div>',
+    props: ['title', 'description'],
+    template:
+      '<div class="alert">{{ title }} {{ description }}<slot name="footer" /></div>',
   },
   UButton: { template: '<button><slot /></button>' },
   UModal: {
@@ -227,5 +228,88 @@ describe('LiveSessionPanel', () => {
     await flushPromises();
     expect(w.emitted('ended')).toHaveLength(1);
     expect(w.find('[data-testid="live-session"]').exists()).toBe(false);
+  });
+  it('says the recording was interrupted when the device answers that it has no such session', async () => {
+    const w = mountPanel();
+    await flushPromises();
+
+    // The server fails the session and answers 409; a re-read then shows it.
+    onVisibility = () => {
+      list = [{ ...recording, status: 'failed', createdAt: '2026-01-01' }];
+      return Promise.reject({ status: 409 });
+    };
+    await w.find('[data-testid="go-in-camera"]').trigger('click');
+    await flushPromises();
+
+    expect(w.find('[data-testid="live-interrupted"]').exists()).toBe(true);
+    // No controls, and no "try again" for something that cannot succeed.
+    expect(w.find('[data-testid="live-session"]').exists()).toBe(false);
+    expect(w.find('[data-testid="live-switch-error"]').exists()).toBe(false);
+    expect(w.emitted('ended')).toHaveLength(1);
+  });
+
+  it('shows the interruption when a poll finds the session failed', async () => {
+    const w = mountPanel();
+    await flushPromises();
+
+    list = [{ ...recording, status: 'failed', createdAt: '2026-01-01' }];
+    await vi.advanceTimersByTimeAsync(5000);
+    await flushPromises();
+    expect(w.find('[data-testid="live-interrupted"]').exists()).toBe(true);
+    expect(w.find('[data-testid="go-in-camera"]').exists()).toBe(false);
+  });
+
+  it('still shows the interruption after a reload, until a new recording starts', async () => {
+    list = [{ ...recording, status: 'failed', createdAt: '2026-01-01' }];
+    const w = mountPanel();
+    await flushPromises();
+    expect(w.find('[data-testid="live-interrupted"]').exists()).toBe(true);
+    w.unmount();
+
+    list = [
+      { ...recording, status: 'failed', createdAt: '2026-01-01' },
+      { ...recording, id: 'sess-2', createdAt: '2026-01-02' },
+    ];
+    const again = mountPanel();
+    await flushPromises();
+    expect(again.find('[data-testid="live-interrupted"]').exists()).toBe(false);
+    expect(again.find('[data-testid="live-session"]').exists()).toBe(true);
+  });
+
+  it('does not show an old interruption on a record whose latest recording completed', async () => {
+    list = [
+      { ...recording, status: 'failed', createdAt: '2026-01-01' },
+      {
+        ...recording,
+        id: 'sess-2',
+        status: 'complete',
+        createdAt: '2026-01-02',
+      },
+    ];
+    const w = mountPanel();
+    await flushPromises();
+    expect(w.find('[data-testid="live-interrupted"]').exists()).toBe(false);
+  });
+
+  it('never lets a slow poll overwrite the answer to a switch', async () => {
+    const w = mountPanel();
+    await flushPromises();
+
+    // A poll goes out and its (pre-switch) answer is held back…
+    let releasePoll: (v: unknown) => void = () => {};
+    civicApiMock.mockImplementationOnce(
+      () => new Promise((resolve) => (releasePoll = resolve))
+    );
+    await vi.advanceTimersByTimeAsync(5000);
+
+    // …the operator goes in camera and the device confirms…
+    await w.find('[data-testid="go-in-camera"]').trigger('click');
+    await flushPromises();
+    expect(visibilityText(w)).toContain('settings.broadcastBox.live.inCamera');
+
+    // …then the stale poll finally lands, still saying "public".
+    releasePoll({ success: true, sessions: [recording] });
+    await flushPromises();
+    expect(visibilityText(w)).toContain('settings.broadcastBox.live.inCamera');
   });
 });

@@ -33,9 +33,35 @@ export class VisibilityNotConfirmedError extends Error {
   }
 }
 
+/**
+ * The device says it is not recording this session (it restarted, crashed or
+ * otherwise lost it). The session has been marked `failed`; retrying the
+ * operation cannot succeed.
+ */
+export class SessionLostOnDeviceError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SessionLostOnDeviceError';
+  }
+}
+
+/**
+ * How long a device must keep reporting that it is not recording a session
+ * CivicPress holds as `recording` before that session is declared interrupted.
+ * Devices report every 30 s, so this takes two consecutive reports: one stale
+ * report (built just before `start_session` landed, delivered just after) can
+ * never end a healthy recording's row.
+ */
+export const DEVICE_LOSS_GRACE_MS = 25_000;
+
+const INTERRUPTED_ON_DEVICE =
+  'Recording interrupted: the device is no longer recording this session';
+
 export class SessionController {
   private sessionModel: BroadcastSessionModel;
   private deviceEventModel: DeviceEventModel;
+  /** Session id → when the device was first seen NOT recording it. */
+  private missingOnDeviceSince = new Map<string, number>();
 
   constructor(
     private deviceManager: DeviceManager,
@@ -489,6 +515,13 @@ export class SessionController {
       source: userId !== undefined ? { type: 'user', userId } : { type: 'api' },
     });
     if (!result?.success) {
+      // The device answered, and its answer is that it has no such session.
+      // That is not "try again" — the recording is gone. Say so, and stop
+      // showing a recording that is not happening.
+      if (result?.errorCode === 'ERR_SESSION_NOT_ACTIVE') {
+        await this.markInterruptedOnDevice(session);
+        throw new SessionLostOnDeviceError(INTERRUPTED_ON_DEVICE);
+      }
       throw new VisibilityNotConfirmedError(
         result?.error || 'Device did not acknowledge set_visibility'
       );
@@ -522,6 +555,66 @@ export class SessionController {
     });
 
     return updated;
+  }
+
+  /**
+   * Compare what a device says it is recording (from its periodic status
+   * report) with the sessions CivicPress holds as `recording` for it, and mark
+   * as failed any the device has kept disowning for DEVICE_LOSS_GRACE_MS.
+   *
+   * Deliberately one-directional and slow to act: it only ever ends the ROW of
+   * a session the device itself reports it is not recording — it never sends
+   * the device a command — and never on a single report.
+   *
+   * @param deviceId the device's database id or its UUID.
+   * @param report   `sessionId`: the session the device says is active, if any.
+   * @returns the sessions marked interrupted by this call.
+   */
+  async reconcileWithDeviceReport(
+    deviceId: string,
+    report: { sessionId?: string | null },
+    now: number = Date.now()
+  ): Promise<BroadcastSession[]> {
+    const device =
+      (await this.deviceManager.getDevice(deviceId)) ??
+      (await this.deviceManager.getDeviceByUuid?.(deviceId)) ??
+      null;
+    const recording = await this.sessionModel.list({
+      deviceId: device?.id ?? deviceId,
+      status: 'recording',
+    });
+
+    const interrupted: BroadcastSession[] = [];
+    for (const session of recording) {
+      if (report.sessionId === session.id) {
+        this.missingOnDeviceSince.delete(session.id);
+        continue;
+      }
+      const firstSeen = this.missingOnDeviceSince.get(session.id);
+      if (firstSeen === undefined) {
+        this.missingOnDeviceSince.set(session.id, now);
+        continue;
+      }
+      if (now - firstSeen < DEVICE_LOSS_GRACE_MS) continue;
+
+      await this.markInterruptedOnDevice(session);
+      interrupted.push(session);
+    }
+    return interrupted;
+  }
+
+  /** Mark a session the device has lost as failed, and record why. */
+  private async markInterruptedOnDevice(
+    session: BroadcastSession
+  ): Promise<void> {
+    this.missingOnDeviceSince.delete(session.id);
+    await this.handleSessionFailed(session.id, INTERRUPTED_ON_DEVICE);
+    await this.deviceEventModel.create({
+      id: uuidv4(),
+      deviceId: session.deviceId,
+      eventType: 'session.interrupted',
+      eventData: { sessionId: session.id },
+    });
   }
 
   /**

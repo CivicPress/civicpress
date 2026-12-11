@@ -18,6 +18,7 @@ interface AuthenticatedRequest extends Request {
 }
 
 import {
+  SessionLostOnDeviceError,
   VisibilityNotConfirmedError,
   type SessionController,
 } from '../services/session-controller.js';
@@ -281,6 +282,18 @@ export function createSessionsRouter(
           sessionId: req.params.id,
           error: error instanceof Error ? error.message : String(error),
         });
+
+        // The device has lost the session: it is now `failed`, and the client
+        // must stop offering controls for it (a retry cannot succeed).
+        if (error instanceof SessionLostOnDeviceError) {
+          return res.status(409).json({
+            success: false,
+            error: {
+              code: 'SESSION_LOST_ON_DEVICE',
+              message: error.message,
+            },
+          });
+        }
 
         const statusCode =
           error instanceof VisibilityNotConfirmedError

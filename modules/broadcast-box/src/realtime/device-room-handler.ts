@@ -550,6 +550,26 @@ export class DeviceRoomHandler implements RoomTypeHandler {
       } as any,
       eventContext
     );
+
+    // The report says which session (if any) the device is recording. Use it
+    // to catch a recording the device has lost — otherwise the session would
+    // sit at `recording` forever. Only when the report carries a session
+    // section at all: a report without one says nothing either way.
+    const reported = (payload?.eventData ?? payload)?.session;
+    if (this.config.sessionController && reported) {
+      try {
+        await this.config.sessionController.reconcileWithDeviceReport(
+          deviceAuth.deviceId,
+          { sessionId: reported.session_id ?? null }
+        );
+      } catch (error) {
+        this.config.logger.warn('Session reconciliation failed', {
+          operation: 'broadcast-box:device-room:reconcile-sessions',
+          deviceId: deviceAuth.deviceId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
   }
 
   /**

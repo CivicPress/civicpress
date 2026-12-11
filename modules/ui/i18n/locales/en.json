@@ -769,7 +769,9 @@
         "finalizing": "Finishing the recording",
         "finalizingHelp": "The device is uploading the recording. The video and transcript appear here once processing is done.",
         "stale": "Lost contact with the server — this status may be out of date.",
-        "openLive": "Open live controls"
+        "openLive": "Open live controls",
+        "interrupted": "Recording interrupted",
+        "interruptedHelp": "The device stopped recording this session before it was ended (it restarted or lost the session). Nothing is being recorded. Start a new session to continue."
       }
     },
     "title": "Settings",
