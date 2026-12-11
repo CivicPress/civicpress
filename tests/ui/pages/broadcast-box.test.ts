@@ -361,3 +361,99 @@ describe('broadcast-box operator page — is the device there, and is it well', 
     );
   });
 });
+
+describe('broadcast-box operator page — renaming a device', () => {
+  const PATCH_URL = '/api/v1/broadcast-box/devices/dev-1';
+  const mountWithDialogs = () =>
+    mount(BroadcastBoxPage, {
+      global: {
+        stubs: {
+          ...stubs,
+          UModal: {
+            props: ['open'],
+            template: '<div><slot v-if="open" name="body" /></div>',
+          },
+          UInput: {
+            props: ['modelValue'],
+            emits: ['update:modelValue'],
+            template:
+              '<input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
+          },
+        },
+      },
+    });
+  const patches = () =>
+    civicApiMock.mock.calls.filter(
+      (c) => c[0] === PATCH_URL && c[1]?.method === 'PATCH'
+    );
+
+  it('saves the new name and location and shows them at once', async () => {
+    civicApiMock.mockImplementation((url: string, opts?: any) =>
+      url === PATCH_URL && opts?.method === 'PATCH'
+        ? Promise.resolve({
+            success: true,
+            device: { ...devices[0], ...opts.body },
+          })
+        : url === '/api/v1/broadcast-box/devices'
+          ? // A copy: the page updates the device it holds in place.
+            Promise.resolve({ success: true, devices: [{ ...devices[0] }] })
+          : routeApi(url)
+    );
+    const w = mountWithDialogs();
+    await flushPromises();
+
+    await w.find('[data-testid="open-edit-device"]').trigger('click');
+    const name = w.find('[data-testid="edit-device-name"]');
+    expect((name.element as HTMLInputElement).value).toBe('Chamber Cam');
+    await name.setValue('  Council Chamber  ');
+    await w.find('[data-testid="edit-device-room"]').setValue('Room 2');
+    await w.find('[data-testid="edit-device-save"]').trigger('click');
+    await flushPromises();
+
+    expect(patches()).toHaveLength(1);
+    expect(patches()[0][1].body).toEqual({
+      name: 'Council Chamber',
+      roomLocation: 'Room 2',
+    });
+    expect(w.find('[data-testid="edit-device"]').exists()).toBe(false);
+    expect(w.text()).toContain('Council Chamber');
+    expect(w.text()).not.toContain('Chamber Cam');
+  });
+
+  it('does not save an empty name', async () => {
+    const w = mountWithDialogs();
+    await flushPromises();
+    await w.find('[data-testid="open-edit-device"]').trigger('click');
+    await w.find('[data-testid="edit-device-name"]').setValue('   ');
+    await w.find('[data-testid="edit-device-save"]').trigger('click');
+    await flushPromises();
+    expect(patches()).toHaveLength(0);
+  });
+
+  it('keeps the dialog open and the old name when saving fails', async () => {
+    civicApiMock.mockImplementation((url: string, opts?: any) =>
+      url === PATCH_URL && opts?.method === 'PATCH'
+        ? Promise.reject({ status: 500, message: 'nope' })
+        : routeApi(url)
+    );
+    const w = mountWithDialogs();
+    await flushPromises();
+    await w.find('[data-testid="open-edit-device"]').trigger('click');
+    await w.find('[data-testid="edit-device-name"]').setValue('New name');
+    await w.find('[data-testid="edit-device-save"]').trigger('click');
+    await flushPromises();
+
+    expect(w.find('[data-testid="edit-device-error"]').text()).toContain(
+      'nope'
+    );
+    expect(w.text()).toContain('Chamber Cam');
+  });
+
+  it('is offered only with broadcast-box:devices:manage', async () => {
+    hasPerm = (p) => p !== 'broadcast-box:devices:manage';
+    const w = mountWithDialogs();
+    await flushPromises();
+    expect(w.find('[data-testid="open-edit-device"]').exists()).toBe(false);
+    hasPerm = () => true;
+  });
+});

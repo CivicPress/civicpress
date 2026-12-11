@@ -144,6 +144,48 @@ const openSources = (d: BroadcastDevice) => {
   sourcesOpen.value = true;
 };
 
+// --- Rename a device / say where it is ---
+// The name shown here is CivicPress's own: the appliance does not report one,
+// so a name set on the appliance itself never arrives. This is where it is set.
+const editOpen = ref(false);
+const editId = ref<string | undefined>(undefined);
+const editName = ref('');
+const editRoom = ref('');
+const editBusy = ref(false);
+const editError = ref('');
+const openEdit = (d: BroadcastDevice) => {
+  editId.value = d.id;
+  editName.value = d.name;
+  editRoom.value = d.roomLocation ?? '';
+  editError.value = '';
+  editOpen.value = true;
+};
+const submitEdit = async () => {
+  const name = editName.value.trim();
+  if (!editId.value || !name || editBusy.value) return;
+  editBusy.value = true;
+  editError.value = '';
+  try {
+    const saved = await bb.updateDevice(editId.value, {
+      name,
+      roomLocation: editRoom.value.trim(),
+    });
+    const d = devices.value.find((x) => x.id === editId.value);
+    if (d) {
+      d.name = saved?.name ?? name;
+      d.roomLocation = saved?.roomLocation ?? editRoom.value.trim();
+    }
+    editOpen.value = false;
+  } catch (err: unknown) {
+    console.error('Updating device failed:', err);
+    editError.value =
+      (err as { message?: string })?.message ||
+      t('settings.broadcastBox.editDevice.notSaved');
+  } finally {
+    editBusy.value = false;
+  }
+};
+
 // --- Start a session ---
 const startOpen = ref(false);
 const startDeviceId = ref<string | undefined>(undefined);
@@ -394,6 +436,16 @@ onMounted(refresh);
                   v-if="canManageDevices"
                   size="xs"
                   color="neutral"
+                  variant="ghost"
+                  icon="i-lucide-pencil"
+                  :aria-label="t('settings.broadcastBox.editDevice.title')"
+                  data-testid="open-edit-device"
+                  @click="openEdit(d)"
+                />
+                <UButton
+                  v-if="canManageDevices"
+                  size="xs"
+                  color="neutral"
                   variant="soft"
                   icon="i-lucide-video"
                   data-testid="open-sources"
@@ -577,6 +629,48 @@ onMounted(refresh);
         :recording="sourcesDeviceRecording"
         @saved="onSourcesSaved"
       />
+
+      <UModal
+        v-model:open="editOpen"
+        :title="t('settings.broadcastBox.editDevice.title')"
+        :description="t('settings.broadcastBox.editDevice.description')"
+      >
+        <template #body>
+          <div class="space-y-4" data-testid="edit-device">
+            <UFormField :label="t('settings.broadcastBox.deviceName')" required>
+              <UInput v-model="editName" data-testid="edit-device-name" />
+            </UFormField>
+            <UFormField :label="t('settings.broadcastBox.roomLocation')">
+              <UInput v-model="editRoom" data-testid="edit-device-room" />
+            </UFormField>
+            <UAlert
+              v-if="editError"
+              :title="editError"
+              color="error"
+              variant="subtle"
+              data-testid="edit-device-error"
+            />
+            <div class="flex justify-end gap-2">
+              <UButton
+                color="neutral"
+                variant="ghost"
+                @click="editOpen = false"
+              >
+                {{ t('common.cancel') }}
+              </UButton>
+              <UButton
+                color="primary"
+                :loading="editBusy"
+                :disabled="!editName.trim()"
+                data-testid="edit-device-save"
+                @click="submitEdit"
+              >
+                {{ t('common.save') }}
+              </UButton>
+            </div>
+          </div>
+        </template>
+      </UModal>
 
       <!-- Start session modal -->
       <UModal

@@ -753,6 +753,11 @@
       "done": "Done",
       "startDescription": "Start recording a civic meeting on a device.",
       "deviceBusy": "This device is already recording a session.",
+      "editDevice": {
+        "title": "Edit device",
+        "description": "The name and location shown in CivicPress. This does not change the appliance itself.",
+        "notSaved": "The device could not be updated."
+      },
       "deviceState": {
         "online": "Online",
         "offline": "Offline",

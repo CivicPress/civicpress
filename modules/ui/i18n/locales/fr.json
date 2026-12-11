@@ -753,6 +753,11 @@
       "done": "Terminé",
       "startDescription": "Démarrer l'enregistrement d'une réunion sur un appareil.",
       "deviceBusy": "Cet appareil enregistre déjà une séance.",
+      "editDevice": {
+        "title": "Modifier l'appareil",
+        "description": "Le nom et l'emplacement affichés dans CivicPress. Cela ne modifie pas l'appareil lui-même.",
+        "notSaved": "L'appareil n'a pas pu être mis à jour."
+      },
       "deviceState": {
         "online": "En ligne",
         "offline": "Hors ligne",

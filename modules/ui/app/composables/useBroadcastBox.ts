@@ -168,6 +168,18 @@ export function useBroadcastBox() {
     return res.session;
   }
 
+  /** Rename a device or change where it is. Returns the device as saved. */
+  async function updateDevice(
+    deviceId: string,
+    changes: { name?: string; roomLocation?: string }
+  ): Promise<BroadcastDevice> {
+    const res = (await $civicApi(`${base}/devices/${deviceId}`, {
+      method: 'PATCH',
+      body: changes,
+    })) as { success: boolean; device: BroadcastDevice };
+    return res.device;
+  }
+
   /**
    * Is the appliance connected, and is it well? Never throws: a device whose
    * state cannot be read is reported as not connected, health unknown.
@@ -238,6 +250,7 @@ export function useBroadcastBox() {
     listDevices,
     enrollDevice,
     setDeviceSources,
+    updateDevice,
     getDeviceLiveState,
     listSessions,
     listSessionsForRecord,
