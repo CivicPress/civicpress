@@ -2728,12 +2728,11 @@ Narrative and reproduction detail:
       scheduled/offline recording is a stub. Wants scoping (a meeting model
       exists as a spec:
       `docs/specs/2026-06-26-broadcast-box-meeting-model-design.md`).
-- [~] **Device setup controls in CivicPress** — source picker LANDED (Settings →
-  Broadcast Box → Sources, `DeviceSourcesDialog.vue`). Still open: online state
-  and health on the page (`/devices/:id/health` reports 0% for CPU, memory and
-  disk — check the mapping), picture-in-picture setup. Was: — pick the
-  video/audio source, see online state and health. Commands exist; there is no
-  UI.
+- [~] **Device setup controls in CivicPress** — LANDED: source picker (Settings
+  → Broadcast Box → Sources, `DeviceSourcesDialog.vue`) and online state +
+  health per device (the server never read the appliance's `resources` block and
+  answered placeholders). Still open: picture-in-picture setup, renaming a
+  device.
 - [ ] **Live preview in CivicPress** — the WebRTC relay through the device room
       exists; there is no viewer. Until then the appliance's own config UI is
       the only preview.
@@ -2757,8 +2756,9 @@ Narrative and reproduction detail:
 - [ ] **Decision:** when the configured source is truly absent, should a
       recording refuse to start instead of using another input? Today it records
       from the first input found (now with a warning in the log).
-- [ ] **`list_sources` returns "Picture-in-Picture" once more on every call**
-      (three times after three calls) — it appends to a cached list.
+- [x] **`list_sources` returns "Picture-in-Picture" once more on every call**
+      (three times after three calls) — it appended to a cached list. FIXED on
+      `fix/capture-device-cache` (device repo, local).
 - [ ] **`get_status` is an allowed command in the API but the device answers
       "Unknown command type"**.
 - [ ] **Device token refresh needs a design before code**: the server can rotate
