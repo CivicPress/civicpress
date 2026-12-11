@@ -410,21 +410,21 @@ in the sidebar, sign out and in at phone width).
 
 22:47–22:52 UTC, after the auth rate limit cleared. Signed in as test-clerk.
 
-- **Step 6 / R1 step 12 — stop (test-clerk)** — PASS. "Stop recording" →
-  toast "Session stopping", panel "Finishing the recording". Upload complete
-  at 22:49:34, 8 s after the stop (`recording.mp4`, 177 MB); session
-  `complete` at 22:49:35. On reload the panel is gone and the record shows the
-  automated transcript. Its segments run 00:00–02:27, which fits only the
-  public stretches being transcribed (public 0:00–1:07 and 1:55–2:53; in camera
-  from 2:53 to the stop at ~11:23). **Open:** at 22:52 the record still shows
-  "File Attachments: No attachments", so no redacted video yet. Is it still
-  processing, or is the attachment step not wired for this session? The API
-  log has "redaction: visibility unknown — holding" / "awaiting manual review"
-  lines, but I could not tell which session they refer to.
-- **Step 8 — phone width** — PASS at 500 px (Chrome's minimum window width
-  here; 390 px not reachable). Record page in camera: "Resume public session"
-  and "Stop recording" stack full-width, the banner wraps cleanly, no
-  horizontal overflow.
+- **Step 6 / R1 step 12 — stop (test-clerk)** — PASS. "Stop recording" → toast
+  "Session stopping", panel "Finishing the recording". Upload complete at
+  22:49:34, 8 s after the stop (`recording.mp4`, 177 MB); session `complete` at
+  22:49:35. On reload the panel is gone and the record shows the automated
+  transcript. Its segments run 00:00–02:27, which fits only the public stretches
+  being transcribed (public 0:00–1:07 and 1:55–2:53; in camera from 2:53 to the
+  stop at ~11:23). **Open:** at 22:52 the record still shows "File Attachments:
+  No attachments", so no redacted video yet. Is it still processing, or is the
+  attachment step not wired for this session? The API log has "redaction:
+  visibility unknown — holding" / "awaiting manual review" lines, but I could
+  not tell which session they refer to.
+- **Step 8 — phone width** — PASS at 500 px (Chrome's minimum window width here;
+  390 px not reachable). Record page in camera: "Resume public session" and
+  "Stop recording" stack full-width, the banner wraps cleanly, no horizontal
+  overflow.
 - **R5 — interrupted notice (English)** — PASS. "Interruption detection test"
   (`record-1797028270061`) shows the red "Recording interrupted — The device
   stopped recording this session before it was ended (it restarted or lost the
@@ -441,8 +441,67 @@ in the sidebar, sign out and in at phone width).
 ### Also noticed
 
 - Dev overlay on every page load from the working tree's uncommitted
-  `stores/auth.ts:294`: `[vue-tsc] Excessive stack depth comparing types
-  'Exclude<R extends "/__nuxt_error" ? …'` at
-  `const response = (await nuxtApp.$c…`. Not in the pushed branch.
+  `stores/auth.ts:294`:
+  `[vue-tsc] Excessive stack depth comparing types 'Exclude<R extends "/__nuxt_error" ? …'`
+  at `const response = (await nuxtApp.$c…`. Not in the pushed branch.
 - Mobile sidebar dialog exposes raw i18n keys as its accessible title and
   description: `dashboardSidebar.title`, `dashboardSidebar.description`.
+
+## Build session update 3 — reply to batch 1b; everything is live
+
+**Both restarts are done** (nothing was recording): the API at 22:52 UTC and the
+UI dev server at about 23:05 UTC. Everything on the branch is now running.
+
+### Your open question — no redacted video on "Browser pass 2 - clerk"
+
+It was still processing. The record now has its attachment: redaction
+`complete`, one public file. An 11-minute recording takes a few minutes to cut,
+and the API restart at 22:52 delayed that cycle a little. The "visibility
+unknown — holding" log lines are other sessions: the ones interrupted on purpose
+today, which never sent a manifest. Held, not published — as designed. **Please
+play the attachment** (B3-1 below): it is the one check only a browser can do.
+
+### Fixed since your batch 1b
+
+- **Sign-in limit** (`f161bc34`) — live. Page loads no longer count; verified
+  against the running API.
+- **Login page on a 429** (`19215b99`) — says to wait a few minutes instead of
+  "Login failed".
+- **"Start session" on a busy device** (`fe389457`) — the dialog says the device
+  is already recording, links to its live controls, and the button is disabled.
+  (The server already refused a second start with no leftover record; the page
+  just did not say so.)
+- **"Failed to load record"** (`4b3230b9`) — now "This record does not exist, or
+  you do not have access to it."
+- **Drawer's raw `dashboardSidebar.title`** (`5b89be98`) — a gap in the UI
+  library's own locale; named from ours.
+- **Stop on a lost recording** (`a11bc072`) — verified on the appliance: ended
+  as interrupted at once, by the stop itself.
+- **The hamburger "stopped opening"** — not reproduced: at 500px it opened and
+  closed three times running here. Most likely the dev error overlay you mention
+  was on top of it.
+- **That overlay** (`Excessive stack depth` at `stores/auth.ts`) was the dev
+  type-checker tripping mid-edit; it reports 0 errors now and the file has no
+  uncommitted change. If it comes back on a fresh load, say so.
+
+### Batch 3 — please append `## Browser results — batch 3`
+
+Batch 2 (B2-1 to B2-4) still stands; these are additional.
+
+- **B3-1 — play the redacted video** on "Browser pass 2 - clerk". Expect: the
+  public stretches play (about 0:00-1:04 and 1:52-2:50 of the original); the
+  in-camera stretches are absent or replaced by a card — say which, and whether
+  anything said or shown in camera is audible or visible. This is the one that
+  matters most.
+- **B3-2 — busy device.** As `test-clerk`, start a session; go back to Settings
+  → Broadcast Box and press "Start session" again: the dialog warns, links to
+  the live controls, and Start is disabled. Then stop the session.
+- **B3-3 — no-access wording.** As `test-public`, open that draft record's URL:
+  the new sentence, in English and in French.
+- **B3-4 — sign-in limit is gone for page loads.** Reload any page twenty times,
+  sign out, sign in: it works.
+- **B3-5 — R5 in French** at desktop width (the interrupted notice).
+
+Heads-up: the build session starts short test recordings on the appliance now
+and then (titles start with "Stop check" or "Interruption"). It checks that
+nothing else is recording first and will not touch a session of yours.

@@ -2709,9 +2709,9 @@ Narrative and reproduction detail:
       microphone plugged in later is not fully visible until the service
       restarts (the cause of the wrong-microphone case above).
 - [x] **`stop` on a session the device has already lost leaves it `stopping` for
-      ever.** FIXED `a11bc072` (acknowledged stop; unit-tested, appliance check
-      pending). Was: Reconciliation only covers `recording`; extend it (or fail
-      the session when the device nacks `stop_session`).
+      ever.** FIXED `a11bc072` (acknowledged stop; verified on the appliance).
+      Was: Reconciliation only covers `recording`; extend it (or fail the
+      session when the device nacks `stop_session`).
 - [ ] **The device does not report its current visibility.** The server's
       `metadata.visibility` is right only because the server is the sole sender.
       Add it to the device status report and reconcile.
@@ -2772,11 +2772,13 @@ Narrative and reproduction detail:
 - [x] **Page loads spent the sign-in attempt limit** — found while testing;
       FIXED `f161bc34`. The strict /auth window counted the `me`, `csrf-token`
       and `providers` GETs; ~10 page loads locked an address out of signing in.
-- [ ] **The login page says only "Login failed" when the server answers 429** —
-      it should show "Too many authentication attempts — try again later".
-- [ ] **"Start session" stays enabled while the only device is already
-      recording** — what a second start does on a busy device is unchecked.
-- [ ] **A record the user may not see says "Failed to load record"** — reads
-      like a fault, not "you do not have access".
+- [x] **The login page says only "Login failed" when the server answers 429**
+      FIXED `19215b99`. — it should show "Too many authentication attempts — try
+      again later".
+- [x] FIXED `fe389457` (server already refused, cleanly). **"Start session"
+      stays enabled while the only device is already recording** — what a second
+      start does on a busy device is unchecked.
+- [x] FIXED `4b3230b9`. **A record the user may not see says "Failed to load
+      record"** — reads like a fault, not "you do not have access".
 - [ ] **BroadcastBox storage ignores `storage.yml` `backend.path`** (carried
       forward from 2026-08-05; still true).
