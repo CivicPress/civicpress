@@ -749,6 +749,7 @@
       "expires": "expires",
       "done": "Done",
       "startDescription": "Start recording a civic meeting on a device.",
+      "deviceBusy": "This device is already recording a session.",
       "device": "Device",
       "selectDevice": "Select a device",
       "sessionTitle": "Session title",

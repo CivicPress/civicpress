@@ -749,6 +749,7 @@
       "expires": "expire",
       "done": "Terminé",
       "startDescription": "Démarrer l'enregistrement d'une réunion sur un appareil.",
+      "deviceBusy": "Cet appareil enregistre déjà une séance.",
       "device": "Appareil",
       "selectDevice": "Sélectionner un appareil",
       "sessionTitle": "Titre de la session",

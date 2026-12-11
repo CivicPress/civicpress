@@ -106,6 +106,15 @@ const deviceOptions = computed(() =>
   devices.value.map((d) => ({ label: `${d.name} (${d.status})`, value: d.id }))
 );
 
+// A device records one session at a time. Say so before the operator tries —
+// the server refuses a second start, and the useful next step is the live
+// controls of the recording already running.
+const busySession = computed(() =>
+  sessions.value.find(
+    (s) => s.deviceId === startDeviceId.value && s.status === 'recording'
+  )
+);
+
 const openStart = () => {
   startDeviceId.value = devices.value[0]?.id;
   startTitle.value = '';
@@ -113,7 +122,7 @@ const openStart = () => {
 };
 
 const submitStart = async () => {
-  if (!startDeviceId.value) return;
+  if (!startDeviceId.value || busySession.value) return;
   startBusy.value = true;
   try {
     const { civicpressSessionId } = await bb.quickStartSession({
@@ -477,6 +486,24 @@ onMounted(refresh);
             <UFormField :label="t('settings.broadcastBox.sessionTitle')">
               <UInput v-model="startTitle" />
             </UFormField>
+            <UAlert
+              v-if="busySession"
+              :title="t('settings.broadcastBox.deviceBusy')"
+              color="warning"
+              variant="subtle"
+              icon="i-lucide-circle-dot"
+              data-testid="device-busy"
+            >
+              <template v-if="busySession.civicpressSessionId" #description>
+                <NuxtLink
+                  class="underline"
+                  :to="sessionRecordPath(busySession.civicpressSessionId)"
+                  data-testid="device-busy-open-live"
+                >
+                  {{ t('settings.broadcastBox.live.openLive') }}
+                </NuxtLink>
+              </template>
+            </UAlert>
             <div class="flex justify-end gap-2">
               <UButton
                 color="neutral"
@@ -488,7 +515,8 @@ onMounted(refresh);
               <UButton
                 color="primary"
                 :loading="startBusy"
-                :disabled="!startDeviceId"
+                :disabled="!startDeviceId || !!busySession"
+                data-testid="start-submit"
                 @click="submitStart"
               >
                 {{ t('settings.broadcastBox.start') }}

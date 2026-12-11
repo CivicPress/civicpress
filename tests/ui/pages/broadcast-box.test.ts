@@ -137,6 +137,26 @@ describe('broadcast-box operator page — handing off to the session page', () =
   const buttonByText = (w: ReturnType<typeof mountPage>, key: string) =>
     w.findAll('button').find((b) => b.text() === key)!;
 
+  // The start dialog's content is only rendered while it is open.
+  const mountWithStartDialog = () =>
+    mount(BroadcastBoxPage, {
+      global: {
+        stubs: {
+          ...stubs,
+          UModal: {
+            props: ['open'],
+            template: '<div><slot v-if="open" name="body" /></div>',
+          },
+          UAlert: {
+            props: ['title'],
+            template:
+              '<div class="alert">{{ title }}<slot name="description" /></div>',
+          },
+          NuxtLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+        },
+      },
+    });
+
   it('links a recording session to its live controls', async () => {
     const w = mountPage();
     await flushPromises();
@@ -169,19 +189,15 @@ describe('broadcast-box operator page — handing off to the session page', () =
             session: { ...sessions[0], id: 'sess-2' },
             civicpressSessionId: 'rec-2',
           })
-        : routeApi(url)
+        : url === '/api/v1/broadcast-box/sessions'
+          ? // The device is free: its last session is over.
+            Promise.resolve({
+              success: true,
+              sessions: [{ ...sessions[0], status: 'complete' }],
+            })
+          : routeApi(url)
     );
-    const w = mount(BroadcastBoxPage, {
-      global: {
-        stubs: {
-          ...stubs,
-          UModal: {
-            props: ['open'],
-            template: '<div><slot v-if="open" name="body" /></div>',
-          },
-        },
-      },
-    });
+    const w = mountWithStartDialog();
     await flushPromises();
 
     await buttonByText(w, 'settings.broadcastBox.startSession').trigger(
@@ -191,5 +207,29 @@ describe('broadcast-box operator page — handing off to the session page', () =
     await flushPromises();
 
     expect(navigateTo).toHaveBeenCalledWith('/records/session/rec-2');
+  });
+  it('will not start a second recording on a device that is already recording', async () => {
+    const quickStarts = () =>
+      civicApiMock.mock.calls.filter(
+        (c) => c[0] === '/api/v1/broadcast-box/sessions/quick-start'
+      ).length;
+    const w = mountWithStartDialog(); // fixture: dev-1 is recording
+    await flushPromises();
+
+    await buttonByText(w, 'settings.broadcastBox.startSession').trigger(
+      'click'
+    );
+
+    // Says why, and points at the recording that is running.
+    expect(w.find('[data-testid="device-busy"]').text()).toContain(
+      'settings.broadcastBox.deviceBusy'
+    );
+    expect(
+      w.find('[data-testid="device-busy-open-live"]').attributes('href')
+    ).toBe(`/records/session/${sessions[0].civicpressSessionId}`);
+
+    await buttonByText(w, 'settings.broadcastBox.start').trigger('click');
+    await flushPromises();
+    expect(quickStarts()).toBe(0);
   });
 });
