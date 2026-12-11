@@ -438,8 +438,27 @@ export class SessionController {
       sessionId: session.id,
     });
 
-    // Send stop_session to the device.
-    await this.deliverToDevice(session.deviceId, command);
+    // Send stop_session to the device. With a command service the send is
+    // acknowledged, which is the only way to learn the one answer that changes
+    // what happens next: "I have no such session". That recording is gone —
+    // there is nothing to encode or upload, so the session must not be parked
+    // in `stopping` for ever waiting for an upload that will never come.
+    // Every other outcome (acknowledged, timed out, device unreachable) is
+    // treated as before: the stop is recorded and the upload decides the rest.
+    if (this.deviceCommandService) {
+      const result = await this.deviceCommandService.executeCommand({
+        deviceId: session.deviceId,
+        action: 'stop_session',
+        payload: { sessionId: session.id },
+        source: { type: 'api' },
+      });
+      if (!result?.success && result?.errorCode === 'ERR_SESSION_NOT_ACTIVE') {
+        await this.markInterruptedOnDevice(session);
+        return (await this.sessionModel.getById(sessionId)) ?? session;
+      }
+    } else {
+      await this.deliverToDevice(session.deviceId, command);
+    }
 
     // Truthful FSM (audit broadcast-box-009): the device is still encoding +
     // uploading, so the session is `stopping`, NOT `complete`. It moves to

@@ -1300,6 +1300,46 @@ describe('SessionController', () => {
       });
     });
 
+    describe('stopSession', () => {
+      it('fails the session instead of parking it in stopping when the device has no such session', async () => {
+        const sm = prime();
+        const executeCommand = vi.fn().mockResolvedValue({
+          success: false,
+          error: 'Failed to stop session (no active session)',
+          errorCode: 'ERR_SESSION_NOT_ACTIVE',
+        });
+
+        await buildController(executeCommand).stopSession('bsid');
+
+        expect(executeCommand).toHaveBeenCalledWith(
+          expect.objectContaining({
+            deviceId: 'device-id',
+            action: 'stop_session',
+            payload: { sessionId: 'bsid' },
+          })
+        );
+        const statuses = sm.update.mock.calls.map((c: any[]) => c[1].status);
+        expect(statuses).toContain('failed');
+        expect(statuses).not.toContain('stopping');
+      });
+
+      it.each([
+        ['acknowledged', { success: true }],
+        ['timed out', { success: false, errorCode: 'TIMEOUT' }],
+        [
+          'device unreachable',
+          { success: false, errorCode: 'DEVICE_NOT_CONNECTED' },
+        ],
+      ])('records the stop as before when it is %s', async (_n, answer) => {
+        const sm = prime();
+        await buildController(vi.fn().mockResolvedValue(answer)).stopSession(
+          'bsid'
+        );
+        const statuses = sm.update.mock.calls.map((c: any[]) => c[1].status);
+        expect(statuses).toEqual(['stopping']);
+      });
+    });
+
     describe('setSessionVisibility', () => {
       it('ends the session and says so when the device answers that it has none', async () => {
         const sm = prime();
