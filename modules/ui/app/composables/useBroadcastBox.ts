@@ -41,6 +41,14 @@ export interface BroadcastDevice {
   };
 }
 
+/** Whether an appliance is reachable right now, and what it last reported. */
+export interface DeviceLiveState {
+  connected: boolean;
+  /** `unknown` until the appliance has reported since the server started. */
+  health: 'healthy' | 'degraded' | 'unhealthy' | 'unknown';
+  metrics?: { cpuPercent: number; memoryPercent: number; diskPercent: number };
+}
+
 export interface EnrollmentResult {
   deviceUuid: string;
   enrollmentCode: string;
@@ -161,6 +169,31 @@ export function useBroadcastBox() {
   }
 
   /**
+   * Is the appliance connected, and is it well? Never throws: a device whose
+   * state cannot be read is reported as not connected, health unknown.
+   */
+  async function getDeviceLiveState(
+    deviceId: string
+  ): Promise<DeviceLiveState> {
+    try {
+      const res = (await $civicApi(`${base}/devices/${deviceId}/health`)) as {
+        health?: {
+          status?: DeviceLiveState['health'];
+          metrics?: DeviceLiveState['metrics'] | null;
+        };
+        connection?: { connected?: boolean };
+      };
+      return {
+        connected: res.connection?.connected === true,
+        health: res.health?.status ?? 'unknown',
+        metrics: res.health?.metrics ?? undefined,
+      };
+    } catch {
+      return { connected: false, health: 'unknown' };
+    }
+  }
+
+  /**
    * Choose the camera and microphone an appliance records from. Resolves once
    * the appliance has accepted the choice; rejects with its reason (for
    * example a source that is no longer connected) when it has not, in which
@@ -205,6 +238,7 @@ export function useBroadcastBox() {
     listDevices,
     enrollDevice,
     setDeviceSources,
+    getDeviceLiveState,
     listSessions,
     listSessionsForRecord,
     quickStartSession,

@@ -753,6 +753,12 @@
       "done": "Terminé",
       "startDescription": "Démarrer l'enregistrement d'une réunion sur un appareil.",
       "deviceBusy": "Cet appareil enregistre déjà une séance.",
+      "deviceState": {
+        "online": "En ligne",
+        "offline": "Hors ligne",
+        "needsAttention": "À vérifier",
+        "metrics": "Processeur {cpu} % · Mémoire {memory} % · Disque {disk} %"
+      },
       "sources": {
         "button": "Sources",
         "title": "Caméra et microphone",

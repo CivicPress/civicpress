@@ -8,6 +8,7 @@ import {
   type BroadcastDevice,
   type BroadcastSession,
   type CaptureSource,
+  type DeviceLiveState,
 } from '~/composables/useBroadcastBox';
 
 const { t } = useI18n();
@@ -29,6 +30,8 @@ const canManageSessions = computed(() =>
 const devices = ref<BroadcastDevice[]>([]);
 const sessions = ref<BroadcastSession[]>([]);
 const redaction = ref<Record<string, string>>({});
+// Connection and health per device id, as of the last refresh.
+const live = ref<Record<string, DeviceLiveState>>({});
 const loading = ref(true);
 const error = ref('');
 
@@ -39,6 +42,12 @@ const refresh = async () => {
     const [d, s] = await Promise.all([bb.listDevices(), bb.listSessions()]);
     devices.value = d;
     sessions.value = s;
+    const states = await Promise.all(
+      d.map((dev: BroadcastDevice) => bb.getDeviceLiveState(dev.id))
+    );
+    live.value = Object.fromEntries(
+      d.map((dev: BroadcastDevice, i: number) => [dev.id, states[i]!])
+    );
     const statuses = await Promise.all(
       s.map((sess: BroadcastSession) =>
         bb.getRedactionStatus(sess.civicpressSessionId)
@@ -326,7 +335,7 @@ onMounted(refresh);
             <div
               v-for="d in devices"
               :key="d.id"
-              class="flex items-center justify-between rounded-lg border border-gray-200 dark:border-gray-800 p-3"
+              class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between rounded-lg border border-gray-200 dark:border-gray-800 p-3"
             >
               <div>
                 <div class="font-medium">{{ d.name }}</div>
@@ -334,6 +343,50 @@ onMounted(refresh);
                   {{ d.roomLocation || '—' }} ·
                   {{ t('settings.broadcastBox.lastSeen') }}
                   {{ formatDate(d.lastSeenAt) }}
+                </div>
+                <div
+                  v-if="live[d.id]"
+                  class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs"
+                  data-testid="device-live"
+                >
+                  <UBadge
+                    :color="live[d.id]!.connected ? 'success' : 'neutral'"
+                    variant="subtle"
+                    size="sm"
+                    data-testid="device-connection"
+                  >
+                    {{
+                      live[d.id]!.connected
+                        ? t('settings.broadcastBox.deviceState.online')
+                        : t('settings.broadcastBox.deviceState.offline')
+                    }}
+                  </UBadge>
+                  <UBadge
+                    v-if="
+                      live[d.id]!.connected &&
+                      (live[d.id]!.health === 'unhealthy' ||
+                        live[d.id]!.health === 'degraded')
+                    "
+                    color="error"
+                    variant="subtle"
+                    size="sm"
+                    data-testid="device-unhealthy"
+                  >
+                    {{ t('settings.broadcastBox.deviceState.needsAttention') }}
+                  </UBadge>
+                  <span
+                    v-if="live[d.id]!.connected && live[d.id]!.metrics"
+                    class="text-gray-500"
+                    data-testid="device-metrics"
+                  >
+                    {{
+                      t('settings.broadcastBox.deviceState.metrics', {
+                        cpu: Math.round(live[d.id]!.metrics!.cpuPercent),
+                        memory: Math.round(live[d.id]!.metrics!.memoryPercent),
+                        disk: Math.round(live[d.id]!.metrics!.diskPercent),
+                      })
+                    }}
+                  </span>
                 </div>
               </div>
               <div class="flex items-center gap-2">

@@ -969,6 +969,26 @@ export function createDefaultEventHandlers(
       context.connectionTracker.updateDeviceState(context.deviceId, {
         health,
       } as any);
+    } else if (payload.resources && typeof payload.resources === 'object') {
+      // What the appliance actually sends in its periodic status report:
+      // `resources: { cpu_percent, memory_percent, disk_percent, healthy }`.
+      // Nothing read it, so a device's health was never known. The appliance
+      // gives a verdict, not a score: 100 / 0 stand for healthy / not.
+      const r = payload.resources;
+      const pct = (v: unknown) =>
+        typeof v === 'number' && Number.isFinite(v) ? v : 0;
+      const healthy = r.healthy !== false;
+      context.connectionTracker.updateDeviceState(context.deviceId, {
+        health: {
+          score: healthy ? 100 : 0,
+          status: healthy ? ('healthy' as const) : ('unhealthy' as const),
+          metrics: {
+            cpuPercent: pct(r.cpu_percent),
+            memoryPercent: pct(r.memory_percent),
+            diskPercent: pct(r.disk_percent),
+          },
+        },
+      } as any);
     }
 
     // Extract and store extended status sections (storage, upload, connection, streaming)

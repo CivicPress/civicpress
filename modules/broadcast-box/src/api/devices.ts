@@ -1053,16 +1053,18 @@ export function createDevicesRouter(
           ? connectionTracker.getConnectionState(device.id)
           : null;
 
+        // What the device last reported. Until it has reported, its health
+        // is not known — say so rather than answer "100, healthy".
+        const reportedHealth = (
+          connectionState?.state as { health?: unknown } | undefined
+        )?.health;
+
         res.json({
           success: true,
-          health: {
-            score: 100, // Placeholder - will be populated from device events
-            status: 'healthy', // Placeholder
-            metrics: {
-              memoryPercent: 0,
-              cpuPercent: 0,
-              diskPercent: 0,
-            },
+          health: reportedHealth ?? {
+            score: null,
+            status: 'unknown',
+            metrics: null,
           },
           connection: {
             connected: connectionState?.connected || false,

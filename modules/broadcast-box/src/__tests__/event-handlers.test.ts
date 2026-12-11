@@ -301,6 +301,60 @@ describe('createDefaultEventHandlers', () => {
     expect(mockContext.deviceEventModel.create).toHaveBeenCalled();
   });
 
+  describe('status — the health the appliance reports', () => {
+    const status = (payload: Record<string, unknown>): EventMessage => ({
+      type: 'status',
+      id: 'status-id',
+      timestamp: new Date().toISOString(),
+      event: 'status',
+      payload: { device_id: 'device-id', ...payload },
+    });
+    const healthUpdates = () =>
+      mockContext.connectionTracker.updateDeviceState.mock.calls
+        .map((c: any[]) => c[1].health)
+        .filter(Boolean);
+
+    it('reads the resources block the appliance sends', async () => {
+      await registry.handleEvent(
+        status({
+          resources: {
+            cpu_percent: 41.5,
+            memory_percent: 62,
+            disk_percent: 88,
+            healthy: true,
+          },
+        }),
+        mockContext
+      );
+
+      expect(healthUpdates()).toEqual([
+        {
+          score: 100,
+          status: 'healthy',
+          metrics: { cpuPercent: 41.5, memoryPercent: 62, diskPercent: 88 },
+        },
+      ]);
+    });
+
+    it('reports a device that says it is not healthy as unhealthy', async () => {
+      await registry.handleEvent(
+        status({ resources: { disk_percent: 99, healthy: false } }),
+        mockContext
+      );
+
+      expect(healthUpdates()[0]).toMatchObject({
+        score: 0,
+        status: 'unhealthy',
+        metrics: { cpuPercent: 0, memoryPercent: 0, diskPercent: 99 },
+      });
+    });
+
+    it('records no health from a status that carries none', async () => {
+      await registry.handleEvent(status({ state: 'idle' }), mockContext);
+      expect(healthUpdates()).toEqual([]);
+    });
+  });
+
   it('should persist pip config from status with sources.pip.configured', async () => {
     const updateDevice = vi.fn().mockResolvedValue(undefined);
     mockContext.deviceManager = {

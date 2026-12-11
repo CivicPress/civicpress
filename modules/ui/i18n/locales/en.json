@@ -753,6 +753,12 @@
       "done": "Done",
       "startDescription": "Start recording a civic meeting on a device.",
       "deviceBusy": "This device is already recording a session.",
+      "deviceState": {
+        "online": "Online",
+        "offline": "Offline",
+        "needsAttention": "Needs attention",
+        "metrics": "CPU {cpu}% · Memory {memory}% · Disk {disk}%"
+      },
       "sources": {
         "button": "Sources",
         "title": "Camera and microphone",

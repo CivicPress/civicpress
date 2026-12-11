@@ -290,3 +290,74 @@ describe('broadcast-box operator page — device sources', () => {
     expect(civicApiMock.mock.calls.length).toBe(reads);
   });
 });
+
+describe('broadcast-box operator page — is the device there, and is it well', () => {
+  const HEALTH = '/api/v1/broadcast-box/devices/dev-1/health';
+  const withHealth = (answer: unknown) =>
+    civicApiMock.mockImplementation((url: string) =>
+      url === HEALTH
+        ? answer instanceof Error
+          ? Promise.reject(answer)
+          : Promise.resolve(answer)
+        : routeApi(url)
+    );
+
+  it('shows a connected, healthy device as online with its load', async () => {
+    withHealth({
+      success: true,
+      health: {
+        status: 'healthy',
+        metrics: { cpuPercent: 12.4, memoryPercent: 40, diskPercent: 71.6 },
+      },
+      connection: { connected: true },
+    });
+    const w = mountPage();
+    await flushPromises();
+
+    expect(w.find('[data-testid="device-connection"]').text()).toBe(
+      'settings.broadcastBox.deviceState.online'
+    );
+    expect(w.find('[data-testid="device-metrics"]').exists()).toBe(true);
+    expect(w.find('[data-testid="device-unhealthy"]').exists()).toBe(false);
+  });
+
+  it('flags a connected device that reports itself unhealthy', async () => {
+    withHealth({
+      success: true,
+      health: { status: 'unhealthy', metrics: null },
+      connection: { connected: true },
+    });
+    const w = mountPage();
+    await flushPromises();
+    expect(w.find('[data-testid="device-unhealthy"]').exists()).toBe(true);
+  });
+
+  it('shows a disconnected device as offline, without stale load figures', async () => {
+    withHealth({
+      success: true,
+      health: {
+        status: 'healthy',
+        metrics: { cpuPercent: 1, memoryPercent: 1, diskPercent: 1 },
+      },
+      connection: { connected: false },
+    });
+    const w = mountPage();
+    await flushPromises();
+
+    expect(w.find('[data-testid="device-connection"]').text()).toBe(
+      'settings.broadcastBox.deviceState.offline'
+    );
+    expect(w.find('[data-testid="device-metrics"]').exists()).toBe(false);
+  });
+
+  it('still lists the device when its state cannot be read', async () => {
+    withHealth(new Error('boom'));
+    const w = mountPage();
+    await flushPromises();
+
+    expect(w.text()).toContain(devices[0].name);
+    expect(w.find('[data-testid="device-connection"]').text()).toBe(
+      'settings.broadcastBox.deviceState.offline'
+    );
+  });
+});
