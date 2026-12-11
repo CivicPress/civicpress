@@ -33,7 +33,11 @@ export const useAppStore = defineStore('app', {
           // Only restore persistent fields (not notifications)
           initialState = {
             ...initialState,
-            sidebarOpen: parsedState.sidebarOpen ?? false,
+            // `sidebarOpen` is the phone-width navigation DRAWER (the desktop
+            // sidebar is always shown). A drawer is modal: restored open, it
+            // blocks the whole page — invisibly so at desktop width, where it
+            // is hidden but still swallows the first click. Never restore it.
+            sidebarOpen: false,
             sidebarCollapsed: parsedState.sidebarCollapsed ?? false,
             theme: parsedState.theme ?? 'system',
             notifications: [], // Always start with empty notifications
@@ -62,7 +66,6 @@ export const useAppStore = defineStore('app', {
       if (import.meta.client) {
         try {
           const stateToSave = {
-            sidebarOpen: this.sidebarOpen,
             sidebarCollapsed: this.sidebarCollapsed,
             theme: this.theme,
             // Don't save notifications - they're temporary
@@ -137,7 +140,7 @@ export const useAppStore = defineStore('app', {
 
     // Clear all app state (useful for logout)
     clearAppState() {
-      this.sidebarOpen = true;
+      this.sidebarOpen = false;
       this.sidebarCollapsed = false;
       this.theme = 'system';
       this.notifications = [];

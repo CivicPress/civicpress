@@ -70,11 +70,6 @@ onMounted(() => {
 });
 
 onMounted(async () => {
-  // Open sidebar by default on desktop screens, keep closed on mobile
-  if (import.meta.client && window.innerWidth >= 768) {
-    appStore.setSidebarOpen(true);
-  }
-
   const cookie = useCookie('cookie-consent');
   if (cookie.value === 'accepted') {
     return;
