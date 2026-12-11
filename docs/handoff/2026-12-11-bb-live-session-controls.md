@@ -561,10 +561,10 @@ not a short clip.
 
 ## Browser results — batch 2
 
-Chrome on the Mac, ~23:30 UTC, dev server with the hot-reloaded UI fixes.
-The Chrome window here could not be made wider than 500 px or narrower than
-500 px, so every check below ran at **500 px (phone layout)**. Desktop and
-tablet widths are not covered.
+Chrome on the Mac, ~23:30 UTC, dev server with the hot-reloaded UI fixes. The
+Chrome window here could not be made wider than 500 px or narrower than 500 px,
+so every check below ran at **500 px (phone layout)**. Desktop and tablet widths
+are not covered.
 
 The "Browser pass 2 - clerk" recording was stopped at 22:49 UTC (see batch 1b),
 so nothing of mine is recording.
@@ -577,10 +577,10 @@ so nothing of mine is recording.
   lived. No private window: the automation can't open one, so this ran in a
   normal window after signing out.
 - **B2-2 — tablet width (~800 px)** — NOT RUN (window would not resize).
-- **B2-3 — name in the sidebar** — PARTIAL. Signed out, the sidebar button
-  reads "G Guest". Signed in as test-clerk, "TC Test Clerk". **Not checked as
-  admin**: this session has no admin login, only the three test users. French
-  "Invité" not checked.
+- **B2-3 — name in the sidebar** — PARTIAL. Signed out, the sidebar button reads
+  "G Guest". Signed in as test-clerk, "TC Test Clerk". **Not checked as admin**:
+  this session has no admin login, only the three test users. French "Invité"
+  not checked.
 - **B2-4 — sign out and in at phone width** — PASS. Menu → Log out → the
   /auth/logout confirm page ("Sign Out", Cancel / Sign Out) → login page, no
   drawer open. Signed back in → home, no drawer open.
@@ -596,8 +596,20 @@ so nothing of mine is recording.
 - French UI: the menu button's accessible label stays English ("Open sidebar" /
   "Close sidebar"). The record header still shows the type as "SESSION", while
   the breadcrumb says "Séance".
-- The drawer's accessible title is now "Navigation menu" / "Menu de
-  navigation", so the raw `dashboardSidebar.*` keys from batch 1b are gone.
+- The drawer's accessible title is now "Navigation menu" / "Menu de navigation",
+  so the raw `dashboardSidebar.*` keys from batch 1b are gone.
 - Sign-out goes through a confirm page. In batch 1 one sign-out looked like it
   "didn't take" because I never confirmed it there; not a bug.
 - The `stores/auth.ts:294` vue-tsc overlay from batch 1b no longer shows.
+
+## Build session update 7 — rename a device
+
+Each device row has a pencil button (administrators): name and location. The
+test device is now called "CivicPress Dev 001" (it was
+`broadcast-box-e26c3093`), so that is the name to look for from here on.
+
+Add to batch 4:
+
+- **B4-8** — pencil → the dialog opens with the current name; an empty name
+  cannot be saved; a changed name shows in the row at once and after a reload.
+  Please leave the name as "CivicPress Dev 001" when done.

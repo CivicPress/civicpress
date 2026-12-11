@@ -2731,13 +2731,15 @@ Narrative and reproduction detail:
 - [~] **Device setup controls in CivicPress** — LANDED: source picker (Settings
   → Broadcast Box → Sources, `DeviceSourcesDialog.vue`) and online state +
   health per device (the server never read the appliance's `resources` block and
-  answered placeholders). Still open: picture-in-picture setup, renaming a
-  device.
+  answered placeholders). Renaming a device LANDED. Still open:
+  picture-in-picture setup. renaming a device.
 - [ ] **Live preview in CivicPress** — the WebRTC relay through the device room
       exists; there is no viewer. Until then the appliance's own config UI is
       the only preview.
-- [ ] **A device's name does not reach CivicPress** — renaming it in the
-      appliance's config UI changes only the device.
+- [~] **A device's name does not reach CivicPress** — renaming it in the
+  Rename-in-CivicPress LANDED (the practical fix). Still true that a name typed
+  into the appliance's own UI goes nowhere. Was: appliance's config UI changes
+  only the device.
 - [ ] **Session manifests arrive UNVERIFIED after
       `configure_device.py     --enroll`** — that path does not register the
       device signing key.
