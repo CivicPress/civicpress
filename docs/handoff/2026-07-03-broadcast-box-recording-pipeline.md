@@ -18,7 +18,7 @@ detail follows.
 >
 > Three device-app bugs block a completed recording (all in the HW repo
 > `../civicpress-broadcast-box`, run as systemd service `broadcast-box.service` on the
-> appliance at **10.0.0.184**, user `civicpress` / pass `civicpress1234`):
+> appliance at **10.0.0.184**; credentials are NOT kept in this repo — ask the maintainer):
 > 1. **FA-HW-014** — `src/broadcast_box/main.py:497` `handle_session_start` builds
 >    `video_sources` only from a PiP layout (`:519-523`) or a running preview
 >    (`:567-597`), never from what `sources.set` saved to `session_defaults`. So an
@@ -51,7 +51,12 @@ detail follows.
   The wired NIC needed a netplan fix (installer left `enp2s0` with no DHCP; added
   `dhcp4: true` — it's on a different subnet `10.0.0.x` than WiFi `10.0.20.x`, both
   reachable from the VM).
-- **SSH is password-only, no `sshpass`** on the VM. Use OpenSSH askpass + `setsid`:
+- **Credentials are not recorded here.** This note used to carry the appliance's
+  SSH password; it was removed and the password rotated on 2026-12-11 (the old
+  value is in git history and no longer works). The dev VM's SSH key is
+  authorized on the appliance, so a plain `ssh civicpress@10.0.0.184` works from
+  there; the password route below is the fallback.
+- **Password SSH, no `sshpass`** on the VM. Use OpenSSH askpass + `setsid`:
   ```bash
   SCR=<scratchpad>            # holds askpass.sh (echoes the password) + known_hosts_eth
   ssh_opts="-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$SCR/known_hosts_eth \
