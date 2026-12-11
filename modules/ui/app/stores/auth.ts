@@ -70,7 +70,11 @@ export const useAuthStore = defineStore('auth', {
               isAuthenticated: true,
               user: JSON.parse(storedUser),
             };
-            console.log('Restored auth state:', initialState);
+            // Never log the state object itself: it carries the bearer token.
+            console.log(
+              'Restored auth state for user:',
+              initialState.user?.username
+            );
           } else {
             // Token expired, clear localStorage
             console.log('Token expired, clearing localStorage');
@@ -130,10 +134,9 @@ export const useAuthStore = defineStore('auth', {
       _errorMessage: string = 'Login failed'
     ) {
       // Safely extract user and token from the response
-      const data = validateApiResponse<{ session: SessionResponse }>(
-        response,
-        ['session']
-      );
+      const data = validateApiResponse<{ session: SessionResponse }>(response, [
+        'session',
+      ]);
       const { session } = data;
 
       // Update user info. AuthUserResponse types email/name as optional

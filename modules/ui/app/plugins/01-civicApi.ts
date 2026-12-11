@@ -1,3 +1,5 @@
+import { setHeader } from '~/utils/http-headers';
+
 export default defineNuxtPlugin(async (_nuxtApp) => {
   // Initialize CSRF token on plugin load (client-side only)
   if (import.meta.client) {
@@ -58,7 +60,7 @@ export default defineNuxtPlugin(async (_nuxtApp) => {
           }
 
           if (csrfToken) {
-            headersObj['X-CSRF-Token'] = csrfToken;
+            setHeader(headersObj, 'X-CSRF-Token', csrfToken);
           }
         }
       }
@@ -68,7 +70,10 @@ export default defineNuxtPlugin(async (_nuxtApp) => {
         const authStore = useAuthStore();
 
         if (authStore.isAuthenticated && authStore.token) {
-          headersObj['Authorization'] = `Bearer ${authStore.token}`;
+          // A caller may already have set this header (validateToken does),
+          // and ofetch hands it back lower-cased — replace it, never add a
+          // second one (see setHeader).
+          setHeader(headersObj, 'Authorization', `Bearer ${authStore.token}`);
         }
       }
 
@@ -77,7 +82,12 @@ export default defineNuxtPlugin(async (_nuxtApp) => {
       // covers the `Record<string, string>` case at the runtime boundary.
       options.headers = headersObj as unknown as typeof options.headers;
     },
-    async onResponseError({ request: _request, options, response, error: _error }) {
+    async onResponseError({
+      request: _request,
+      options,
+      response,
+      error: _error,
+    }) {
       // Enhanced error handling with automatic user feedback
       const { handleError } = useErrorHandler();
 
