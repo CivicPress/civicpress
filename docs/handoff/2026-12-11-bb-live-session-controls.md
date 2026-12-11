@@ -282,3 +282,72 @@ minutes.
 - **R5 — the interrupted notice.** Open the session record titled "Interruption
   detection test": a red "Recording interrupted" notice, no controls. Readable
   in French too (switch locale)?
+
+## Browser results — batch 1
+
+Chrome on the Mac, dev UI through an SSH tunnel to the VM, 22:37–22:50 UTC,
+against the physical appliance. Test session `record-1797028683697`
+("Browser pass 2 - clerk") is **still recording**. It will be stopped as
+test-clerk once the auth rate limit (R6) lets the clerk sign in again; result to
+follow in batch 1b.
+
+- **Original steps 1–5, 7, 9 (as test-clerk)** — PASS. Start lands on the record
+  page with PUBLIC; go in camera confirmed; resume confirm dialog, Cancel changes
+  nothing; reload while in camera comes back IN CAMERA and still signed in;
+  second tab follows a switch within ~5 s; Settings row shows "Open live
+  controls" and it leads to the record; French reads right ("Passer à huis
+  clos", "HUIS CLOS", "Reprendre la séance publique").
+- **Step 8 (phone width)** — NOT RUN. The Chrome window could not be resized
+  from the automation; needs a manual check or a headless run at 390 px.
+- **R1 / step 10 (test-observer)** — PASS. IN CAMERA banner shown, no buttons,
+  no "Edit Record".
+- **R1 / step 11 (test-public)** — PASS. "Failed to load record" (GET record →
+  404) and no `/broadcast-box/` request made. Wording nit: "Failed to load
+  record" reads like an error rather than "you don't have access".
+- **R1 / step 12 (test-clerk)** — PARTIAL. Start, go in camera, resume all
+  PASS; stop pending (see top).
+- **R2 — "Guest" in the sidebar** — seen only before `23e07cd9`: signed in as
+  `admin` via /auth/login, landed on `/`, the sidebar footer button read
+  "U Guest" while the page showed signed-in actions (Create Record, Profile,
+  Settings). Menu not opened then. Since `23e07cd9`, test-clerk, test-observer
+  and test-public all show their names ("TC Test Clerk", etc.) after a fresh
+  login and after reloads. Likely fixed by the reload fix; not re-checked as
+  admin.
+- **R3 — "Sign in" does nothing** — page `/`, signed out, the "Sign in" button
+  in the middle quick-action row (Browse Records / Sign in / About this demo).
+  One click, no navigation, no console output. Going to /auth/login directly
+  works. **Probably part of a wider pattern:** the first click after a full page
+  load was ignored five times today ("Sign in" on /, "Start session" on
+  /settings/broadcast-box, "Go in camera" and "Resume public session" on the
+  record page, "Open live controls"). Each time the second click worked, and
+  the page looked fully rendered (timers running). Looks like the click lands
+  before hydration attaches handlers, or the first click is eaten by something
+  focusing. Not seen on in-app navigation.
+- **R4 — login after `fce89ad3`** — PASS up to the rate limit. Several
+  sign-out/sign-in cycles and full reloads after 22:38 stayed signed in.
+- **R5 — interrupted notice** — NOT RUN yet (blocked by R6). In batch 1b.
+
+### New — R6. The auth rate limit locks out normal use (FAIL)
+
+After about 12 minutes of normal testing (4 sign-ins, ~15 full page loads)
+every `/api/v1/auth/*` call answered **429**: `auth/password`, `auth/me` and
+`auth/providers`. The login page only said "Login failed".
+
+- `index.ts` applies 30 requests / 15 min to the whole `/api/v1/auth` prefix.
+  Every page load calls `auth/me` (and the login page also calls
+  `auth/providers`), so ordinary browsing burns the login budget. A clerk who
+  reloads a meeting page a dozen times can no longer sign in, or stay signed in.
+- Suggest: limit only the credential endpoints (`auth/password`, `auth/login`,
+  register, reset), not `auth/me` / `auth/providers`. And show the server's
+  "Too many authentication attempts — try again later" message on the login
+  page instead of "Login failed".
+- For this dev instance, `RATE_LIMIT_AUTH_MAX` could be raised meanwhile.
+
+### Also noticed
+
+- Settings → Broadcast Box: "Start session" stays enabled while the only
+  active device is already recording. Not tried; what does a second start on a
+  busy device do?
+- The UI dev server rebuilt mid-test twice (hot reload from the build session's
+  edits). Once it blanked the page just as a button was clicked; no request
+  was sent. Not a product issue.
