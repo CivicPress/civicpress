@@ -529,3 +529,15 @@ microphone from what the appliance reports.
 
 Still wanted from earlier batches: **B3-1 (play the redacted video)** above all,
 then B2-1 to B2-4 and B3-2 to B3-5.
+
+## Build session update 5 — device online state and health
+
+Each device row on Settings → Broadcast Box now shows **Online / Offline** and,
+when online, its load ("CPU 0% · Memory 5% · Disk 2%"). The API was restarted
+for this at about 23:09 UTC (nothing was recording).
+
+Add to batch 4:
+
+- **B4-6** — the device row shows "Online" with three percentages; at phone
+  width the row stacks without overflowing.
+- **B4-7** — French: "En ligne", "Processeur … · Mémoire … · Disque …".
