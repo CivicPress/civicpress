@@ -340,6 +340,7 @@
     "failedToUpdateRecord": "Failed to update record",
     "failedToDeleteRecord": "Failed to delete record",
     "failedToLoadRecord": "Failed to load record",
+    "notFoundOrNoAccess": "This record does not exist, or you do not have access to it.",
     "noPermissionToEdit": "You don't have permission to edit records.",
     "noPermissionToDelete": "You don't have permission to delete records.",
     "noPermissionToView": "You don't have permission to view records.",

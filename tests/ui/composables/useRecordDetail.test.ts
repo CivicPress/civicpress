@@ -12,7 +12,10 @@ import { useRecordDetail } from '~/composables/useRecordDetail';
 const civicApiMock = vi.fn();
 const routerPush = vi.fn();
 (global as any).useNuxtApp = vi.fn(() => ({ $civicApi: civicApiMock }));
-(global as any).useRouter = vi.fn(() => ({ push: routerPush, replace: vi.fn() }));
+(global as any).useRouter = vi.fn(() => ({
+  push: routerPush,
+  replace: vi.fn(),
+}));
 (global as any).useMarkdown = vi.fn(() => ({
   renderMarkdown: (s: string) => s,
 }));
@@ -83,6 +86,27 @@ describe('useRecordDetail — fetchRecord', () => {
     await d.fetchRecord();
 
     expect(d.error.value).toBeTruthy();
+  });
+  it.each([404, 403])(
+    'says "no such record or no access" on a %i, not that loading failed',
+    async (status) => {
+      // The shape civicApi throws.
+      civicApiMock.mockRejectedValue({ status, message: 'Record not found' });
+      const d = makeDetail();
+
+      await d.fetchRecord();
+
+      expect(d.error.value).toBe('records.notFoundOrNoAccess');
+    }
+  );
+
+  it('still reports a real failure as a failure', async () => {
+    civicApiMock.mockRejectedValue({ status: 500, message: 'boom' });
+    const d = makeDetail();
+
+    await d.fetchRecord();
+
+    expect(d.error.value).toBe('records.failedToLoadRecord');
   });
 });
 

@@ -3,6 +3,7 @@ import type { ApiResponse } from '~/utils/api-response';
 import type { RecordResponse } from '~/types/api-responses';
 import type { CivicRecord } from '~/stores/records';
 import { useAuthStore } from '~/stores/auth';
+import { isApiError } from '~/utils/errors';
 
 /**
  * Bundles state, fetch logic, link rewriting, and action handlers for the
@@ -220,21 +221,23 @@ export function useRecordDetail(deps: UseRecordDetailDeps) {
       return [] as Array<{ status: string; user?: string; date?: string }>;
     }
 
-    return source
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      .map((entry: any) => ({
-        status: entry?.status || entry?.value || entry?.name,
-        user: entry?.user || entry?.by || entry?.actor || entry?.updated_by,
-        date:
-          entry?.date ||
-          entry?.at ||
-          entry?.timestamp ||
-          entry?.updated_at ||
-          entry?.created_at,
-      }))
-      .filter(
-        (entry) => typeof entry.status === 'string' && entry.status.length > 0
-      );
+    return (
+      source
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        .map((entry: any) => ({
+          status: entry?.status || entry?.value || entry?.name,
+          user: entry?.user || entry?.by || entry?.actor || entry?.updated_by,
+          date:
+            entry?.date ||
+            entry?.at ||
+            entry?.timestamp ||
+            entry?.updated_at ||
+            entry?.created_at,
+        }))
+        .filter(
+          (entry) => typeof entry.status === 'string' && entry.status.length > 0
+        )
+    );
   });
 
   const canEditRecords = computed(() => {
@@ -339,7 +342,9 @@ export function useRecordDetail(deps: UseRecordDetailDeps) {
       const { $civicApi } = useNuxtApp();
       const response = (await $civicApi(
         `/api/v1/records/${id}`
-      )) as ApiResponse<RecordResponse & { created?: string; updated?: string }>;
+      )) as ApiResponse<
+        RecordResponse & { created?: string; updated?: string }
+      >;
 
       if (response && response.success && response.data) {
         const apiRecord = response.data;
@@ -384,7 +389,15 @@ export function useRecordDetail(deps: UseRecordDetailDeps) {
         throw new Error(t('records.failedToLoadRecord'));
       }
     } catch (err: unknown) {
-      error.value = (err instanceof Error ? err.message : '') || t('records.failedToLoadRecord');
+      // The API answers 404 both for a record that does not exist and for one
+      // this user may not see (it does not reveal which). Neither is a fault,
+      // so do not word it as one.
+      const status = isApiError(err) ? err.status : undefined;
+      error.value =
+        status === 404 || status === 403
+          ? t('records.notFoundOrNoAccess')
+          : (err instanceof Error ? err.message : '') ||
+            t('records.failedToLoadRecord');
       console.error('Error fetching record:', err);
     } finally {
       loading.value = false;

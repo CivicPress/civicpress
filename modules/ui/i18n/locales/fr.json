@@ -324,6 +324,7 @@
     "failedToUpdateRecord": "Échec de la mise à jour du document",
     "failedToDeleteRecord": "Échec de la suppression du document",
     "failedToLoadRecord": "Échec du chargement du document",
+    "notFoundOrNoAccess": "Ce document n'existe pas, ou vous n'y avez pas accès.",
     "noPermissionToEdit": "Vous n'avez pas la permission de modifier les documents.",
     "noPermissionToDelete": "Vous n'avez pas la permission de supprimer les documents.",
     "noPermissionToView": "Vous n'avez pas la permission de voir les documents.",
