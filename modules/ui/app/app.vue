@@ -1,4 +1,11 @@
 <script setup lang="ts">
+import { en as uiEn, fr as uiFr } from '@nuxt/ui/locale';
+
+// The UI library has its own labels ("Open sidebar", "Close", …). Without
+// this they stayed English whatever language the site was in.
+const { locale: siteLocale } = useI18n();
+const uiLocale = computed(() => (siteLocale.value === 'fr' ? uiFr : uiEn));
+
 // Set up proper head management for SPA mode
 // This provides the context that UI plugins need
 useHead({
@@ -96,7 +103,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <UApp>
+  <UApp :locale="uiLocale">
     <NuxtLoadingIndicator />
 
     <!--
@@ -113,7 +120,10 @@ onMounted(() => {
           padding: 2rem;
           max-width: 680px;
           margin: 2rem auto;
-          font-family: system-ui, -apple-system, sans-serif;
+          font-family:
+            system-ui,
+            -apple-system,
+            sans-serif;
           line-height: 1.6;
         "
       >
@@ -124,14 +134,13 @@ onMounted(() => {
         </p>
         <p>
           CivicPress stores civic records as plain Markdown so they remain
-          readable forever, with or without this web interface. In the
-          meantime:
+          readable forever, with or without this web interface. In the meantime:
         </p>
         <ul>
           <li>
             Records live as plain text in the project's
-            <code>data/records/</code> directory and can be read with any
-            text viewer.
+            <code>data/records/</code> directory and can be read with any text
+            viewer.
           </li>
           <li>
             Your municipality can provide raw record access via
@@ -139,13 +148,15 @@ onMounted(() => {
           </li>
           <li>
             Track the no-JavaScript / server-rendered version on the
-            <a href="https://github.com/CivicPress/civicpress">project repository</a>.
+            <a href="https://github.com/CivicPress/civicpress"
+              >project repository</a
+            >.
           </li>
         </ul>
         <p>
-          <strong>Public infrastructure must stay public.</strong> If you
-          can't reach civic records because of a software requirement,
-          that's a bug — please tell your municipality.
+          <strong>Public infrastructure must stay public.</strong> If you can't
+          reach civic records because of a software requirement, that's a bug —
+          please tell your municipality.
         </p>
       </div>
     </noscript>

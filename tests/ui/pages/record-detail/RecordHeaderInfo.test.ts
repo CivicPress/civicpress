@@ -60,6 +60,23 @@ describe('RecordHeaderInfo', () => {
     expect(getTypeIcon).toHaveBeenCalledWith('bylaw');
   });
 
+  it('shows the translated type name when given one, the raw type otherwise', () => {
+    const plain = mountHeader({ type: 'session' }).wrapper;
+    expect(plain.find('[data-testid="record-type"]').text()).toBe('session');
+
+    const wrapper = mount(RecordHeaderInfo, {
+      props: {
+        record: { ...baseRecord(), type: 'session' } as any,
+        statusDisplay: 'Published',
+        formatDate: (d: unknown) => String(d),
+        getTypeIcon: () => 'i',
+        getTypeLabel: (t: string) => (t === 'session' ? 'Séance' : t),
+      },
+      global: { stubs },
+    });
+    expect(wrapper.find('[data-testid="record-type"]').text()).toBe('Séance');
+  });
+
   it('omits the author line when the record has no author', () => {
     const { wrapper } = mountHeader({ author: '' });
     expect(wrapper.text()).not.toContain('clerk-jo');

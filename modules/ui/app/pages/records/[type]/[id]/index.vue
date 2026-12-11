@@ -38,6 +38,7 @@ const {
   additionalMetadata,
   formatDate,
   getTypeIcon,
+  getTypeLabel,
   getMetadataFieldLabel,
   fetchRecord,
   goBack,
@@ -143,6 +144,7 @@ const transcriptStatus = computed(
           :status-display="statusDisplay"
           :format-date="formatDate"
           :get-type-icon="getTypeIcon"
+          :get-type-label="getTypeLabel"
         />
 
         <!-- BroadcastBox: live controls while this session is being recorded -->

@@ -8,9 +8,11 @@ interface Props {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   formatDate: (input: any) => string;
   getTypeIcon: (type: string) => string;
+  /** Translated name of a record type; the raw type key is shown without it. */
+  getTypeLabel?: (type: string) => string;
 }
 
-defineProps<Props>();
+const props = defineProps<Props>();
 
 const { t } = useI18n();
 const authStore = useAuthStore();
@@ -31,11 +33,10 @@ const authStore = useAuthStore();
         >
       </span>
       <span class="inline-flex items-center gap-2">
-        <UIcon
-          :name="getTypeIcon(record.type)"
-          class="w-4 h-4 text-gray-500"
-        />
-        <span class="uppercase tracking-wide">{{ record.type }}</span>
+        <UIcon :name="getTypeIcon(record.type)" class="w-4 h-4 text-gray-500" />
+        <span class="uppercase tracking-wide" data-testid="record-type">{{
+          props.getTypeLabel?.(record.type) || record.type
+        }}</span>
       </span>
       <span class="inline-flex items-center gap-2">
         <UIcon name="i-lucide-calendar" class="w-4 h-4 text-gray-500" />
