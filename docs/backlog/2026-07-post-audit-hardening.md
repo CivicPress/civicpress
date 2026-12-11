@@ -2668,3 +2668,103 @@ Recorded so they are not re-investigated:
   that return it are behind `config:manage` plus `system:admin`, and
   configuration export excludes it.
 - Notification audit rows carry no recipient and no template data.
+
+## BroadcastBox — found during the 2026-12-11 hardware test
+
+Found while running the appliance end to end from a phone (start → in camera →
+stop → redacted video + transcript) and during a Chrome pass on the new live
+session controls. "Device" paths are in the BroadcastBox hardware repo.
+Narrative and reproduction detail:
+`docs/handoff/2026-12-11-bb-live-session-controls.md`.
+
+### Landed on `feat/bb-live-session-controls` (not yet merged)
+
+- [x] **Live session controls on the session record page** — public ↔ in camera,
+      device-confirmed (`POST /broadcast-box/sessions/:id/visibility`);
+      `LiveSessionPanel.vue`.
+- [x] **A recording the device has lost is noticed** — status-report
+      reconciliation (`SessionController.reconcileWithDeviceReport`), 409
+      `SESSION_LOST_ON_DEVICE`, "Recording interrupted" on the page. Verified on
+      the appliance (failed 67 s after its service was restarted mid-recording).
+- [x] **A page reload signed the user out** — duplicate `Authorization` header
+      (`app/utils/http-headers.ts`, `plugins/01-civicApi.ts`). Every full load
+      by a signed-in user, on any page.
+- [x] **Bearer token logged to the browser console** on auth restore
+      (`stores/auth.ts`).
+
+### Open — reliability of an unattended appliance (do these first)
+
+- [ ] **Device tokens expire after 7 days and the device never refreshes them**
+      (`modules/broadcast-box/src/services/device-auth.ts:33`; the server has
+      `refreshToken`, nothing on the device calls it). An appliance left alone
+      for a week goes `AUTH_FAILED` → dormant and needs a manual re-enrol
+      (`POST /devices/:id/enroll` + `configure_device.py --enroll`). Hit for
+      real: the test appliance had been offline since September.
+- [ ] **`sources.set` accepts an audio source the device cannot open, then
+      records from a fallback without saying so** (device
+      `command_handler.py:1767`, "Using fallback audio source"). The ack says
+      `configured`. A meeting can be recorded from the wrong microphone with no
+      warning anywhere. Should refuse, or report the source actually used.
+- [ ] **Capture devices are enumerated only at device startup** — a camera or
+      microphone plugged in later is not fully visible until the service
+      restarts (the cause of the wrong-microphone case above).
+- [ ] **`stop` on a session the device has already lost leaves it `stopping` for
+      ever.** Reconciliation only covers `recording`; extend it (or fail the
+      session when the device nacks `stop_session`).
+- [ ] **The device does not report its current visibility.** The server's
+      `metadata.visibility` is right only because the server is the sole sender.
+      Add it to the device status report and reconcile.
+- [ ] **A partial recording on the device is orphaned when its service restarts
+      mid-session** — the file stays in `storage/<session>/`, is never uploaded,
+      and nothing reports it.
+- [ ] **AUTH_FAILED exits the device process and systemd restarts it every ~30
+      s** (unit ships `Restart=on-failure`). Needs the maintainer's call: stay
+      alive but quiet, or exit with a code the unit does not restart.
+
+### Open — operator experience
+
+- [ ] **No scheduled recordings.** The API has start-now only; the device's
+      scheduled/offline recording is a stub. Wants scoping (a meeting model
+      exists as a spec:
+      `docs/specs/2026-06-26-broadcast-box-meeting-model-design.md`).
+- [ ] **Device setup controls in CivicPress** — pick the video/audio source, see
+      online state and health. Commands exist; there is no UI.
+- [ ] **Live preview in CivicPress** — the WebRTC relay through the device room
+      exists; there is no viewer. Until then the appliance's own config UI is
+      the only preview.
+- [ ] **A device's name does not reach CivicPress** — renaming it in the
+      appliance's config UI changes only the device.
+- [ ] **Session manifests arrive UNVERIFIED after
+      `configure_device.py     --enroll`** — that path does not register the
+      device signing key.
+
+### Open — the appliance's local config UI (device repo)
+
+- [ ] **`POST /api/config/apply` is a stub** (`web/api/routes.py:283`, "For now,
+      just return success") — the UI's apply/restart button reports success and
+      does nothing. Implement or remove the button.
+- [ ] **`/api/status` reports `enrolled: false` on an enrolled, connected
+      device** (`web/api/routes.py:180` reads a config key enrolment does not
+      set).
+- [ ] **The config UI closes itself 15 minutes after the service starts, with no
+      setting.** A change adding `AP_MODE_TIMEOUT_MINUTES` (default unchanged)
+      exists on a local device-repo branch, `feat/ap-mode-timeout-setting`,
+      uncommitted — needs the maintainer's decision before it goes anywhere.
+
+### Open — CivicPress UI and deployment
+
+- [ ] **Dev proxy strips `/api`** (`modules/ui/nuxt.config.ts`,
+      `nitro.devProxy['/api']`): with the documented `CIVIC_API_CLIENT_BASE=''`
+      the proxied request reaches the API as `/v1/...` and login 404s, unless
+      `API_BASE_URL` ends in `/api`. The config comment says the path passes
+      through; it does not.
+- [ ] **An instance created before BroadcastBox permissions shipped has a
+      `clerk` role without them, and without `records:view_unpublished`** — a
+      clerk there cannot open the page a new session lands on. Needs a migration
+      note or a `civic doctor` check; the shipped defaults are right.
+- [ ] **Sidebar user menu shows "Guest" while signed in as admin** — reported by
+      the browser pass, not yet reproduced here.
+- [ ] **Home page "Sign in" button does nothing** — reported by the browser
+      pass, not yet reproduced here.
+- [ ] **BroadcastBox storage ignores `storage.yml` `backend.path`** (carried
+      forward from 2026-08-05; still true).
