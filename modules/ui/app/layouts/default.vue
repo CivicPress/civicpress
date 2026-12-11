@@ -106,6 +106,10 @@ onMounted(async () => {
       v-model:collapsed="appStore.sidebarCollapsed"
       collapsible
       resizable
+      :menu="{
+        title: t('navigation.menuTitle'),
+        description: t('navigation.menuDescription'),
+      }"
       class="bg-elevated/25"
       :toggle="{
         color: 'primary',

@@ -572,6 +572,8 @@
     }
   },
   "navigation": {
+    "menuTitle": "Navigation menu",
+    "menuDescription": "Site sections and your account",
     "records": {
       "drafts": "Drafts"
     }

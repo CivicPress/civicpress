@@ -572,6 +572,8 @@
     }
   },
   "navigation": {
+    "menuTitle": "Menu de navigation",
+    "menuDescription": "Sections du site et votre compte",
     "records": {
       "drafts": "Brouillons"
     }
