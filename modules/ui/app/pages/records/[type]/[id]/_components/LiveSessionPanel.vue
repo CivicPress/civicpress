@@ -1,0 +1,334 @@
+<script setup lang="ts">
+// Live control of a BroadcastBox recording, shown on the session record's own
+// page while that session is being recorded.
+//
+// The visibility shown here is what the DEVICE last confirmed — the server
+// only stores a change after the device acks it — never merely what was asked
+// for. When this panel can no longer vouch for that (a switch that was not
+// confirmed, or polling that keeps failing) it says so instead of guessing.
+import {
+  useBroadcastBox,
+  type BroadcastSession,
+  type SessionVisibility,
+} from '~/composables/useBroadcastBox';
+
+const props = defineProps<{
+  /** The CivicPress session record this page is showing. */
+  recordId: string;
+}>();
+const emit = defineEmits<{
+  /** The recording finished processing — the record now has new content. */
+  ended: [];
+}>();
+
+const { t } = useI18n();
+const authStore = useAuthStore();
+const toast = useToast();
+const bb = useBroadcastBox();
+
+const canView = computed(() =>
+  authStore.hasPermission('broadcast-box:sessions:view')
+);
+const canManage = computed(() =>
+  authStore.hasPermission('broadcast-box:sessions:manage')
+);
+
+const FINALIZING = ['stopping', 'encoding', 'uploading'];
+const session = ref<BroadcastSession | null>(null);
+const isRecording = computed(() => session.value?.status === 'recording');
+const visibility = computed<SessionVisibility>(
+  () => session.value?.metadata?.visibility?.current ?? 'public'
+);
+
+// Of the sessions recorded against this record, the one worth showing: the
+// recording one, else one still being finalized.
+const pickLive = (list: BroadcastSession[]) =>
+  list.find((s) => s.status === 'recording') ??
+  list.find((s) => FINALIZING.includes(s.status)) ??
+  null;
+
+const busy = ref(false);
+const stopBusy = ref(false);
+// Stays on screen until the next confirmed switch: the operator must not be
+// left believing the room went in camera when it did not.
+const switchError = ref('');
+const confirmPublicOpen = ref(false);
+
+const switchVisibility = async (next: SessionVisibility) => {
+  const current = session.value;
+  if (!current) return;
+  busy.value = true;
+  try {
+    session.value = await bb.setSessionVisibility(current.id, next);
+    switchError.value = '';
+    toast.add({
+      title: t('common.success'),
+      description:
+        next === 'in_camera'
+          ? t('settings.broadcastBox.live.nowInCamera')
+          : t('settings.broadcastBox.live.nowPublic'),
+      color: 'primary',
+    });
+  } catch (err: unknown) {
+    console.error('Visibility change failed:', err);
+    switchError.value =
+      visibility.value === 'in_camera'
+        ? t('settings.broadcastBox.live.notConfirmedStillInCamera')
+        : t('settings.broadcastBox.live.notConfirmedStillPublic');
+  } finally {
+    busy.value = false;
+  }
+};
+
+// Resuming the public session is the direction that can expose a closed
+// discussion, so it takes a second, deliberate tap.
+const confirmResumePublic = async () => {
+  confirmPublicOpen.value = false;
+  await switchVisibility('public');
+};
+
+const stop = async () => {
+  const current = session.value;
+  if (!current) return;
+  stopBusy.value = true;
+  try {
+    session.value = await bb.stopSession(current.id);
+    toast.add({
+      title: t('common.success'),
+      description: t('settings.broadcastBox.sessionStopped'),
+      color: 'primary',
+    });
+  } catch (err: unknown) {
+    console.error('Stop session failed:', err);
+  } finally {
+    stopBusy.value = false;
+  }
+};
+
+// --- Keeping the panel current ---
+const POLL_MS = 5000;
+const MAX_POLL_FAILURES = 3;
+const pollFailures = ref(0);
+// Polling gave up: what is on screen may no longer match the device.
+const stale = computed(() => pollFailures.value >= MAX_POLL_FAILURES);
+
+const load = async () => {
+  const hadSession = !!session.value;
+  const list = await bb.listSessionsForRecord(props.recordId);
+  // A switch or stop that started while this request was in flight wins.
+  if (busy.value || stopBusy.value) return;
+  session.value = pickLive(list);
+  pollFailures.value = 0;
+  if (hadSession && !session.value) emit('ended');
+};
+
+const poll = async () => {
+  if (!session.value || busy.value || stopBusy.value || stale.value) return;
+  try {
+    await load();
+  } catch {
+    pollFailures.value += 1;
+  }
+};
+
+const retry = async () => {
+  pollFailures.value = 0;
+  try {
+    await load();
+  } catch {
+    pollFailures.value = MAX_POLL_FAILURES;
+  }
+};
+
+const now = ref(Date.now());
+const formatElapsed = (fromIso?: string) => {
+  if (!fromIso) return '—';
+  const total = Math.max(
+    0,
+    Math.floor((now.value - new Date(fromIso).getTime()) / 1000)
+  );
+  const h = Math.floor(total / 3600);
+  const mm = String(Math.floor((total % 3600) / 60)).padStart(2, '0');
+  const ss = String(total % 60).padStart(2, '0');
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+};
+
+let clockTimer: ReturnType<typeof setInterval> | undefined;
+let pollTimer: ReturnType<typeof setInterval> | undefined;
+onMounted(async () => {
+  if (!canView.value) return;
+  try {
+    await load();
+  } catch {
+    // No panel: the record page works without it.
+    return;
+  }
+  clockTimer = setInterval(() => (now.value = Date.now()), 1000);
+  pollTimer = setInterval(poll, POLL_MS);
+});
+onUnmounted(() => {
+  clearInterval(clockTimer);
+  clearInterval(pollTimer);
+});
+</script>
+
+<template>
+  <UCard v-if="session" class="overflow-visible" data-testid="live-session">
+    <template #header>
+      <div class="flex items-center justify-between gap-3">
+        <div class="min-w-0">
+          <h3 class="text-lg font-semibold">
+            {{
+              isRecording
+                ? t('settings.broadcastBox.live.recording')
+                : t('settings.broadcastBox.live.finalizing')
+            }}
+          </h3>
+          <p
+            v-if="isRecording"
+            class="text-sm text-gray-600 dark:text-gray-400 font-mono"
+          >
+            {{ formatElapsed(session.startedAt) }}
+          </p>
+          <p v-else class="text-sm text-gray-600 dark:text-gray-400">
+            {{ t('settings.broadcastBox.live.finalizingHelp') }}
+          </p>
+        </div>
+        <span v-if="isRecording" class="relative flex h-3 w-3 shrink-0">
+          <span
+            class="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-500 opacity-75"
+          />
+          <span class="relative inline-flex h-3 w-3 rounded-full bg-red-600" />
+        </span>
+        <UIcon
+          v-else
+          name="i-lucide-loader-2"
+          class="w-5 h-5 animate-spin text-gray-400 shrink-0"
+        />
+      </div>
+    </template>
+
+    <template v-if="isRecording">
+      <UAlert
+        v-if="stale"
+        :title="t('settings.broadcastBox.live.stale')"
+        color="warning"
+        variant="solid"
+        icon="i-lucide-wifi-off"
+        class="mb-4"
+        data-testid="live-stale"
+      >
+        <template #footer>
+          <UButton color="neutral" variant="solid" size="sm" @click="retry">
+            {{ t('settings.broadcastBox.refresh') }}
+          </UButton>
+        </template>
+      </UAlert>
+
+      <div
+        class="rounded-lg p-4 text-center mb-4"
+        :class="
+          visibility === 'in_camera'
+            ? 'bg-red-600 text-white'
+            : 'bg-green-100 text-green-900 dark:bg-green-900/40 dark:text-green-100'
+        "
+        data-testid="live-visibility"
+        role="status"
+        aria-live="assertive"
+      >
+        <div class="text-xl font-bold uppercase tracking-wide">
+          {{
+            visibility === 'in_camera'
+              ? t('settings.broadcastBox.live.inCamera')
+              : t('settings.broadcastBox.live.public')
+          }}
+        </div>
+        <div class="text-sm opacity-90">
+          <template v-if="visibility === 'in_camera'">
+            {{ t('settings.broadcastBox.live.inCameraHelp') }} ·
+            <span class="font-mono">{{
+              formatElapsed(session.metadata?.visibility?.changedAt)
+            }}</span>
+          </template>
+          <template v-else>
+            {{ t('settings.broadcastBox.live.publicHelp') }}
+          </template>
+        </div>
+      </div>
+
+      <UAlert
+        v-if="switchError"
+        :title="switchError"
+        color="error"
+        variant="solid"
+        icon="i-lucide-triangle-alert"
+        class="mb-4"
+        data-testid="live-switch-error"
+      />
+
+      <div v-if="canManage" class="grid gap-3 sm:grid-cols-2">
+        <UButton
+          v-if="visibility === 'public'"
+          block
+          size="xl"
+          color="error"
+          icon="i-lucide-eye-off"
+          :loading="busy"
+          data-testid="go-in-camera"
+          @click="switchVisibility('in_camera')"
+        >
+          {{ t('settings.broadcastBox.live.goInCamera') }}
+        </UButton>
+        <UButton
+          v-else
+          block
+          size="xl"
+          color="success"
+          icon="i-lucide-eye"
+          :loading="busy"
+          data-testid="resume-public"
+          @click="confirmPublicOpen = true"
+        >
+          {{ t('settings.broadcastBox.live.resumePublic') }}
+        </UButton>
+        <UButton
+          block
+          size="xl"
+          color="neutral"
+          variant="outline"
+          icon="i-lucide-circle-stop"
+          :loading="stopBusy"
+          data-testid="stop-recording"
+          @click="stop"
+        >
+          {{ t('settings.broadcastBox.live.stopRecording') }}
+        </UButton>
+      </div>
+    </template>
+
+    <UModal
+      v-model:open="confirmPublicOpen"
+      :title="t('settings.broadcastBox.live.confirmPublicTitle')"
+      :description="t('settings.broadcastBox.live.confirmPublicBody')"
+    >
+      <template #body>
+        <div class="flex justify-end gap-2">
+          <UButton
+            color="neutral"
+            variant="ghost"
+            @click="confirmPublicOpen = false"
+          >
+            {{ t('common.cancel') }}
+          </UButton>
+          <UButton
+            color="success"
+            data-testid="confirm-resume-public"
+            @click="confirmResumePublic"
+          >
+            {{ t('settings.broadcastBox.live.resumePublic') }}
+          </UButton>
+        </div>
+      </template>
+    </UModal>
+  </UCard>
+</template>

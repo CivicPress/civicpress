@@ -13,6 +13,7 @@ import type {
   BroadcastSession,
   SessionStatus,
   SessionMetadata,
+  SessionVisibility,
   StartSessionRequest,
 } from '../types/index.js';
 import type { DeviceManager } from './device-manager.js';
@@ -20,6 +21,17 @@ import type { DeviceConnectionTracker } from './device-connection-tracker.js';
 import type { RoomManager } from '@civicpress/realtime';
 import type { ProtocolHandler } from '../websocket/protocol.js';
 import type { DeviceCommandService } from './device-command-service.js';
+
+/**
+ * The device did not confirm a visibility change. The stored state was NOT
+ * changed; the caller must tell the operator the switch did not happen.
+ */
+export class VisibilityNotConfirmedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'VisibilityNotConfirmedError';
+  }
+}
 
 export class SessionController {
   private sessionModel: BroadcastSessionModel;
@@ -440,6 +452,79 @@ export class SessionController {
   }
 
   /**
+   * Switch a RECORDING session between public and in-camera (closed session).
+   *
+   * Fail-closed, like start (FA-BB-008): the row's `metadata.visibility` moves
+   * only after the device ACKS `set_visibility`. An operator who is told
+   * "in camera" while the device is still recording publicly is the worst
+   * outcome this control can have, so an unconfirmed change throws
+   * (`VisibilityNotConfirmedError`) and leaves the stored state untouched.
+   * There is deliberately no best-effort fallback when the command service is
+   * absent.
+   */
+  async setSessionVisibility(
+    sessionId: string,
+    visibility: SessionVisibility,
+    userId?: number
+  ): Promise<BroadcastSession> {
+    const session = await this.sessionModel.getById(sessionId);
+    if (!session) {
+      throw new Error(`Session not found: ${sessionId}`);
+    }
+    if (session.status !== 'recording') {
+      throw new Error(
+        `Session ${sessionId} is not recording. Current status: ${session.status}`
+      );
+    }
+    if (!this.deviceCommandService) {
+      throw new VisibilityNotConfirmedError(
+        'Device command service not available — cannot confirm the change'
+      );
+    }
+
+    const result = await this.deviceCommandService.executeCommand({
+      deviceId: session.deviceId,
+      action: 'set_visibility',
+      payload: { visibility },
+      source: userId !== undefined ? { type: 'user', userId } : { type: 'api' },
+    });
+    if (!result?.success) {
+      throw new VisibilityNotConfirmedError(
+        result?.error || 'Device did not acknowledge set_visibility'
+      );
+    }
+
+    const at = new Date().toISOString();
+    const previous = session.metadata?.visibility;
+    const updated = await this.sessionModel.update(sessionId, {
+      metadata: {
+        ...session.metadata,
+        visibility: {
+          current: visibility,
+          changedAt: at,
+          transitions: [...(previous?.transitions ?? []), { visibility, at }],
+        },
+      },
+    });
+
+    await this.deviceEventModel.create({
+      id: uuidv4(),
+      deviceId: session.deviceId,
+      eventType: 'session.visibility_changed',
+      eventData: { sessionId: session.id, visibility, userId },
+    });
+
+    coreInfo('Session visibility changed', {
+      operation: 'broadcast-box:session:visibility-changed',
+      sessionId: session.id,
+      deviceId: session.deviceId,
+      visibility,
+    });
+
+    return updated;
+  }
+
+  /**
    * Get session by ID
    */
   async getSession(sessionId: string): Promise<BroadcastSession | null> {
@@ -701,11 +786,11 @@ export class SessionController {
     if (action === 'publish_public') {
       patch.all_public = true;
     }
-    const merged = await this.recordManager.mergeCapture(
-      recordId,
-      patch,
-      { id: 1, username: 'system', role: 'admin' } as any
-    );
+    const merged = await this.recordManager.mergeCapture(recordId, patch, {
+      id: 1,
+      username: 'system',
+      role: 'admin',
+    } as any);
 
     coreInfo('Redaction override applied', {
       operation: 'broadcast-box:redaction:override',

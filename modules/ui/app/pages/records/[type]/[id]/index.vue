@@ -5,6 +5,7 @@ import RecordHeaderInfo from './_components/RecordHeaderInfo.vue';
 import RecordContentBody from './_components/RecordContentBody.vue';
 import RecordDetailAccordion from './_components/RecordDetailAccordion.vue';
 import TranscriptViewer from './_components/TranscriptViewer.vue';
+import LiveSessionPanel from './_components/LiveSessionPanel.vue';
 import { useRecordDetail } from '~/composables/useRecordDetail';
 
 // Route parameters
@@ -142,6 +143,13 @@ const transcriptStatus = computed(
           :status-display="statusDisplay"
           :format-date="formatDate"
           :get-type-icon="getTypeIcon"
+        />
+
+        <!-- BroadcastBox: live controls while this session is being recorded -->
+        <LiveSessionPanel
+          v-if="type === 'session'"
+          :record-id="id"
+          @ended="fetchRecord"
         />
 
         <RecordContentBody

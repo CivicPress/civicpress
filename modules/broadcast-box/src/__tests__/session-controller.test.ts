@@ -358,7 +358,9 @@ describe('SessionController', () => {
         mockLogger,
         { executeCommand } as any
       );
-      (controller as any).sessionModel = (sessionController as any).sessionModel;
+      (controller as any).sessionModel = (
+        sessionController as any
+      ).sessionModel;
       (controller as any).deviceEventModel = (
         sessionController as any
       ).deviceEventModel;
@@ -833,8 +835,8 @@ describe('SessionController', () => {
 
       await sessionController.linkFileToSession('bs-1', 'storage-uuid-1');
 
-      const written = await mockRecordManager.mergeCapture.mock.results[0]
-        .value;
+      const written =
+        await mockRecordManager.mergeCapture.mock.results[0].value;
       expect(written.av_file).toBe('storage-uuid-1');
       expect(written.redaction_status).toBe('pending');
       // segments + timing from the manifest survive the finalize write.
@@ -882,8 +884,8 @@ describe('SessionController', () => {
         segments: [{ start: 0, end: 30, visibility: 'public' }],
       });
 
-      const written = await mockRecordManager.mergeCapture.mock.results[0]
-        .value;
+      const written =
+        await mockRecordManager.mergeCapture.mock.results[0].value;
       expect(written.av_file).toBe('av-uuid-9'); // not clobbered
       expect(written.device).toBe('bb-001');
       expect(written.segments).toEqual([
@@ -907,8 +909,8 @@ describe('SessionController', () => {
       const overlay = mockRecordManager.mergeCapture.mock.calls[0][1];
       expect(overlay.av_file).toBeUndefined();
       // …so the merged capture keeps the finalize-bound file.
-      const written = await mockRecordManager.mergeCapture.mock.results[0]
-        .value;
+      const written =
+        await mockRecordManager.mergeCapture.mock.results[0].value;
       expect(written.av_file).toBe('av-uuid-9'); // manifest could not repoint it
     });
 
@@ -988,6 +990,145 @@ describe('SessionController', () => {
       await expect(
         sessionController.overrideRedaction('missing', 'retry', 'x')
       ).rejects.toThrow(/Session record not found/);
+    });
+  });
+  describe('setSessionVisibility — device-confirmed (fail-closed)', () => {
+    const buildController = (executeCommand?: any) => {
+      const controller = new SessionController(
+        mockDeviceManager,
+        mockConnectionTracker,
+        mockRoomManager,
+        mockProtocol,
+        mockRecordManager,
+        (sessionController as any).db,
+        mockLogger,
+        executeCommand ? ({ executeCommand } as any) : undefined
+      );
+      (controller as any).sessionModel = (
+        sessionController as any
+      ).sessionModel;
+      (controller as any).deviceEventModel = (
+        sessionController as any
+      ).deviceEventModel;
+      return controller;
+    };
+
+    const primeSession = (overrides: Record<string, unknown> = {}) => {
+      const sm = (sessionController as any).sessionModel;
+      const row = {
+        id: 'bsid',
+        deviceId: 'device-id',
+        status: 'recording',
+        metadata: { quality: 'high' },
+        ...overrides,
+      };
+      sm.getById.mockResolvedValue(row);
+      sm.update.mockImplementation(async (_id: string, patch: any) => ({
+        ...row,
+        ...patch,
+      }));
+      return sm;
+    };
+
+    it('stores the new visibility only after the device acks', async () => {
+      const executeCommand = vi.fn().mockResolvedValue({ success: true });
+      const sm = primeSession();
+
+      const result = await buildController(executeCommand).setSessionVisibility(
+        'bsid',
+        'in_camera',
+        7
+      );
+
+      expect(executeCommand).toHaveBeenCalledWith({
+        deviceId: 'device-id',
+        action: 'set_visibility',
+        payload: { visibility: 'in_camera' },
+        source: { type: 'user', userId: 7 },
+      });
+      expect(result.metadata.visibility?.current).toBe('in_camera');
+      expect(result.metadata.visibility?.transitions).toEqual([
+        { visibility: 'in_camera', at: result.metadata.visibility?.changedAt },
+      ]);
+      // Unrelated metadata survives the write.
+      expect(result.metadata.quality).toBe('high');
+      expect(sm.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('appends to the transition history on each confirmed change', async () => {
+      const executeCommand = vi.fn().mockResolvedValue({ success: true });
+      primeSession({
+        metadata: {
+          visibility: {
+            current: 'in_camera',
+            changedAt: '2026-01-01T00:00:00.000Z',
+            transitions: [
+              { visibility: 'in_camera', at: '2026-01-01T00:00:00.000Z' },
+            ],
+          },
+        },
+      });
+
+      const result = await buildController(executeCommand).setSessionVisibility(
+        'bsid',
+        'public'
+      );
+
+      expect(result.metadata.visibility?.current).toBe('public');
+      expect(
+        result.metadata.visibility?.transitions.map((x) => x.visibility)
+      ).toEqual(['in_camera', 'public']);
+    });
+
+    it('leaves the stored state untouched when the device does not ack', async () => {
+      const executeCommand = vi
+        .fn()
+        .mockResolvedValue({ success: false, error: 'Device not connected' });
+      const sm = primeSession();
+
+      await expect(
+        buildController(executeCommand).setSessionVisibility(
+          'bsid',
+          'in_camera'
+        )
+      ).rejects.toMatchObject({
+        name: 'VisibilityNotConfirmedError',
+        message: 'Device not connected',
+      });
+      expect(sm.update).not.toHaveBeenCalled();
+    });
+
+    it('refuses (no best-effort send) when there is no command service to confirm with', async () => {
+      const sm = primeSession();
+
+      await expect(
+        buildController().setSessionVisibility('bsid', 'in_camera')
+      ).rejects.toMatchObject({ name: 'VisibilityNotConfirmedError' });
+      expect(sm.update).not.toHaveBeenCalled();
+      expect(mockProtocol.createCommand).not.toHaveBeenCalled();
+    });
+
+    it('rejects a session that is not recording, without contacting the device', async () => {
+      const executeCommand = vi.fn();
+      primeSession({ status: 'stopping' });
+
+      await expect(
+        buildController(executeCommand).setSessionVisibility(
+          'bsid',
+          'in_camera'
+        )
+      ).rejects.toThrow('is not recording');
+      expect(executeCommand).not.toHaveBeenCalled();
+    });
+
+    it('rejects an unknown session', async () => {
+      const executeCommand = vi.fn();
+      (sessionController as any).sessionModel.getById.mockResolvedValue(null);
+
+      await expect(
+        buildController(executeCommand).setSessionVisibility('nope', 'public')
+      ).rejects.toThrow('Session not found');
+      expect(executeCommand).not.toHaveBeenCalled();
     });
   });
 });

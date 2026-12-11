@@ -17,7 +17,10 @@ interface AuthenticatedRequest extends Request {
   };
 }
 
-import type { SessionController } from '../services/session-controller.js';
+import {
+  VisibilityNotConfirmedError,
+  type SessionController,
+} from '../services/session-controller.js';
 import type { StartSessionRequest, SessionStatus } from '../types/index.js';
 import { requirePermission } from '../middleware/require-permission.js';
 
@@ -229,6 +232,73 @@ export function createSessionsRouter(
           error: {
             message:
               error instanceof Error ? error.message : 'Failed to stop session',
+          },
+        });
+      }
+    }
+  );
+
+  /**
+   * POST /api/v1/broadcast-box/sessions/:id/visibility
+   * Switch a recording session between public and in-camera. Succeeds only
+   * once the device has confirmed the change (502 otherwise — nothing changed).
+   */
+  router.post(
+    '/:id/visibility',
+    [
+      param('id').isUUID().withMessage('Session ID must be a valid UUID'),
+      body('visibility')
+        .isIn(['public', 'in_camera'])
+        .withMessage("visibility must be 'public' or 'in_camera'"),
+    ],
+    requirePermission('broadcast-box:sessions:manage', logger),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const errors = validationResult(req);
+        if (!errors.isEmpty()) {
+          return res.status(400).json({
+            success: false,
+            error: {
+              message: 'Validation failed',
+              details: errors.array(),
+            },
+          });
+        }
+
+        const session = await sessionController.setSessionVisibility(
+          req.params.id,
+          req.body.visibility,
+          req.user?.id
+        );
+
+        res.json({
+          success: true,
+          session,
+        });
+      } catch (error) {
+        logger.error('Error changing session visibility', {
+          operation: 'broadcast-box:api:sessions:visibility',
+          sessionId: req.params.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+
+        const statusCode =
+          error instanceof VisibilityNotConfirmedError
+            ? 502
+            : error instanceof Error && error.message.includes('not found')
+              ? 404
+              : error instanceof Error &&
+                  error.message.includes('not recording')
+                ? 409
+                : 500;
+
+        res.status(statusCode).json({
+          success: false,
+          error: {
+            message:
+              error instanceof Error
+                ? error.message
+                : 'Failed to change session visibility',
           },
         });
       }

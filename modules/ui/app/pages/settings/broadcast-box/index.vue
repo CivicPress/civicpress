@@ -116,7 +116,7 @@ const submitStart = async () => {
   if (!startDeviceId.value) return;
   startBusy.value = true;
   try {
-    await bb.quickStartSession({
+    const { civicpressSessionId } = await bb.quickStartSession({
       deviceId: startDeviceId.value,
       title: startTitle.value.trim() || undefined,
     });
@@ -126,7 +126,8 @@ const submitStart = async () => {
       color: 'primary',
     });
     startOpen.value = false;
-    await refresh();
+    // The meeting is run from the session record's own page (live controls).
+    await navigateTo(sessionRecordPath(civicpressSessionId));
   } catch (err: unknown) {
     console.error('Start session failed:', err);
   } finally {
@@ -152,6 +153,9 @@ const stop = async (sess: BroadcastSession) => {
     stopBusyId.value = null;
   }
 };
+
+const sessionRecordPath = (civicpressSessionId: string) =>
+  `/records/session/${civicpressSessionId}`;
 
 const isActive = (s: BroadcastSession) =>
   ['pending', 'recording', 'stopping', 'encoding', 'uploading'].includes(
@@ -348,7 +352,18 @@ onMounted(refresh);
                   {{ redaction[s.civicpressSessionId] }}
                 </UBadge>
                 <UButton
-                  :to="`/records/session/${s.civicpressSessionId}`"
+                  v-if="s.status === 'recording'"
+                  :to="sessionRecordPath(s.civicpressSessionId)"
+                  size="sm"
+                  color="error"
+                  icon="i-lucide-radio"
+                  data-testid="open-live"
+                >
+                  {{ t('settings.broadcastBox.live.openLive') }}
+                </UButton>
+                <UButton
+                  v-else
+                  :to="sessionRecordPath(s.civicpressSessionId)"
                   size="sm"
                   variant="ghost"
                   icon="i-lucide-external-link"
@@ -463,7 +478,11 @@ onMounted(refresh);
               <UInput v-model="startTitle" />
             </UFormField>
             <div class="flex justify-end gap-2">
-              <UButton color="neutral" variant="ghost" @click="startOpen = false">
+              <UButton
+                color="neutral"
+                variant="ghost"
+                @click="startOpen = false"
+              >
                 {{ t('common.cancel') }}
               </UButton>
               <UButton

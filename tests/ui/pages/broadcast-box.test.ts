@@ -65,7 +65,10 @@ const stubs = {
   },
   UBreadcrumb: { template: '<nav />' },
   UCard: { template: '<div><slot name="header" /><slot /></div>' },
-  UAlert: { props: ['title'], template: '<div class="alert">{{ title }}</div>' },
+  UAlert: {
+    props: ['title'],
+    template: '<div class="alert">{{ title }}</div>',
+  },
   UBadge: { template: '<span class="badge"><slot /></span>' },
   UButton: { props: ['to', 'disabled'], template: '<button><slot /></button>' },
   UModal: { template: '<div />' }, // closed by default; keep its content out
@@ -100,7 +103,9 @@ describe('useBroadcastBox composable', () => {
 
   it('swallows a missing-record error when reading redaction status', async () => {
     civicApiMock.mockRejectedValueOnce(new Error('404'));
-    expect(await useBroadcastBox().getRedactionStatus('missing')).toBeUndefined();
+    expect(
+      await useBroadcastBox().getRedactionStatus('missing')
+    ).toBeUndefined();
   });
 });
 
@@ -125,5 +130,66 @@ describe('broadcast-box operator page', () => {
     const w = mountPage();
     await flushPromises();
     expect(w.text()).toContain('settings.broadcastBox.enrollDevice');
+  });
+});
+
+describe('broadcast-box operator page — handing off to the session page', () => {
+  const buttonByText = (w: ReturnType<typeof mountPage>, key: string) =>
+    w.findAll('button').find((b) => b.text() === key)!;
+
+  it('links a recording session to its live controls', async () => {
+    const w = mountPage();
+    await flushPromises();
+    const link = w.find('[data-testid="open-live"]');
+    expect(link.exists()).toBe(true);
+    expect(link.text()).toContain('settings.broadcastBox.live.openLive');
+  });
+
+  it('offers no live link for a session that is not recording', async () => {
+    civicApiMock.mockImplementation((url: string) =>
+      url === '/api/v1/broadcast-box/sessions'
+        ? Promise.resolve({
+            success: true,
+            sessions: [{ ...sessions[0], status: 'complete' }],
+          })
+        : routeApi(url)
+    );
+    const w = mountPage();
+    await flushPromises();
+    expect(w.find('[data-testid="open-live"]').exists()).toBe(false);
+  });
+
+  it('opens the session record page as soon as a recording starts', async () => {
+    const navigateTo = (global as any).navigateTo as ReturnType<typeof vi.fn>;
+    navigateTo.mockClear();
+    civicApiMock.mockImplementation((url: string) =>
+      url === '/api/v1/broadcast-box/sessions/quick-start'
+        ? Promise.resolve({
+            success: true,
+            session: { ...sessions[0], id: 'sess-2' },
+            civicpressSessionId: 'rec-2',
+          })
+        : routeApi(url)
+    );
+    const w = mount(BroadcastBoxPage, {
+      global: {
+        stubs: {
+          ...stubs,
+          UModal: {
+            props: ['open'],
+            template: '<div><slot v-if="open" name="body" /></div>',
+          },
+        },
+      },
+    });
+    await flushPromises();
+
+    await buttonByText(w, 'settings.broadcastBox.startSession').trigger(
+      'click'
+    );
+    await buttonByText(w, 'settings.broadcastBox.start').trigger('click');
+    await flushPromises();
+
+    expect(navigateTo).toHaveBeenCalledWith('/records/session/rec-2');
   });
 });

@@ -750,7 +750,27 @@
       "device": "Device",
       "selectDevice": "Select a device",
       "sessionTitle": "Session title",
-      "start": "Start"
+      "start": "Start",
+      "live": {
+        "recording": "Recording",
+        "public": "Public",
+        "publicHelp": "On the record — being recorded for the public",
+        "inCamera": "In camera",
+        "inCameraHelp": "Closed session — kept out of the public video and transcript",
+        "goInCamera": "Go in camera",
+        "resumePublic": "Resume public session",
+        "stopRecording": "Stop recording",
+        "nowInCamera": "The device confirmed: now in camera.",
+        "nowPublic": "The device confirmed: the session is public again.",
+        "notConfirmedStillPublic": "The device did not confirm. The session is STILL PUBLIC — try again.",
+        "notConfirmedStillInCamera": "The device did not confirm. The session is still in camera — try again.",
+        "confirmPublicTitle": "Resume the public session?",
+        "confirmPublicBody": "From this moment the recording is public again. Only continue once the closed discussion has ended.",
+        "finalizing": "Finishing the recording",
+        "finalizingHelp": "The device is uploading the recording. The video and transcript appear here once processing is done.",
+        "stale": "Lost contact with the server — this status may be out of date.",
+        "openLive": "Open live controls"
+      }
     },
     "title": "Settings",
     "profile": "Profile",

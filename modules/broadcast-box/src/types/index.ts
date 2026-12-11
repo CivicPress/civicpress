@@ -327,6 +327,25 @@ export interface SessionMetadata {
 
   quality?: string;
   pip?: PiPConfig;
+
+  /**
+   * Live visibility of a recording session, as last CONFIRMED by the device
+   * (set only after the device acks `set_visibility`). Absent = the session
+   * has been public since it started. This is the operator-facing live state;
+   * the authoritative per-segment record is still the device's signed
+   * `session.manifest` (`capture.segments`).
+   */
+  visibility?: SessionVisibilityState;
+}
+
+export type SessionVisibility = 'public' | 'in_camera';
+
+export interface SessionVisibilityState {
+  current: SessionVisibility;
+  /** ISO timestamp of the last device-confirmed change. */
+  changedAt: string;
+  /** Every device-confirmed change, oldest first. */
+  transitions: Array<{ visibility: SessionVisibility; at: string }>;
 }
 
 /**

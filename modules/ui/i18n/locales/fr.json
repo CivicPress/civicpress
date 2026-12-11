@@ -750,7 +750,27 @@
       "device": "Appareil",
       "selectDevice": "Sélectionner un appareil",
       "sessionTitle": "Titre de la session",
-      "start": "Démarrer"
+      "start": "Démarrer",
+      "live": {
+        "recording": "Enregistrement",
+        "public": "Public",
+        "publicHelp": "Séance publique — enregistrée pour le public",
+        "inCamera": "Huis clos",
+        "inCameraHelp": "Séance à huis clos — exclue de la vidéo et de la transcription publiques",
+        "goInCamera": "Passer à huis clos",
+        "resumePublic": "Reprendre la séance publique",
+        "stopRecording": "Arrêter l'enregistrement",
+        "nowInCamera": "L'appareil a confirmé : huis clos en cours.",
+        "nowPublic": "L'appareil a confirmé : la séance est de nouveau publique.",
+        "notConfirmedStillPublic": "L'appareil n'a pas confirmé. La séance est TOUJOURS PUBLIQUE — réessayez.",
+        "notConfirmedStillInCamera": "L'appareil n'a pas confirmé. La séance est toujours à huis clos — réessayez.",
+        "confirmPublicTitle": "Reprendre la séance publique ?",
+        "confirmPublicBody": "À partir de maintenant, l'enregistrement redevient public. Continuez seulement si la discussion à huis clos est terminée.",
+        "finalizing": "Finalisation de l'enregistrement",
+        "finalizingHelp": "L'appareil téléverse l'enregistrement. La vidéo et la transcription apparaîtront ici une fois le traitement terminé.",
+        "stale": "Connexion au serveur perdue — cet état n'est peut-être plus à jour.",
+        "openLive": "Ouvrir les contrôles en direct"
+      }
     },
     "title": "Paramètres",
     "profile": "Profil",

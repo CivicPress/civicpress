@@ -27,6 +27,15 @@ export interface EnrollmentResult {
   expiresAt: string;
 }
 
+export type SessionVisibility = 'public' | 'in_camera';
+
+/** Live visibility as last CONFIRMED by the device. Absent = public since start. */
+export interface SessionVisibilityState {
+  current: SessionVisibility;
+  changedAt: string;
+  transitions: Array<{ visibility: SessionVisibility; at: string }>;
+}
+
 export interface BroadcastSession {
   id: string;
   deviceId: string;
@@ -41,7 +50,7 @@ export interface BroadcastSession {
     | 'failed';
   startedAt?: string;
   stoppedAt?: string;
-  metadata?: Record<string, unknown>;
+  metadata?: Record<string, unknown> & { visibility?: SessionVisibilityState };
   createdAt: string;
   updatedAt: string;
 }
@@ -77,6 +86,16 @@ export function useBroadcastBox() {
     return res.sessions ?? [];
   }
 
+  /** The broadcast sessions recorded against one CivicPress session record. */
+  async function listSessionsForRecord(
+    civicpressSessionId: string
+  ): Promise<BroadcastSession[]> {
+    const res = (await $civicApi(`${base}/sessions`, {
+      query: { civicpressSessionId },
+    })) as { success: boolean; sessions?: BroadcastSession[] };
+    return res.sessions ?? [];
+  }
+
   async function quickStartSession(body: {
     deviceId: string;
     title?: string;
@@ -90,12 +109,31 @@ export function useBroadcastBox() {
       session: BroadcastSession;
       civicpressSessionId: string;
     };
-    return { session: res.session, civicpressSessionId: res.civicpressSessionId };
+    return {
+      session: res.session,
+      civicpressSessionId: res.civicpressSessionId,
+    };
   }
 
   async function stopSession(id: string): Promise<BroadcastSession> {
     const res = (await $civicApi(`${base}/sessions/${id}/stop`, {
       method: 'POST',
+    })) as { success: boolean; session: BroadcastSession };
+    return res.session;
+  }
+
+  /**
+   * Switch a recording session between public and in-camera. Resolves only
+   * once the DEVICE has confirmed the change; it rejects (502) when the device
+   * did not confirm, in which case nothing changed.
+   */
+  async function setSessionVisibility(
+    id: string,
+    visibility: SessionVisibility
+  ): Promise<BroadcastSession> {
+    const res = (await $civicApi(`${base}/sessions/${id}/visibility`, {
+      method: 'POST',
+      body: { visibility },
     })) as { success: boolean; session: BroadcastSession };
     return res.session;
   }
@@ -125,8 +163,10 @@ export function useBroadcastBox() {
     listDevices,
     enrollDevice,
     listSessions,
+    listSessionsForRecord,
     quickStartSession,
     stopSession,
+    setSessionVisibility,
     getRedactionStatus,
   };
 }
