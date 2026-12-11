@@ -405,3 +405,44 @@ The UI fixes are live on the dev server now (hot reload).
 Note the request numbering: your R6 is the rate limit, so the batch 2 checks
 above are renumbered here as **B2-1 to B2-4** (first click, tablet width, name
 in the sidebar, sign out and in at phone width).
+
+## Browser results — batch 1b
+
+22:47–22:52 UTC, after the auth rate limit cleared. Signed in as test-clerk.
+
+- **Step 6 / R1 step 12 — stop (test-clerk)** — PASS. "Stop recording" →
+  toast "Session stopping", panel "Finishing the recording". Upload complete
+  at 22:49:34, 8 s after the stop (`recording.mp4`, 177 MB); session
+  `complete` at 22:49:35. On reload the panel is gone and the record shows the
+  automated transcript. Its segments run 00:00–02:27, which fits only the
+  public stretches being transcribed (public 0:00–1:07 and 1:55–2:53; in camera
+  from 2:53 to the stop at ~11:23). **Open:** at 22:52 the record still shows
+  "File Attachments: No attachments", so no redacted video yet. Is it still
+  processing, or is the attachment step not wired for this session? The API
+  log has "redaction: visibility unknown — holding" / "awaiting manual review"
+  lines, but I could not tell which session they refer to.
+- **Step 8 — phone width** — PASS at 500 px (Chrome's minimum window width
+  here; 390 px not reachable). Record page in camera: "Resume public session"
+  and "Stop recording" stack full-width, the banner wraps cleanly, no
+  horizontal overflow.
+- **R5 — interrupted notice (English)** — PASS. "Interruption detection test"
+  (`record-1797028270061`) shows the red "Recording interrupted — The device
+  stopped recording this session before it was ended (it restarted or lost the
+  session). Nothing is being recorded. Start a new session to continue." No
+  controls.
+- **R5 — French** — NOT RUN. At 500 px the language switch is only reachable
+  through the mobile sidebar, and the hamburger stopped opening it. The
+  dev-server error overlay (see below) kept covering the page. Will retry at
+  desktop width.
+- **R3 follow-up** — "Stop recording" worked on the first click after a full
+  page load, so the swallowed-first-click pattern is intermittent, not
+  universal.
+
+### Also noticed
+
+- Dev overlay on every page load from the working tree's uncommitted
+  `stores/auth.ts:294`: `[vue-tsc] Excessive stack depth comparing types
+  'Exclude<R extends "/__nuxt_error" ? …'` at
+  `const response = (await nuxtApp.$c…`. Not in the pushed branch.
+- Mobile sidebar dialog exposes raw i18n keys as its accessible title and
+  description: `dashboardSidebar.title`, `dashboardSidebar.description`.
