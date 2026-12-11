@@ -30,23 +30,27 @@ watch(locale, (newLocale) => {
   }
 });
 
+const displayName = computed(() =>
+  userDisplayName(authStore.currentUser, t('common.guest'))
+);
+
 const generateAvatar = () => {
   if (authStore.currentUser?.avatar_url) {
     if (authStore.currentUser.avatar_url.includes('https://')) {
       return {
         src: authStore.currentUser.avatar_url,
-        alt: authStore.currentUser.name,
+        alt: displayName.value,
       };
     } else {
       return {
         src: authStore.currentUser.avatar_url,
-        alt: authStore.currentUser.name,
+        alt: displayName.value,
       };
     }
   } else {
     return {
       src: undefined,
-      alt: authStore.currentUser?.name || 'User',
+      alt: displayName.value,
     };
   }
 };
@@ -104,19 +108,21 @@ const items = computed<DropdownMenuItem[][]>(() => {
     {
       label: t('common.language'),
       icon: 'i-lucide-languages',
-      children: (locales.value as Array<{ name: string; code: string }>).map((loc) => ({
-        label: loc.name,
-        icon: loc.code === 'en' ? 'i-lucide-languages' : 'i-lucide-languages',
-        type: 'checkbox',
-        checked: locale.value === loc.code,
-        async onSelect(e: Event) {
-          e.preventDefault();
-          // setLocale is typed against the configured Locale literal union;
-          // loc.code originates from the same i18n locales list, so the cast
-          // is safe at the type-narrowing boundary.
-          await setLocale(loc.code as typeof locale.value);
-        },
-      })),
+      children: (locales.value as Array<{ name: string; code: string }>).map(
+        (loc) => ({
+          label: loc.name,
+          icon: loc.code === 'en' ? 'i-lucide-languages' : 'i-lucide-languages',
+          type: 'checkbox',
+          checked: locale.value === loc.code,
+          async onSelect(e: Event) {
+            e.preventDefault();
+            // setLocale is typed against the configured Locale literal union;
+            // loc.code originates from the same i18n locales list, so the cast
+            // is safe at the type-narrowing boundary.
+            await setLocale(loc.code as typeof locale.value);
+          },
+        })
+      ),
     },
   ]);
 
@@ -153,7 +159,7 @@ const items = computed<DropdownMenuItem[][]>(() => {
   >
     <UButton
       v-bind="{
-        label: collapsed ? undefined : authStore.currentUser?.name || 'Guest',
+        label: collapsed ? undefined : displayName,
         avatar: generateAvatar(),
         trailingIcon: collapsed ? undefined : 'i-lucide-chevrons-up-down',
       }"
@@ -166,6 +172,5 @@ const items = computed<DropdownMenuItem[][]>(() => {
         trailingIcon: 'text-dimmed',
       }"
     />
-
   </UDropdownMenu>
 </template>
