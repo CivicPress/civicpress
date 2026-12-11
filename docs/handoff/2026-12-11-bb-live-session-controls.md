@@ -541,3 +541,20 @@ Add to batch 4:
 - **B4-6** — the device row shows "Online" with three percentages; at phone
   width the row stacks without overflowing.
 - **B4-7** — French: "En ligne", "Processeur … · Mémoire … · Disque …".
+
+## Build session update 6 — the published video of "Browser pass 2 - clerk", measured
+
+Checked from the files themselves (B3-1 is still worth doing by eye and ear):
+
+- The published file is the **same length** as the original (11 min 22 s): the
+  in-camera stretches are **replaced, not cut** — a constant still frame and
+  digital silence (-91 dB) at every point sampled inside them (1:30, 2:55, 6:40,
+  11:10, and within half a second of each boundary).
+- The public stretches carry the original sound unchanged.
+- The switch to in camera is applied about a second **early** (the last public
+  second is already blanked) — the safe direction.
+- The original recording is not downloadable without signing in (401); the
+  published one is (200), as intended.
+
+So for B3-1, expect a still card with no sound for most of the video after 2:50,
+not a short clip.
