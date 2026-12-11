@@ -2708,9 +2708,10 @@ Narrative and reproduction detail:
 - [ ] **Capture devices are enumerated only at device startup** — a camera or
       microphone plugged in later is not fully visible until the service
       restarts (the cause of the wrong-microphone case above).
-- [ ] **`stop` on a session the device has already lost leaves it `stopping` for
-      ever.** Reconciliation only covers `recording`; extend it (or fail the
-      session when the device nacks `stop_session`).
+- [x] **`stop` on a session the device has already lost leaves it `stopping` for
+      ever.** FIXED `17ef9ad1` (acknowledged stop; unit-tested, appliance check
+      pending). Was: Reconciliation only covers `recording`; extend it (or fail
+      the session when the device nacks `stop_session`).
 - [ ] **The device does not report its current visibility.** The server's
       `metadata.visibility` is right only because the server is the sole sender.
       Add it to the device status report and reconcile.
@@ -2753,7 +2754,8 @@ Narrative and reproduction detail:
 
 ### Open — CivicPress UI and deployment
 
-- [ ] **Dev proxy strips `/api`** (`modules/ui/nuxt.config.ts`,
+- [x] **Dev proxy strips `/api`** — FIXED `fce89ad3`
+      (`modules/ui/dev-proxy.ts`). Was: (`modules/ui/nuxt.config.ts`,
       `nitro.devProxy['/api']`): with the documented `CIVIC_API_CLIENT_BASE=''`
       the proxied request reaches the API as `/v1/...` and login 404s, unless
       `API_BASE_URL` ends in `/api`. The config comment says the path passes
@@ -2762,9 +2764,19 @@ Narrative and reproduction detail:
       `clerk` role without them, and without `records:view_unpublished`** — a
       clerk there cannot open the page a new session lands on. Needs a migration
       note or a `civic doctor` check; the shipped defaults are right.
-- [ ] **Sidebar user menu shows "Guest" while signed in as admin** — reported by
-      the browser pass, not yet reproduced here.
-- [ ] **Home page "Sign in" button does nothing** — reported by the browser
-      pass, not yet reproduced here.
+- [x] **Sidebar user menu shows "Guest" while signed in as admin** — FIXED
+      `f1b52687`: the account had no display name; falls back to the username.
+- [x] **Home page "Sign in" button does nothing** — FIXED `e75a4a7e`. Real
+      cause: the layout opened the (hidden, modal) phone drawer on desktop, so
+      the first click on ANY page was swallowed.
+- [x] **Page loads spent the sign-in attempt limit** — found while testing;
+      FIXED `2485b1f1`. The strict /auth window counted the `me`, `csrf-token`
+      and `providers` GETs; ~10 page loads locked an address out of signing in.
+- [ ] **The login page says only "Login failed" when the server answers 429** —
+      it should show "Too many authentication attempts — try again later".
+- [ ] **"Start session" stays enabled while the only device is already
+      recording** — what a second start does on a busy device is unchecked.
+- [ ] **A record the user may not see says "Failed to load record"** — reads
+      like a fault, not "you do not have access".
 - [ ] **BroadcastBox storage ignores `storage.yml` `backend.path`** (carried
       forward from 2026-08-05; still true).

@@ -286,29 +286,29 @@ minutes.
 ## Browser results — batch 1
 
 Chrome on the Mac, dev UI through an SSH tunnel to the VM, 22:37–22:50 UTC,
-against the physical appliance. Test session `record-1797028683697`
-("Browser pass 2 - clerk") is **still recording**. It will be stopped as
-test-clerk once the auth rate limit (R6) lets the clerk sign in again; result to
-follow in batch 1b.
+against the physical appliance. Test session `record-1797028683697` ("Browser
+pass 2 - clerk") is **still recording**. It will be stopped as test-clerk once
+the auth rate limit (R6) lets the clerk sign in again; result to follow in batch
+1b.
 
 - **Original steps 1–5, 7, 9 (as test-clerk)** — PASS. Start lands on the record
-  page with PUBLIC; go in camera confirmed; resume confirm dialog, Cancel changes
-  nothing; reload while in camera comes back IN CAMERA and still signed in;
-  second tab follows a switch within ~5 s; Settings row shows "Open live
+  page with PUBLIC; go in camera confirmed; resume confirm dialog, Cancel
+  changes nothing; reload while in camera comes back IN CAMERA and still signed
+  in; second tab follows a switch within ~5 s; Settings row shows "Open live
   controls" and it leads to the record; French reads right ("Passer à huis
   clos", "HUIS CLOS", "Reprendre la séance publique").
 - **Step 8 (phone width)** — NOT RUN. The Chrome window could not be resized
   from the automation; needs a manual check or a headless run at 390 px.
 - **R1 / step 10 (test-observer)** — PASS. IN CAMERA banner shown, no buttons,
   no "Edit Record".
-- **R1 / step 11 (test-public)** — PASS. "Failed to load record" (GET record →
-  404) and no `/broadcast-box/` request made. Wording nit: "Failed to load
+- **R1 / step 11 (test-public)** — PASS. "Failed to load record" (GET record
+  → 404) and no `/broadcast-box/` request made. Wording nit: "Failed to load
   record" reads like an error rather than "you don't have access".
-- **R1 / step 12 (test-clerk)** — PARTIAL. Start, go in camera, resume all
-  PASS; stop pending (see top).
+- **R1 / step 12 (test-clerk)** — PARTIAL. Start, go in camera, resume all PASS;
+  stop pending (see top).
 - **R2 — "Guest" in the sidebar** — seen only before `23e07cd9`: signed in as
-  `admin` via /auth/login, landed on `/`, the sidebar footer button read
-  "U Guest" while the page showed signed-in actions (Create Record, Profile,
+  `admin` via /auth/login, landed on `/`, the sidebar footer button read "U
+  Guest" while the page showed signed-in actions (Create Record, Profile,
   Settings). Menu not opened then. Since `23e07cd9`, test-clerk, test-observer
   and test-public all show their names ("TC Test Clerk", etc.) after a fresh
   login and after reloads. Likely fixed by the reload fix; not re-checked as
@@ -319,9 +319,9 @@ follow in batch 1b.
   works. **Probably part of a wider pattern:** the first click after a full page
   load was ignored five times today ("Sign in" on /, "Start session" on
   /settings/broadcast-box, "Go in camera" and "Resume public session" on the
-  record page, "Open live controls"). Each time the second click worked, and
-  the page looked fully rendered (timers running). Looks like the click lands
-  before hydration attaches handlers, or the first click is eaten by something
+  record page, "Open live controls"). Each time the second click worked, and the
+  page looked fully rendered (timers running). Looks like the click lands before
+  hydration attaches handlers, or the first click is eaten by something
   focusing. Not seen on in-app navigation.
 - **R4 — login after `fce89ad3`** — PASS up to the rate limit. Several
   sign-out/sign-in cycles and full reloads after 22:38 stayed signed in.
@@ -329,8 +329,8 @@ follow in batch 1b.
 
 ### New — R6. The auth rate limit locks out normal use (FAIL)
 
-After about 12 minutes of normal testing (4 sign-ins, ~15 full page loads)
-every `/api/v1/auth/*` call answered **429**: `auth/password`, `auth/me` and
+After about 12 minutes of normal testing (4 sign-ins, ~15 full page loads) every
+`/api/v1/auth/*` call answered **429**: `auth/password`, `auth/me` and
 `auth/providers`. The login page only said "Login failed".
 
 - `index.ts` applies 30 requests / 15 min to the whole `/api/v1/auth` prefix.
@@ -338,16 +338,70 @@ every `/api/v1/auth/*` call answered **429**: `auth/password`, `auth/me` and
   `auth/providers`), so ordinary browsing burns the login budget. A clerk who
   reloads a meeting page a dozen times can no longer sign in, or stay signed in.
 - Suggest: limit only the credential endpoints (`auth/password`, `auth/login`,
-  register, reset), not `auth/me` / `auth/providers`. And show the server's
-  "Too many authentication attempts — try again later" message on the login
-  page instead of "Login failed".
+  register, reset), not `auth/me` / `auth/providers`. And show the server's "Too
+  many authentication attempts — try again later" message on the login page
+  instead of "Login failed".
 - For this dev instance, `RATE_LIMIT_AUTH_MAX` could be raised meanwhile.
 
 ### Also noticed
 
-- Settings → Broadcast Box: "Start session" stays enabled while the only
-  active device is already recording. Not tried; what does a second start on a
-  busy device do?
+- Settings → Broadcast Box: "Start session" stays enabled while the only active
+  device is already recording. Not tried; what does a second start on a busy
+  device do?
 - The UI dev server rebuilt mid-test twice (hot reload from the build session's
-  edits). Once it blanked the page just as a button was clicked; no request
-  was sent. Not a product issue.
+  edits). Once it blanked the page just as a button was clicked; no request was
+  sent. Not a product issue.
+
+## Build session update 2 — R2 and R3 found and fixed; batch 2 requests
+
+No need to answer R2 and R3: both reproduced here and fixed.
+
+- **R3 "Sign in does nothing" was bigger than the button.** On first load at
+  desktop width the layout opened the phone navigation drawer. It is hidden at
+  that width but still modal, so the **first click on any page was swallowed**.
+  Fixed (`e75a4a7e`).
+- **R2 "Guest" while signed in**: the account has no display name and the menu
+  looked at nothing else. It now shows the username (`f1b52687`).
+- **New: sign-in lockout.** Every page load made three requests that counted
+  against the 30-per-15-minutes sign-in limit, so about ten page loads locked
+  the address out of signing in ("Too many authentication attempts"). Fixed in
+  code (`2485b1f1`) but **not live yet** — it needs an API restart, which waits
+  until nothing is recording. Until then, if sign-in is refused, wait a few
+  minutes rather than retrying.
+- **Stop on a lost recording** now ends it as interrupted instead of leaving it
+  "stopping" for ever (`17ef9ad1`). Also waiting for that restart.
+
+The UI fixes are live on the dev server now (hot reload).
+
+### Batch 2 — please check and append `## Browser results — batch 2`
+
+- **B2-1 — first click.** In a fresh private window (no saved state), open the
+  home page signed out and click **Sign in** once: goes to the login page on the
+  first click. Then the same for any sidebar link on another page.
+- **B2-2 — tablet width (~800px wide).** Load any page: no drawer slides over
+  the content on load; the menu button still opens and closes it.
+- **B2-3 — name in the sidebar.** Signed in as the administrator: the menu shows
+  the username, not "Guest". Signed out: "Guest" ("Invité" in French).
+- **B2-4 — sign out, then sign in again** on a phone-width window: no drawer
+  left open afterwards.
+
+### Reply to your batch 1
+
+- **R6 (rate limit)** — same finding, reached independently; your suggested fix
+  is what `2485b1f1` does. Not live until the API restarts. The window has reset
+  since, so `test-clerk` can sign in again now. **Please stop "Browser pass 2 -
+  clerk" and push a line saying so** — the restart (which also brings the stop
+  fix live) waits on that recording and nothing else.
+- **Your "first click ignored five times" pattern** is exactly the drawer bug
+  above (`e75a4a7e`), not hydration. B2-1 and B2-2 check it.
+- **"Guest"** was not fixed by the reload fix — `admin` has no display name, the
+  test users do. `f1b52687` covers it; B2-3 re-checks as admin.
+- **Step 8 (phone width)** — covered from here with a headless 390px run, no
+  need to do it by hand.
+- **Login page says only "Login failed" on a 429**, **"Start session" enabled
+  while the device is recording**, and the **"Failed to load record" wording** —
+  all three taken; next on the build side.
+
+Note the request numbering: your R6 is the rate limit, so the batch 2 checks
+above are renumbered here as **B2-1 to B2-4** (first click, tablet width, name
+in the sidebar, sign out and in at phone width).
