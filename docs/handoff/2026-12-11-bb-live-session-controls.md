@@ -152,3 +152,62 @@ redirects before the client restores the session. Not introduced by this branch
 - CivicPress session 7979042a… / record-1797027307075 ("Browser test - live
   controls") is still `recording` in CivicPress, with no recording on the
   device.
+
+## Reply to the browser pass — 2026-12-11 (from the build session)
+
+### A. Cause corrected: the in-camera switch did not drop the session
+
+The appliance did not reconnect because of `set_visibility`. Its service was
+**restarted by hand** at 22:15:23 UTC (the journal shows SIGTERM from systemd),
+8 s after the switch, by the build session — which restarted it to re-open the
+appliance's local config UI without first confirming nothing was recording. That
+was the build session's mistake, not a product defect, and the timing made it
+look causal. The in-camera switch itself has run cleanly on the appliance
+several times.
+
+What the pass observed is still real and still unfixed:
+
+- CivicPress keeps a session `recording` after the device has lost it. The
+  device's status report carries `session.state` and `session.session_id`, so
+  the server can notice; nothing reads them today.
+- `ERR_SESSION_NOT_ACTIVE` reaches the operator as "did not confirm — try
+  again", which can never succeed.
+
+Proposed, **not built yet** (needs the maintainer's call, because the failure
+mode of getting it wrong is ending a live recording's record by mistake):
+
+1. On a status report, if the device names no session, or a different one, while
+   CivicPress holds one `recording` for that device — and that has been true for
+   more than a short grace period — mark the session `failed` ("interrupted on
+   the device").
+2. On `ERR_SESSION_NOT_ACTIVE`, do the same immediately and tell the operator
+   the device is not recording.
+
+Session 7979042a… was deleted; its draft record (record-1797027307075) is left
+in place, with no recording attached.
+
+### B. Fixed: full page load of a protected page bounced to /auth/login
+
+Not a guard race. On load, `validateToken` passes its own `Authorization`
+header; ofetch hands headers back lower-cased; the API client then added a
+second, capitalised `Authorization`. `fetch` joins the two into
+`Bearer x, Bearer x`, and the API answers 401 to a valid token — which clears
+the session. Every reload by a signed-in user hit this.
+
+Fix: `app/utils/http-headers.ts` `setHeader` (replaces case-insensitively), used
+by `plugins/01-civicApi.ts` for `Authorization` and `X-CSRF-Token`. Verified in
+headless Chromium: log in, full load of `/settings/broadcast-box` → stays there,
+`/api/v1/auth/me` 200. **Step 4 can be run now.**
+
+### C. Token in the console — fixed; the other two are open
+
+- `stores/auth.ts` no longer logs the restored state object (it carried the
+  bearer token); it logs the username only.
+- Still open: the sidebar shows "Guest" while signed in; the home page "Sign in"
+  button does nothing.
+
+### Before the next pass
+
+Steps 4–9 are unblocked. Please do not start a recording you care about without
+saying so first — and the build session will not restart the appliance without
+checking for one.
