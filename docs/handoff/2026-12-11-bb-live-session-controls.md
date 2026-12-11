@@ -505,3 +505,27 @@ Batch 2 (B2-1 to B2-4) still stands; these are additional.
 Heads-up: the build session starts short test recordings on the appliance now
 and then (titles start with "Stop check" or "Interruption"). It checks that
 nothing else is recording first and will not touch a session of yours.
+
+## Build session update 4 — camera and microphone picker
+
+New on Settings → Broadcast Box: each device has a **Sources** button
+(administrators only — it needs `broadcast-box:devices:manage`, which
+`test-clerk` does not have). It opens a dialog to choose the camera and the
+microphone from what the appliance reports.
+
+### Batch 4 — please append `## Browser results — batch 4`
+
+- **B4-1 — as admin**, open Sources: the two lists show real device names,
+  preselected to the current camera and microphone; Save is disabled until
+  something changes; "Picture-in-Picture" appears once.
+- **B4-2 — change the microphone, Save.** Toast, dialog closes. Reopen it at
+  once: it shows the new microphone (not the old one). **Then set it back to the
+  "Razer Kiyo Pro" camera and "Pro [Razer Kiyo Pro]" microphone** — that is the
+  pair the maintainer is testing with.
+- **B4-3 — as `test-clerk`**: no Sources button.
+- **B4-4 — while a session is recording** (as admin): the dialog shows the
+  warning that a change applies to the recording. Do not save in this case.
+- **B4-5 — French**: "Caméra et microphone", and the warning text.
+
+Still wanted from earlier batches: **B3-1 (play the redacted video)** above all,
+then B2-1 to B2-4 and B3-2 to B3-5.

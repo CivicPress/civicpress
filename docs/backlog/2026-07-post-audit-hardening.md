@@ -2728,8 +2728,12 @@ Narrative and reproduction detail:
       scheduled/offline recording is a stub. Wants scoping (a meeting model
       exists as a spec:
       `docs/specs/2026-06-26-broadcast-box-meeting-model-design.md`).
-- [ ] **Device setup controls in CivicPress** — pick the video/audio source, see
-      online state and health. Commands exist; there is no UI.
+- [~] **Device setup controls in CivicPress** — source picker LANDED (Settings →
+  Broadcast Box → Sources, `DeviceSourcesDialog.vue`). Still open: online state
+  and health on the page (`/devices/:id/health` reports 0% for CPU, memory and
+  disk — check the mapping), picture-in-picture setup. Was: — pick the
+  video/audio source, see online state and health. Commands exist; there is no
+  UI.
 - [ ] **Live preview in CivicPress** — the WebRTC relay through the device room
       exists; there is no viewer. Until then the appliance's own config UI is
       the only preview.
@@ -2739,11 +2743,39 @@ Narrative and reproduction detail:
       `configure_device.py     --enroll`** — that path does not register the
       device signing key.
 
+### Appliance fixes waiting in the device repo (local branches, not pushed)
+
+- [x] **A microphone plugged in after startup is never seen** — root cause of
+      the wrong-microphone recording: the video and audio device lists shared
+      one cache timestamp, so the audio list was enumerated once at startup.
+      Fixed on `fix/capture-device-cache` (separate timestamps, re-check before
+      any fallback, fallback from a configured source logged as a warning). 912
+      unit tests pass. Not deployed.
+- [x] **`/api/status` says `enrolled: false` on an enrolled device** — fixed on
+      `fix/config-ui-enrolled-status` (holding credentials counts). Not
+      deployed.
+- [ ] **Decision:** when the configured source is truly absent, should a
+      recording refuse to start instead of using another input? Today it records
+      from the first input found (now with a warning in the log).
+- [ ] **`list_sources` returns "Picture-in-Picture" once more on every call**
+      (three times after three calls) — it appends to a cached list.
+- [ ] **`get_status` is an allowed command in the API but the device answers
+      "Unknown command type"**.
+- [ ] **Device token refresh needs a design before code**: the server can rotate
+      (`refreshToken`, revokes the old token) but no route exposes it and the
+      device never asks. Rotation can lock a device out if the reply is lost
+      after the old token is revoked, and automatic re-enrolment is deliberately
+      disabled (one-time codes). Proposal to discuss: an authenticated HTTP
+      refresh the device calls when under 48 h remain, with the old token
+      honoured for a short overlap instead of revoked at once.
+
 ### Open — the appliance's local config UI (device repo)
 
-- [ ] **`POST /api/config/apply` is a stub** (`web/api/routes.py:283`, "For now,
-      just return success") — the UI's apply/restart button reports success and
-      does nothing. Implement or remove the button.
+- [ ] **`POST /api/config/apply` is a stub** (known: a unit test pins it
+      deliberately, `test_is_still_a_stub_that_only_promises_a_restart`)
+      (`web/api/routes.py:283`, "For now, just return success") — the UI's
+      apply/restart button reports success and does nothing. Implement or remove
+      the button.
 - [ ] **`/api/status` reports `enrolled: false` on an enrolled, connected
       device** (`web/api/routes.py:180` reads a config key enrolment does not
       set).
