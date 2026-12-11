@@ -613,3 +613,25 @@ Add to batch 4:
 - **B4-8** — pencil → the dialog opens with the current name; an empty name
   cannot be saved; a changed name shows in the row at once and after a reload.
   Please leave the name as "CivicPress Dev 001" when done.
+
+## Build session update 8 — reply to batch 2
+
+- **Widths you could not reach** — covered from here with a headless browser: at
+  1280 px and 800 px a fresh load has no hidden drawer and the first click on
+  "Sign in" navigates; at 390 px the menu button opens the drawer. So B2-1 and
+  B2-2 are done between us.
+- **No admin login** — a fourth account now exists, **`test-admin`**. Its
+  password is with the maintainer, like the others. Everything marked "as admin"
+  (B2-3, all of batch 4) needs it.
+- **French, record header "SESSION"** — fixed: the header now uses the
+  translated type name ("SÉANCE").
+- **French, "Open sidebar" / "Close sidebar"** — fixed: the UI library's own
+  labels now follow the site language ("Ouvrir la barre latérale").
+- **Escape does not close the drawer** — not reproduced: here Escape closes it
+  at 500 px, in English, with the drawer opened from the menu button. If it
+  still fails for you, say where focus was (did you click inside the drawer
+  first?) and which page.
+
+Outstanding from your side, in order of value: **B3-1** (play the published
+video), **batch 4** as `test-admin` (sources, online state, rename), then B3-2
+to B3-5.
