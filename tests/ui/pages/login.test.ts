@@ -102,6 +102,41 @@ describe('login page', () => {
     expect(vm.loading).toBe(false);
   });
 
+  it('says the attempt limit was reached, not that the login failed, on a 429', async () => {
+    login.mockReset();
+    // The shape civicApi throws; the store also records its generic message.
+    login.mockImplementation(async () => {
+      authError.value = 'Login failed';
+      throw { status: 429, errorCode: 'RATE_LIMITED', message: 'Too many' };
+    });
+    const wrapper = mount(Login, mountOptions);
+    const vm = wrapper.vm as any;
+
+    vm.state.username = 'jo';
+    vm.state.password = 'S3cret!';
+    await vm.handleCredentialsLogin();
+    await flushPromises();
+
+    expect(vm.error).toBe('auth.tooManyAttempts');
+    expect(navigateTo).not.toHaveBeenCalledWith('/');
+  });
+
+  it('goes back to the ordinary message when a later attempt is simply wrong', async () => {
+    login.mockReset();
+    login.mockRejectedValueOnce({ status: 429 });
+    login.mockRejectedValueOnce(new Error('Invalid username or password'));
+    const wrapper = mount(Login, mountOptions);
+    const vm = wrapper.vm as any;
+
+    await vm.handleCredentialsLogin();
+    await flushPromises();
+    expect(vm.error).toBe('auth.tooManyAttempts');
+
+    await vm.handleCredentialsLogin();
+    await flushPromises();
+    expect(vm.error).toBe('Invalid username or password');
+  });
+
   it('signs in with an OAuth token and redirects home', async () => {
     const wrapper = mount(Login, mountOptions);
     const vm = wrapper.vm as any;

@@ -130,6 +130,7 @@
     "githubTokenRequired": "GitHub Token Required",
     "githubTokenRequiredDesc": "You need a GitHub Personal Access Token with appropriate permissions to access CivicPress.",
     "loginFailed": "Login failed",
+    "tooManyAttempts": "Too many sign-in attempts from this network. Wait a few minutes, then try again.",
     "registrationSuccessful": "Registration successful! You can now sign in with your credentials.",
     "registrationFailed": "Registration failed",
     "createAccount": "Create Account",

@@ -130,6 +130,7 @@
     "githubTokenRequired": "Jeton GitHub requis",
     "githubTokenRequiredDesc": "Vous avez besoin d'un jeton d'accès personnel GitHub avec les permissions appropriées pour accéder à CivicPress.",
     "loginFailed": "Échec de la connexion",
+    "tooManyAttempts": "Trop de tentatives de connexion depuis ce réseau. Attendez quelques minutes, puis réessayez.",
     "registrationSuccessful": "Inscription réussie ! Vous pouvez maintenant vous connecter avec vos identifiants.",
     "registrationFailed": "Échec de l'inscription",
     "createAccount": "Créer un compte",
