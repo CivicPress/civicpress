@@ -753,6 +753,17 @@
       "done": "Terminé",
       "startDescription": "Démarrer l'enregistrement d'une réunion sur un appareil.",
       "deviceBusy": "Cet appareil enregistre déjà une séance.",
+      "sources": {
+        "button": "Sources",
+        "title": "Caméra et microphone",
+        "camera": "Caméra",
+        "microphone": "Microphone",
+        "notConnected": "non connecté",
+        "noneReported": "Cet appareil n'a encore signalé aucune caméra ni aucun microphone. Il les signale lorsqu'il est en ligne.",
+        "recordingWarning": "Cet appareil enregistre. Un changement s'applique immédiatement à l'enregistrement.",
+        "saved": "L'appareil utilise maintenant la caméra et le microphone sélectionnés.",
+        "notSaved": "L'appareil n'a pas accepté le changement; rien n'a été modifié."
+      },
       "device": "Appareil",
       "selectDevice": "Sélectionner un appareil",
       "sessionTitle": "Titre de la session",

@@ -753,6 +753,17 @@
       "done": "Done",
       "startDescription": "Start recording a civic meeting on a device.",
       "deviceBusy": "This device is already recording a session.",
+      "sources": {
+        "button": "Sources",
+        "title": "Camera and microphone",
+        "camera": "Camera",
+        "microphone": "Microphone",
+        "notConnected": "not connected",
+        "noneReported": "This device has not reported any camera or microphone yet. It reports them when it is online.",
+        "recordingWarning": "This device is recording. A change takes effect in the recording right away.",
+        "saved": "The device is now using the selected camera and microphone.",
+        "notSaved": "The device did not accept the change, so nothing changed."
+      },
       "device": "Device",
       "selectDevice": "Select a device",
       "sessionTitle": "Session title",

@@ -233,3 +233,60 @@ describe('broadcast-box operator page — handing off to the session page', () =
     expect(quickStarts()).toBe(0);
   });
 });
+
+describe('broadcast-box operator page — device sources', () => {
+  it('offers the camera/microphone picker only with broadcast-box:devices:manage', async () => {
+    hasPerm = (p) => p !== 'broadcast-box:devices:manage';
+    const without = mountPage();
+    await flushPromises();
+    expect(without.find('[data-testid="open-sources"]').exists()).toBe(false);
+
+    hasPerm = () => true;
+    const withPerm = mountPage();
+    await flushPromises();
+    expect(withPerm.find('[data-testid="open-sources"]').exists()).toBe(true);
+  });
+  it('shows the sources the appliance confirmed without waiting for its next report', async () => {
+    const withSources = {
+      ...devices[0],
+      capabilities: {
+        audioSourceObjects: [
+          { identifier: 'hdmi_audio', name: 'HDMI audio' },
+          { identifier: 'usb_mic', name: 'USB mic' },
+        ],
+      },
+      activeSources: { audio: { identifier: 'hdmi_audio' } },
+    };
+    civicApiMock.mockImplementation((url: string) =>
+      url === '/api/v1/broadcast-box/devices'
+        ? Promise.resolve({ success: true, devices: [withSources] })
+        : routeApi(url)
+    );
+    const w = mount(BroadcastBoxPage, {
+      global: {
+        stubs: {
+          ...stubs,
+          DeviceSourcesDialog: {
+            name: 'DeviceSourcesDialog',
+            props: ['device', 'open', 'recording'],
+            emits: ['saved'],
+            template:
+              '<div data-testid="dlg">{{ device?.activeSources?.audio?.name }}</div>',
+          },
+        },
+      },
+    });
+    await flushPromises();
+    await w.find('[data-testid="open-sources"]').trigger('click');
+    const reads = civicApiMock.mock.calls.length;
+
+    w.findComponent({ name: 'DeviceSourcesDialog' }).vm.$emit('saved', {
+      audio: 'usb_mic',
+    });
+    await flushPromises();
+
+    expect(w.find('[data-testid="dlg"]').text()).toBe('USB mic');
+    // Not by re-reading the list, which would still hold the old source.
+    expect(civicApiMock.mock.calls.length).toBe(reads);
+  });
+});

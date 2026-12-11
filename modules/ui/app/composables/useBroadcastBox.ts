@@ -10,6 +10,16 @@ import type { ApiResponse } from '~/utils/api-response';
  * `{ success, data }`).
  */
 
+/** A camera or microphone the appliance can capture from. */
+export interface CaptureSource {
+  identifier: string;
+  name?: string;
+  /** False when the appliance knows of it but it is not connected. */
+  available?: boolean;
+  /** `virtual` for composed sources such as picture-in-picture. */
+  type?: string;
+}
+
 export interface BroadcastDevice {
   id: string; // DB id (a UUID) — the identifier used by device + session routes
   deviceUuid: string; // the appliance's own UUID (NOT for session start)
@@ -19,6 +29,16 @@ export interface BroadcastDevice {
   lastSeenAt?: string;
   createdAt: string;
   updatedAt: string;
+  /** What the appliance last reported it can capture from. */
+  capabilities?: {
+    videoSourceObjects?: CaptureSource[];
+    audioSourceObjects?: CaptureSource[];
+  };
+  /** What it is set to record from, as last reported by the appliance. */
+  activeSources?: {
+    video?: CaptureSource | null;
+    audio?: CaptureSource | null;
+  };
 }
 
 export interface EnrollmentResult {
@@ -141,6 +161,26 @@ export function useBroadcastBox() {
   }
 
   /**
+   * Choose the camera and microphone an appliance records from. Resolves once
+   * the appliance has accepted the choice; rejects with its reason (for
+   * example a source that is no longer connected) when it has not, in which
+   * case nothing changed. Returns the identifiers the appliance confirmed.
+   */
+  async function setDeviceSources(
+    deviceId: string,
+    sources: { video?: string; audio?: string }
+  ): Promise<{ video?: string; audio?: string }> {
+    const res = (await $civicApi(`${base}/devices/${deviceId}/command`, {
+      method: 'POST',
+      body: { action: 'sources.set', payload: sources },
+    })) as {
+      success: boolean;
+      ack?: { payload?: { video?: string; audio?: string } };
+    };
+    return res.ack?.payload ?? sources;
+  }
+
+  /**
    * Redaction status lives on the CivicPress `session` record at
    * metadata.capture.redaction_status (pending | awaiting_visibility |
    * complete). Undefined = no capture yet. Swallows errors so a missing record
@@ -164,6 +204,7 @@ export function useBroadcastBox() {
   return {
     listDevices,
     enrollDevice,
+    setDeviceSources,
     listSessions,
     listSessionsForRecord,
     quickStartSession,

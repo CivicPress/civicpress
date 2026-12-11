@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import SystemFooter from '~/components/SystemFooter.vue';
+import DeviceSourcesDialog from './_components/DeviceSourcesDialog.vue';
 // Import the composable explicitly (not via auto-import): pulling `type`s from
 // this file below would otherwise suppress the auto-import of useBroadcastBox.
 import {
   useBroadcastBox,
   type BroadcastDevice,
   type BroadcastSession,
+  type CaptureSource,
 } from '~/composables/useBroadcastBox';
 
 const { t } = useI18n();
@@ -95,6 +97,42 @@ const submitEnroll = async () => {
   } finally {
     enrollBusy.value = false;
   }
+};
+
+// --- Camera and microphone of a device ---
+const canManageDevices = computed(() =>
+  authStore.hasPermission('broadcast-box:devices:manage')
+);
+const sourcesOpen = ref(false);
+const sourcesDeviceId = ref<string | undefined>(undefined);
+// Looked up by id so the dialog always shows the freshest reported state.
+const sourcesDevice = computed(
+  () => devices.value.find((d) => d.id === sourcesDeviceId.value) ?? null
+);
+const sourcesDeviceRecording = computed(() =>
+  sessions.value.some(
+    (s) => s.deviceId === sourcesDeviceId.value && s.status === 'recording'
+  )
+);
+// Show what the appliance just confirmed. Re-reading the device list here
+// would put the OLD sources back on screen until its next status report.
+const onSourcesSaved = (confirmed: { video?: string; audio?: string }) => {
+  const d = sourcesDevice.value;
+  if (!d) return;
+  const pick = (list: CaptureSource[] | undefined, id: string | undefined) =>
+    id ? (list?.find((s) => s.identifier === id) ?? { identifier: id }) : null;
+  d.activeSources = {
+    video:
+      pick(d.capabilities?.videoSourceObjects, confirmed.video) ??
+      d.activeSources?.video,
+    audio:
+      pick(d.capabilities?.audioSourceObjects, confirmed.audio) ??
+      d.activeSources?.audio,
+  };
+};
+const openSources = (d: BroadcastDevice) => {
+  sourcesDeviceId.value = d.id;
+  sourcesOpen.value = true;
 };
 
 // --- Start a session ---
@@ -298,9 +336,22 @@ onMounted(refresh);
                   {{ formatDate(d.lastSeenAt) }}
                 </div>
               </div>
-              <UBadge :color="deviceColor(d.status)" variant="soft">
-                {{ d.status }}
-              </UBadge>
+              <div class="flex items-center gap-2">
+                <UButton
+                  v-if="canManageDevices"
+                  size="xs"
+                  color="neutral"
+                  variant="soft"
+                  icon="i-lucide-video"
+                  data-testid="open-sources"
+                  @click="openSources(d)"
+                >
+                  {{ t('settings.broadcastBox.sources.button') }}
+                </UButton>
+                <UBadge :color="deviceColor(d.status)" variant="soft">
+                  {{ d.status }}
+                </UBadge>
+              </div>
             </div>
           </div>
         </UCard>
@@ -466,6 +517,13 @@ onMounted(refresh);
           </div>
         </template>
       </UModal>
+
+      <DeviceSourcesDialog
+        v-model:open="sourcesOpen"
+        :device="sourcesDevice"
+        :recording="sourcesDeviceRecording"
+        @saved="onSourcesSaved"
+      />
 
       <!-- Start session modal -->
       <UModal
