@@ -2709,7 +2709,7 @@ Narrative and reproduction detail:
       microphone plugged in later is not fully visible until the service
       restarts (the cause of the wrong-microphone case above).
 - [x] **`stop` on a session the device has already lost leaves it `stopping` for
-      ever.** FIXED `17ef9ad1` (acknowledged stop; unit-tested, appliance check
+      ever.** FIXED `a11bc072` (acknowledged stop; unit-tested, appliance check
       pending). Was: Reconciliation only covers `recording`; extend it (or fail
       the session when the device nacks `stop_session`).
 - [ ] **The device does not report its current visibility.** The server's
@@ -2765,12 +2765,12 @@ Narrative and reproduction detail:
       clerk there cannot open the page a new session lands on. Needs a migration
       note or a `civic doctor` check; the shipped defaults are right.
 - [x] **Sidebar user menu shows "Guest" while signed in as admin** — FIXED
-      `f1b52687`: the account had no display name; falls back to the username.
-- [x] **Home page "Sign in" button does nothing** — FIXED `e75a4a7e`. Real
+      `e75c27b0`: the account had no display name; falls back to the username.
+- [x] **Home page "Sign in" button does nothing** — FIXED `52d14a1c`. Real
       cause: the layout opened the (hidden, modal) phone drawer on desktop, so
       the first click on ANY page was swallowed.
 - [x] **Page loads spent the sign-in attempt limit** — found while testing;
-      FIXED `2485b1f1`. The strict /auth window counted the `me`, `csrf-token`
+      FIXED `f161bc34`. The strict /auth window counted the `me`, `csrf-token`
       and `providers` GETs; ~10 page loads locked an address out of signing in.
 - [ ] **The login page says only "Login failed" when the server answers 429** —
       it should show "Too many authentication attempts — try again later".

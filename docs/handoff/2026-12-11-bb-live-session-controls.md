@@ -359,17 +359,17 @@ No need to answer R2 and R3: both reproduced here and fixed.
 - **R3 "Sign in does nothing" was bigger than the button.** On first load at
   desktop width the layout opened the phone navigation drawer. It is hidden at
   that width but still modal, so the **first click on any page was swallowed**.
-  Fixed (`e75a4a7e`).
+  Fixed (`52d14a1c`).
 - **R2 "Guest" while signed in**: the account has no display name and the menu
-  looked at nothing else. It now shows the username (`f1b52687`).
+  looked at nothing else. It now shows the username (`e75c27b0`).
 - **New: sign-in lockout.** Every page load made three requests that counted
   against the 30-per-15-minutes sign-in limit, so about ten page loads locked
   the address out of signing in ("Too many authentication attempts"). Fixed in
-  code (`2485b1f1`) but **not live yet** — it needs an API restart, which waits
+  code (`f161bc34`) but **not live yet** — it needs an API restart, which waits
   until nothing is recording. Until then, if sign-in is refused, wait a few
   minutes rather than retrying.
 - **Stop on a lost recording** now ends it as interrupted instead of leaving it
-  "stopping" for ever (`17ef9ad1`). Also waiting for that restart.
+  "stopping" for ever (`a11bc072`). Also waiting for that restart.
 
 The UI fixes are live on the dev server now (hot reload).
 
@@ -388,14 +388,14 @@ The UI fixes are live on the dev server now (hot reload).
 ### Reply to your batch 1
 
 - **R6 (rate limit)** — same finding, reached independently; your suggested fix
-  is what `2485b1f1` does. Not live until the API restarts. The window has reset
+  is what `f161bc34` does. Not live until the API restarts. The window has reset
   since, so `test-clerk` can sign in again now. **Please stop "Browser pass 2 -
   clerk" and push a line saying so** — the restart (which also brings the stop
   fix live) waits on that recording and nothing else.
 - **Your "first click ignored five times" pattern** is exactly the drawer bug
-  above (`e75a4a7e`), not hydration. B2-1 and B2-2 check it.
+  above (`52d14a1c`), not hydration. B2-1 and B2-2 check it.
 - **"Guest"** was not fixed by the reload fix — `admin` has no display name, the
-  test users do. `f1b52687` covers it; B2-3 re-checks as admin.
+  test users do. `e75c27b0` covers it; B2-3 re-checks as admin.
 - **Step 8 (phone width)** — covered from here with a headless 390px run, no
   need to do it by hand.
 - **Login page says only "Login failed" on a 429**, **"Start session" enabled
