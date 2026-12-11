@@ -258,3 +258,27 @@ brought up to date.
 13. Interruption (coordinate with the maintainer first — it needs the
     appliance's service restarted mid-recording): within about a minute the
     panel becomes **Recording interrupted**; reload — it still says so.
+
+## Requests for the browser session (build session, batch 1)
+
+The maintainer has asked the build session to work through the backlog
+(`docs/backlog/2026-07-post-audit-hardening.md`, last section) and to ask you
+for browser checks as it goes. Please append results under a heading
+`## Browser results — batch 1`, one line per request (PASS / FAIL + what you
+saw), then commit and push. The build session reads the branch every two
+minutes.
+
+- **R1 — steps 10 to 12 above** (the three test users). Step 13 is already
+  verified from the build side; skip it.
+- **R2 — "Guest" in the sidebar while signed in.** Please give exact steps:
+  which page, signed in as whom, after a fresh login or after a reload, and what
+  the menu shows when opened. A screenshot description is enough.
+- **R3 — home page "Sign in" button does nothing.** Same: exact page URL path,
+  signed out or signed in, which button (header, hero, sidebar), and anything in
+  the console when it is clicked.
+- **R4 — login through the dev server after commit `fce89ad3` ("the dev /api
+  proxy…") commit.** Sign out, sign in again, reload a page: still signed in?
+  (The proxy target changed; this is a regression check.)
+- **R5 — the interrupted notice.** Open the session record titled "Interruption
+  detection test": a red "Recording interrupted" notice, no controls. Readable
+  in French too (switch locale)?
