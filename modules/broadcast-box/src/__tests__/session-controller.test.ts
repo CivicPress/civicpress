@@ -3,12 +3,51 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { SessionController } from '../services/session-controller.js';
+import {
+  SessionController,
+  parseSourceFallbacks,
+} from '../services/session-controller.js';
 import type { Logger, RecordManager } from '@civicpress/core';
 import type { DeviceManager } from '../services/device-manager.js';
 import type { DeviceConnectionTracker } from '../services/device-connection-tracker.js';
 import type { RoomManager } from '@civicpress/realtime';
 import type { ProtocolHandler } from '../websocket/protocol.js';
+
+describe('parseSourceFallbacks', () => {
+  const ack = (source_fallbacks: unknown) => ({
+    config_applied: { source_fallbacks },
+  });
+
+  it('reads what the device reported', () => {
+    expect(
+      parseSourceFallbacks(
+        ack([{ kind: 'video', configured: 'cam1', using: 'cam0' }])
+      )
+    ).toEqual([{ kind: 'video', configured: 'cam1', using: 'cam0' }]);
+  });
+
+  it('keeps an entry whose replacement is not named', () => {
+    expect(
+      parseSourceFallbacks(ack([{ kind: 'audio', configured: 'usb_mic' }]))
+    ).toEqual([{ kind: 'audio', configured: 'usb_mic', using: null }]);
+  });
+
+  it('drops anything malformed and never throws', () => {
+    expect(parseSourceFallbacks(undefined)).toEqual([]);
+    expect(parseSourceFallbacks({})).toEqual([]);
+    expect(parseSourceFallbacks(ack('usb_mic'))).toEqual([]);
+    expect(
+      parseSourceFallbacks(
+        ack([
+          null,
+          { kind: 'smell', configured: 'x' },
+          { kind: 'audio' },
+          { kind: 'audio', configured: '' },
+        ])
+      )
+    ).toEqual([]);
+  });
+});
 
 describe('SessionController', () => {
   let sessionController: SessionController;
@@ -410,6 +449,64 @@ describe('SessionController', () => {
         expect.objectContaining({ action: 'start_session' })
       );
       expect(result.status).toBe('recording');
+    });
+
+    it('records it when the device says it is using another input than configured', async () => {
+      const executeCommand = vi.fn().mockResolvedValue({
+        success: true,
+        ack: {
+          payload: {
+            status: 'started',
+            config_applied: {
+              audio_source: 'hdmi_audio',
+              source_fallbacks: [
+                { kind: 'audio', configured: 'usb_mic', using: 'hdmi_audio' },
+              ],
+            },
+          },
+        },
+      });
+      const controller = buildController(executeCommand);
+      primeHappyDevice();
+      const events = (sessionController as any).deviceEventModel;
+      events.create.mockClear();
+
+      const result = await controller.startSession({
+        deviceId: 'device-id',
+        civicpressSessionId: 'session-id',
+        metadata: {},
+      });
+
+      // It still records — whether to refuse instead is not decided here.
+      expect(result.status).toBe('recording');
+      expect(result.metadata.sourceFallbacks).toEqual([
+        { kind: 'audio', configured: 'usb_mic', using: 'hdmi_audio' },
+      ]);
+      expect(events.create).toHaveBeenCalledWith(
+        expect.objectContaining({ eventType: 'session.source_fallback' })
+      );
+    });
+
+    it('adds nothing to a session that uses its configured inputs', async () => {
+      const executeCommand = vi.fn().mockResolvedValue({
+        success: true,
+        ack: { payload: { config_applied: { audio_source: 'usb_mic' } } },
+      });
+      const controller = buildController(executeCommand);
+      primeHappyDevice();
+      const events = (sessionController as any).deviceEventModel;
+      events.create.mockClear();
+
+      const result = await controller.startSession({
+        deviceId: 'device-id',
+        civicpressSessionId: 'session-id',
+        metadata: {},
+      });
+
+      expect(result.metadata).toBeUndefined();
+      expect(events.create).not.toHaveBeenCalledWith(
+        expect.objectContaining({ eventType: 'session.source_fallback' })
+      );
     });
 
     it('marks the session failed and rethrows when the device never acks', async () => {

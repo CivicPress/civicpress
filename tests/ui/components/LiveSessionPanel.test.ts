@@ -399,4 +399,54 @@ describe('LiveSessionPanel', () => {
       expect(notice(wrapper).exists()).toBe(false);
     });
   });
+
+  describe('recording from another input than the configured one', () => {
+    const withFallbacks = (sourceFallbacks: unknown[]) => ({
+      ...recording,
+      metadata: { sourceFallbacks },
+    });
+
+    it('says nothing for a normal recording', async () => {
+      list = [recording];
+      const wrapper = mountPanel();
+      await flushPromises();
+      expect(
+        wrapper.find('[data-testid^="live-source-fallback"]').exists()
+      ).toBe(false);
+    });
+
+    it('warns about the microphone', async () => {
+      list = [
+        withFallbacks([
+          { kind: 'audio', configured: 'usb_mic', using: 'hdmi_audio' },
+        ]),
+      ];
+      const wrapper = mountPanel();
+      await flushPromises();
+      const alert = wrapper.find('[data-testid="live-source-fallback-audio"]');
+      expect(alert.text()).toContain(
+        'settings.broadcastBox.live.wrongMicrophone'
+      );
+      expect(
+        wrapper.find('[data-testid="live-source-fallback-video"]').exists()
+      ).toBe(false);
+    });
+
+    it('warns about each input that was replaced', async () => {
+      list = [
+        withFallbacks([
+          { kind: 'audio', configured: 'usb_mic', using: 'hdmi_audio' },
+          { kind: 'video', configured: 'cam1', using: null },
+        ]),
+      ];
+      const wrapper = mountPanel();
+      await flushPromises();
+      expect(
+        wrapper.find('[data-testid="live-source-fallback-video"]').text()
+      ).toContain('settings.broadcastBox.live.wrongCamera');
+      expect(
+        wrapper.find('[data-testid="live-source-fallback-audio"]').exists()
+      ).toBe(true);
+    });
+  });
 });

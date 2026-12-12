@@ -353,6 +353,20 @@ export interface SessionMetadata {
    * device); cleared if the device starts sending again.
    */
   uploadMissing?: { since: string };
+
+  /**
+   * Set at start when the device reported recording from another input
+   * than a configured one that is not connected (wrong camera or microphone).
+   */
+  sourceFallbacks?: SourceFallback[];
+}
+
+export interface SourceFallback {
+  kind: 'video' | 'audio';
+  /** Identifier of the source that was configured and is not connected. */
+  configured: string;
+  /** Identifier of the input actually in use, when the device said. */
+  using: string | null;
 }
 
 export type SessionVisibility = 'public' | 'in_camera';

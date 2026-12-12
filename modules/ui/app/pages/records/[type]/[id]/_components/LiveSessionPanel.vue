@@ -36,6 +36,11 @@ const canManage = computed(() =>
 const FINALIZING = ['stopping', 'encoding', 'uploading'];
 const session = ref<BroadcastSession | null>(null);
 const isRecording = computed(() => session.value?.status === 'recording');
+// The configured camera or microphone is not connected, and the device is
+// recording from another input instead. Known from the moment it starts.
+const sourceFallbacks = computed(
+  () => session.value?.metadata?.sourceFallbacks ?? []
+);
 // Stopped, but the device reports it has nothing left to send: the recording
 // has not arrived and "finishing" would otherwise sit there for ever.
 const uploadMissing = computed(
@@ -275,6 +280,26 @@ onUnmounted(() => {
     />
 
     <template v-if="isRecording">
+      <UAlert
+        v-for="f in sourceFallbacks"
+        :key="f.kind"
+        :title="
+          f.kind === 'audio'
+            ? t('settings.broadcastBox.live.wrongMicrophone')
+            : t('settings.broadcastBox.live.wrongCamera')
+        "
+        :description="
+          t('settings.broadcastBox.live.wrongSourceHelp', {
+            configured: f.configured,
+            using: f.using || '?',
+          })
+        "
+        color="error"
+        variant="solid"
+        icon="i-lucide-triangle-alert"
+        class="mb-4"
+        :data-testid="`live-source-fallback-${f.kind}`"
+      />
       <UAlert
         v-if="stale"
         :title="t('settings.broadcastBox.live.stale')"

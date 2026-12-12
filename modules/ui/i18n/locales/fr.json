@@ -821,6 +821,9 @@
         "interruptedHelp": "L'appareil a cessé d'enregistrer cette séance avant qu'elle soit terminée (redémarrage ou séance perdue). Rien n'est enregistré en ce moment. Démarrez une nouvelle séance pour continuer.",
         "uploadMissing": "L'enregistrement n'est pas arrivé",
         "uploadMissingHelp": "L'appareil indique qu'il n'a plus rien à envoyer pour cette séance; la vidéo n'apparaîtra donc pas d'elle-même. Le fichier est peut-être encore sur l'appareil — avisez la personne qui s'en occupe avant d'enregistrer de nouveau.",
+        "wrongMicrophone": "Enregistrement avec un autre microphone",
+        "wrongCamera": "Enregistrement avec une autre caméra",
+        "wrongSourceHelp": "La source choisie pour cet appareil ({configured}) n'est pas branchée; l'appareil utilise donc une autre entrée ({using}). Vérifiez ce qui est enregistré; pour changer, arrêtez, rebranchez ou choisissez une source dans les paramètres, puis redémarrez.",
         "mismatchTitle": "L'appareil et cette page ne concordent pas",
         "mismatchDevicePublic": "L'appareil indique qu'il enregistre EN PUBLIC, alors que cette page affiche le huis clos. L'enregistrement suit l'appareil. Utilisez le bouton ci-dessous pour régler l'état de nouveau, et vérifiez que cet avertissement disparaît.",
         "mismatchDeviceInCamera": "L'appareil indique qu'il est à huis clos, alors que cette page affiche une séance publique. L'enregistrement suit l'appareil. Utilisez le bouton ci-dessous pour régler l'état de nouveau, et vérifiez que cet avertissement disparaît."

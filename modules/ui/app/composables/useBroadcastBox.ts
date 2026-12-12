@@ -110,6 +110,12 @@ export interface BroadcastSession {
     visibilityMismatch?: { deviceReports: SessionVisibility; since: string };
     /** Stopped, and the device has no recording left to send for it. */
     uploadMissing?: { since: string };
+    /** Recording from another input than a configured, unplugged one. */
+    sourceFallbacks?: Array<{
+      kind: 'video' | 'audio';
+      configured: string;
+      using: string | null;
+    }>;
   };
   createdAt: string;
   updatedAt: string;

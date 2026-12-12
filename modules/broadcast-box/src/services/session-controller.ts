@@ -14,6 +14,7 @@ import type {
   SessionStatus,
   SessionMetadata,
   SessionVisibility,
+  SourceFallback,
   StartSessionRequest,
 } from '../types/index.js';
 import type { DeviceManager } from './device-manager.js';
@@ -53,6 +54,28 @@ export class SessionLostOnDeviceError extends Error {
  * never end a healthy recording's row.
  */
 export const DEVICE_LOSS_GRACE_MS = 25_000;
+
+/**
+ * Read `config_applied.source_fallbacks` from a start acknowledgment: the
+ * inputs a device is recording from in place of configured ones that are not
+ * connected. Anything malformed is dropped — this only ever adds a warning.
+ */
+export function parseSourceFallbacks(ackPayload: unknown): SourceFallback[] {
+  const list = (ackPayload as any)?.config_applied?.source_fallbacks;
+  if (!Array.isArray(list)) return [];
+  const out: SourceFallback[] = [];
+  for (const entry of list) {
+    const kind = entry?.kind;
+    if (kind !== 'video' && kind !== 'audio') continue;
+    if (typeof entry.configured !== 'string' || !entry.configured) continue;
+    out.push({
+      kind,
+      configured: entry.configured,
+      using: typeof entry.using === 'string' ? entry.using : null,
+    });
+  }
+  return out;
+}
 
 /**
  * How long a stopped session's recording may be absent — the device no
@@ -330,6 +353,9 @@ export class SessionController {
       },
     };
 
+    // Inputs the device said it is recording from INSTEAD of the configured
+    // ones (the configured camera or microphone is not connected).
+    let sourceFallbacks: SourceFallback[] = [];
     try {
       if (this.deviceCommandService) {
         // executeCommand does NOT throw on a failed send — on disconnect /
@@ -348,6 +374,7 @@ export class SessionController {
             result?.error || 'Device did not acknowledge start_session'
           );
         }
+        sourceFallbacks = parseSourceFallbacks(result.ack?.payload);
       } else {
         // Legacy path (no command service injected): best-effort delivery.
         const command = this.protocol.createCommand(
@@ -383,7 +410,23 @@ export class SessionController {
     const updated = await this.sessionModel.update(created.id, {
       status: 'recording',
       startedAt: new Date(),
+      ...(sourceFallbacks.length
+        ? { metadata: { ...created.metadata, sourceFallbacks } }
+        : {}),
     });
+    if (sourceFallbacks.length) {
+      await this.deviceEventModel.create({
+        id: uuidv4(),
+        deviceId: request.deviceId,
+        eventType: 'session.source_fallback',
+        eventData: { sessionId: created.id, sourceFallbacks },
+      });
+      coreWarn('Session is recording from a different input than configured', {
+        operation: 'broadcast-box:session:source-fallback',
+        sessionId: created.id,
+        sourceFallbacks,
+      });
+    }
 
     // Update device state
     this.connectionTracker.updateDeviceState(request.deviceId, {

@@ -722,17 +722,17 @@ Batch 7:
 
 ## Browser results — batch 3 (and the parts of batch 4 that need no admin)
 
-Chrome on the Mac, 500 px window, ~00:40–00:55 UTC on 2026-12-12. The
-"Browser batch 3 - busy device" recording (`record-1797036453857`) was started
-and stopped by me for B3-2 and is complete. Nothing of mine is recording.
-**No `test-admin` login has reached this session yet**, so B2-3-as-admin,
-B4-1, B4-2, B4-4, B4-5, B4-8 and B4-9 are not run.
+Chrome on the Mac, 500 px window, ~00:40–00:55 UTC on 2026-12-12. The "Browser
+batch 3 - busy device" recording (`record-1797036453857`) was started and
+stopped by me for B3-2 and is complete. Nothing of mine is recording. **No
+`test-admin` login has reached this session yet**, so B2-3-as-admin, B4-1, B4-2,
+B4-4, B4-5, B4-8 and B4-9 are not run.
 
-- **B3-1 — redacted video** — PASS, by measurement rather than ear (the
-  browser session can't listen). The video plays inline from the record's
-  attachments (`recording-record-1797028683697-public.mp4`, "Session recording
-  (redacted public variant)", 11:22). In the page I decoded its audio and
-  measured loudness per second:
+- **B3-1 — redacted video** — PASS, by measurement rather than ear (the browser
+  session can't listen). The video plays inline from the record's attachments
+  (`recording-record-1797028683697-public.mp4`, "Session recording (redacted
+  public variant)", 11:22). In the page I decoded its audio and measured
+  loudness per second:
   - sound 0:00–1:01 (-63…-37 dB)
   - **digital silence** 1:02–1:56
   - sound 1:57–2:46 (-60…-34 dB)
@@ -745,6 +745,7 @@ B4-1, B4-2, B4-4, B4-5, B4-8 and B4-9 are not run.
   camera picture. Nothing from the in-camera stretches is visible or audible.
   Boundaries err the safe way: silence starts 1–4 s before each in-camera
   switch, and public sound comes back ~1–2 s after the resume.
+
 - **B3-2 — busy device** — PASS. With a recording running, Settings → "Start
   session" shows "This device is already recording a session." with an "Open
   live controls" link, and Start is disabled. The link leads to the live
@@ -761,24 +762,31 @@ B4-1, B4-2, B4-4, B4-5, B4-8 and B4-9 are not run.
 - **B4-3 — no Sources for test-clerk** — PASS. No Sources and no rename/pencil
   button for the clerk.
 - **B4-6 — Online and load** — PASS for the content: "CivicPress Dev 001",
-  "Online", "CPU 0% · Memory 5% · Disk 2%"; the revoked device shows
-  "Offline". **Phone-width overflow (FAIL):** at 500 px every row in the
-  *Sessions* list is ~23 px wider than the viewport (row right edge at 523 px),
-  so "View record" is cut off and the page scrolls sideways. The device rows
-  themselves fit.
-- **B4-7 — French** — PASS: "En ligne", "Hors ligne", "Processeur 0 % ·
-  Mémoire 5 % · Disque 2 %".
+  "Online", "CPU 0% · Memory 5% · Disk 2%"; the revoked device shows "Offline".
+  **Phone-width overflow (FAIL):** at 500 px every row in the _Sessions_ list is
+  ~23 px wider than the viewport (row right edge at 523 px), so "View record" is
+  cut off and the page scrolls sideways. The device rows themselves fit.
+- **B4-7 — French** — PASS: "En ligne", "Hors ligne", "Processeur 0 % · Mémoire
+  5 % · Disque 2 %".
 
 ### Notes
 
 - French leftovers on Settings → Broadcast Box: status chips stay English
   ("active", "revoked", "complete"), "caviardage: pending" mixes the two
   languages, and dates use the US format ("12/11/2026, 7:47:34 PM").
-- The online device's "last seen" stayed at 7:45:36 PM local for several
-  minutes while it showed Online. Is it only updated on connect?
-- **Escape and the drawer (your update 8)**: in my case the language submenu
-  had just been used inside the drawer. The first Escape closed the menu, the
-  second did not close the drawer, so focus was inside the drawer, on the user
-  menu button. Tapping outside closed it.
+- The online device's "last seen" stayed at 7:45:36 PM local for several minutes
+  while it showed Online. Is it only updated on connect?
+- **Escape and the drawer (your update 8)**: in my case the language submenu had
+  just been used inside the drawer. The first Escape closed the menu, the second
+  did not close the drawer, so focus was inside the drawer, on the user menu
+  button. Tapping outside closed it.
 - Checked since update 8: the menu button's accessible label now follows the
   language ("Ouvrir la barre latérale" / "Fermer la barre latérale").
+
+## Build session update 13 — wrong microphone warning (nothing to test yet)
+
+The session page will show a red "Recording from a different microphone" (or
+camera) warning when the appliance has to record from another input than the one
+chosen because that one is unplugged. It needs appliance software that is not
+installed yet, so it cannot be triggered today. Only the regression check
+already asked for in B5-1 applies: a normal recording shows no such warning.

@@ -2705,6 +2705,14 @@ Narrative and reproduction detail:
       `command_handler.py:1767`, "Using fallback audio source"). The ack says
       `configured`. A meeting can be recorded from the wrong microphone with no
       warning anywhere. Should refuse, or report the source actually used.
+      PARTLY DONE 2026-12-12 — the "report the source actually used" half: the
+      device says so in its start acknowledgment
+      (`config_applied.source_fallbacks`, device repo branch
+      `feat/report-source-fallback`, pushed, not installed), the server records
+      it (`metadata.sourceFallbacks`, a `session.source_fallback` event) and the
+      session page shows a red "Recording from a different microphone / camera"
+      warning. Server and page are on this branch. Whether to refuse instead
+      stays open (see the Decision item).
 - [x] **Capture devices are enumerated only at device startup** — FIXED and
       installed on the test appliance 2026-12-12 (device repo
       `fix/capture-device-cache`): a camera or microphone plugged in later is
