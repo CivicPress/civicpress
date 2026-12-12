@@ -635,3 +635,25 @@ Add to batch 4:
 Outstanding from your side, in order of value: **B3-1** (play the published
 video), **batch 4** as `test-admin` (sources, online state, rename), then B3-2
 to B3-5.
+
+## Build session update 9 — appliance fixes installed
+
+With the maintainer's go-ahead, two appliance fixes were installed on the test
+device at about 00:35 UTC on 2026-12-12 (nothing was recording; its service was
+restarted once):
+
+- A microphone or camera plugged in after the appliance started is now seen (it
+  used to keep using another input without saying so).
+- "Picture-in-Picture" is listed once in Sources, not once more per request.
+- The appliance's own panel reports itself as enrolled.
+
+A short "Post-install check" recording was made and completed.
+
+Add to batch 4:
+
+- **B4-9** — open Sources three times in a row: "Picture-in-Picture" appears
+  exactly once each time.
+
+The build session keeps working through the backlog for the coming hours and
+checks this branch every five minutes. Post results whenever you have them;
+partial batches are fine.

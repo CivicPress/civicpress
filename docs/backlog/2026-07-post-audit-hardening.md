@@ -2744,7 +2744,13 @@ Narrative and reproduction detail:
       `configure_device.py     --enroll`** — that path does not register the
       device signing key.
 
-### Appliance fixes waiting in the device repo (local branches, not pushed)
+### Appliance fixes in the device repo
+
+Branches `fix/capture-device-cache` and `fix/config-ui-enrolled-status` are
+pushed and were installed on the test appliance on 2026-12-12 (verified:
+reconnects, sources listed once, panel reports enrolled, a recording used the
+configured microphone and completed). Not yet merged to the device repo's
+`develop`.
 
 - [x] **A microphone plugged in after startup is never seen** — root cause of
       the wrong-microphone recording: the video and audio device lists shared
