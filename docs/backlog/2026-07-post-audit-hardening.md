@@ -2775,8 +2775,10 @@ configured microphone and completed). Not yet merged to the device repo's
 - [x] **`list_sources` returns "Picture-in-Picture" once more on every call**
       (three times after three calls) — it appended to a cached list. FIXED on
       `fix/capture-device-cache` (device repo, local).
-- [ ] **`get_status` is an allowed command in the API but the device answers
-      "Unknown command type"**.
+- [x] **`get_status` is an allowed command in the API but the device answers
+      "Unknown command type"** — the device now answers it with its current
+      status (device repo branch `feat/get-status-command`, pushed, not
+      installed).
 - [ ] **Device token refresh needs a design before code**: the server can rotate
       (`refreshToken`, revokes the old token) but no route exposes it and the
       device never asks. Rotation can lock a device out if the reply is lost
@@ -2808,10 +2810,16 @@ configured microphone and completed). Not yet merged to the device repo's
       the proxied request reaches the API as `/v1/...` and login 404s, unless
       `API_BASE_URL` ends in `/api`. The config comment says the path passes
       through; it does not.
-- [ ] **An instance created before BroadcastBox permissions shipped has a
-      `clerk` role without them, and without `records:view_unpublished`** — a
-      clerk there cannot open the page a new session lands on. Needs a migration
-      note or a `civic doctor` check; the shipped defaults are right.
+- [x] **A clerk cannot record on an instance made by `civic init`, old or new.**
+      FIXED 2026-12-12. The earlier note here ("the shipped defaults are right")
+      was wrong: the built-in fallback roles grant the clerk the four
+      `broadcast-box:*` recording permissions, but `core/src/defaults/roles.yml`
+      — the file `civic init` actually writes — never did. Added there. For
+      instances that already exist, `civic doctor` now has a "Recording
+      permissions" line that names what the clerk role lacks and where to add it
+      (`cli/src/utils/role-status.ts`); verified against a copy of the test
+      instance with its original roles file. Existing roles files are not
+      rewritten: that stays the administrator's edit.
 - [x] **Sidebar user menu shows "Guest" while signed in as admin** — FIXED
       `e75c27b0`: the account had no display name; falls back to the username.
 - [x] **Home page "Sign in" button does nothing** — FIXED `52d14a1c`. Real

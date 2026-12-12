@@ -71,6 +71,14 @@ roles:
         # FA-API-003: municipal geography (boundaries/zones) is reference
         # data managed by staff — write access is permission-gated.
         - 'geography:manage'
+        # Recording council sessions (BroadcastBox): see the devices, start a
+        # session, switch public / in camera, stop. The built-in fallback
+        # roles always granted these; this file — what `civic init` writes —
+        # did not, so a clerk on a fresh instance could not record.
+        - 'broadcast-box:devices:view'
+        - 'broadcast-box:sessions:view'
+        - 'broadcast-box:sessions:create'
+        - 'broadcast-box:sessions:manage'
       type: 'array'
       description: 'List of permissions granted to this role'
       required: true

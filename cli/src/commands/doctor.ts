@@ -1,5 +1,9 @@
 import { CAC } from 'cac';
 import { collectEnvStatus, toChecks } from '../utils/env-status.js';
+import {
+  collectClerkRecordingStatus,
+  roleChecks,
+} from '../utils/role-status.js';
 
 /**
  * `civic doctor` — an environment preflight. Answers "will this instance run,
@@ -16,7 +20,14 @@ export function registerDoctorCommand(cli: CAC) {
     .option('--json', 'Output as JSON')
     .action(async (options: { json?: boolean }) => {
       const status = collectEnvStatus();
-      const checks = toChecks(status);
+      // Only meaningful with BroadcastBox on; never let it break the preflight.
+      const clerk = status.broadcastBox
+        ? await collectClerkRecordingStatus().catch(() => null)
+        : null;
+      const checks = [
+        ...toChecks(status),
+        ...roleChecks(status.broadcastBox, clerk),
+      ];
       const failed = checks.filter((c) => c.status === 'fail');
       const warned = checks.filter((c) => c.status === 'warn');
 
