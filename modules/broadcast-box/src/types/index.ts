@@ -336,6 +336,15 @@ export interface SessionMetadata {
    * `session.manifest` (`capture.segments`).
    */
   visibility?: SessionVisibilityState;
+
+  /**
+   * Set while the device's own status reports disagree with `visibility`
+   * about whether the session is public or in camera (two reports in a row,
+   * so a report that crossed a switch in flight does not count). The device
+   * is what actually records, so the operator must be told; cleared when the
+   * two agree again or a new switch is confirmed.
+   */
+  visibilityMismatch?: { deviceReports: SessionVisibility; since: string };
 }
 
 export type SessionVisibility = 'public' | 'in_camera';

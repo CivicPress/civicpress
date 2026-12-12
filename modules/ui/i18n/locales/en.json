@@ -799,7 +799,10 @@
         "stale": "Lost contact with the server — this status may be out of date.",
         "openLive": "Open live controls",
         "interrupted": "Recording interrupted",
-        "interruptedHelp": "The device stopped recording this session before it was ended (it restarted or lost the session). Nothing is being recorded. Start a new session to continue."
+        "interruptedHelp": "The device stopped recording this session before it was ended (it restarted or lost the session). Nothing is being recorded. Start a new session to continue.",
+        "mismatchTitle": "The device and this page disagree",
+        "mismatchDevicePublic": "The device reports it is recording IN PUBLIC, but this page shows in camera. What is recorded follows the device. Use the button below to set the state again, and check that this warning goes away.",
+        "mismatchDeviceInCamera": "The device reports it is in camera, but this page shows a public session. What is recorded follows the device. Use the button below to set the state again, and check that this warning goes away."
       }
     },
     "title": "Settings",

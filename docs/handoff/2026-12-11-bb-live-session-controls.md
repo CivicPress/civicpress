@@ -657,3 +657,16 @@ Add to batch 4:
 The build session keeps working through the backlog for the coming hours and
 checks this branch every five minutes. Post results whenever you have them;
 partial batches are fine.
+
+## Build session update 10 — the page now warns if the device disagrees
+
+New on the session page: if the appliance itself reports "public" while the page
+shows "in camera" (or the reverse) for two reports in a row, a red warning
+appears under the big state banner: **"The device and this page disagree"**. It
+cannot be triggered from the browser with the appliance software installed today
+(the appliance half is waiting for the maintainer's go-ahead), so there is one
+regression check only:
+
+- **B5-1** — as `test-clerk`, record for about two minutes, go in camera, wait a
+  full minute, return to public, wait a full minute, stop. PASS if the red
+  "disagree" warning never appears and everything else behaves as in batch 1.

@@ -312,4 +312,52 @@ describe('LiveSessionPanel', () => {
     await flushPromises();
     expect(visibilityText(w)).toContain('settings.broadcastBox.live.inCamera');
   });
+
+  describe('the device reports a different state', () => {
+    const flagged = (deviceReports: string, base: any = inCamera) => ({
+      ...base,
+      metadata: {
+        ...base.metadata,
+        visibilityMismatch: { deviceReports, since: '2026-01-01T00:06:00Z' },
+      },
+    });
+    const warning = (w: any) =>
+      w.find('[data-testid="live-visibility-mismatch"]');
+
+    it('is silent in the normal case', async () => {
+      list = [inCamera];
+      const wrapper = mountPanel();
+      await flushPromises();
+      expect(warning(wrapper).exists()).toBe(false);
+    });
+
+    it('warns loudly when the device says public while the page shows in camera', async () => {
+      list = [flagged('public')];
+      const wrapper = mountPanel();
+      await flushPromises();
+      expect(warning(wrapper).text()).toContain(
+        'settings.broadcastBox.live.mismatchDevicePublic'
+      );
+      // The page's own state is still shown; the warning sits beside it.
+      expect(wrapper.find('[data-testid="live-visibility"]').text()).toContain(
+        'settings.broadcastBox.live.inCamera'
+      );
+    });
+
+    it('warns the other way round too', async () => {
+      list = [flagged('in_camera', recording)];
+      const wrapper = mountPanel();
+      await flushPromises();
+      expect(warning(wrapper).text()).toContain(
+        'settings.broadcastBox.live.mismatchDeviceInCamera'
+      );
+    });
+
+    it('ignores a leftover flag that agrees with the shown state', async () => {
+      list = [flagged('in_camera')];
+      const wrapper = mountPanel();
+      await flushPromises();
+      expect(warning(wrapper).exists()).toBe(false);
+    });
+  });
 });

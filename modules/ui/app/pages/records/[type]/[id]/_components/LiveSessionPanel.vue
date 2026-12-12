@@ -39,6 +39,13 @@ const isRecording = computed(() => session.value?.status === 'recording');
 const visibility = computed<SessionVisibility>(
   () => session.value?.metadata?.visibility?.current ?? 'public'
 );
+// Set by the server when the device's own reports keep saying something
+// else than the state above. What is recorded follows the device, so this
+// must never be quiet.
+const deviceDisagrees = computed<SessionVisibility | null>(() => {
+  const reported = session.value?.metadata?.visibilityMismatch?.deviceReports;
+  return reported && reported !== visibility.value ? reported : null;
+});
 
 // Of the sessions recorded against this record, the one worth showing: the
 // recording one, else one still being finalized.
@@ -297,6 +304,21 @@ onUnmounted(() => {
           </template>
         </div>
       </div>
+
+      <UAlert
+        v-if="deviceDisagrees"
+        :title="t('settings.broadcastBox.live.mismatchTitle')"
+        :description="
+          deviceDisagrees === 'public'
+            ? t('settings.broadcastBox.live.mismatchDevicePublic')
+            : t('settings.broadcastBox.live.mismatchDeviceInCamera')
+        "
+        color="error"
+        variant="solid"
+        icon="i-lucide-triangle-alert"
+        class="mb-4"
+        data-testid="live-visibility-mismatch"
+      />
 
       <UAlert
         v-if="switchError"

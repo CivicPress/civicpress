@@ -62,6 +62,8 @@ export class SessionController {
   private deviceEventModel: DeviceEventModel;
   /** Session id → when the device was first seen NOT recording it. */
   private missingOnDeviceSince = new Map<string, number>();
+  /** sessionId → when the device first reported a different visibility. */
+  private visibilityDisagreesSince = new Map<string, number>();
 
   constructor(
     private deviceManager: DeviceManager,
@@ -548,9 +550,14 @@ export class SessionController {
 
     const at = new Date().toISOString();
     const previous = session.metadata?.visibility;
+    // A switch the device has just confirmed supersedes any earlier
+    // disagreement between its reports and our record.
+    this.visibilityDisagreesSince.delete(sessionId);
+    const { visibilityMismatch: _superseded, ...keptMetadata } =
+      session.metadata ?? {};
     const updated = await this.sessionModel.update(sessionId, {
       metadata: {
-        ...session.metadata,
+        ...keptMetadata,
         visibility: {
           current: visibility,
           changedAt: at,
@@ -591,7 +598,7 @@ export class SessionController {
    */
   async reconcileWithDeviceReport(
     deviceId: string,
-    report: { sessionId?: string | null },
+    report: { sessionId?: string | null; visibility?: string | null },
     now: number = Date.now()
   ): Promise<BroadcastSession[]> {
     const device =
@@ -607,6 +614,7 @@ export class SessionController {
     for (const session of recording) {
       if (report.sessionId === session.id) {
         this.missingOnDeviceSince.delete(session.id);
+        await this.reconcileVisibility(session, report.visibility, now);
         continue;
       }
       const firstSeen = this.missingOnDeviceSince.get(session.id);
@@ -622,11 +630,71 @@ export class SessionController {
     return interrupted;
   }
 
+  /**
+   * Compare what the device says about public / in camera with our record.
+   *
+   * Our record moves only on a device ack, so the two should always agree;
+   * if they do not (an appliance restart mid-session, a switch made by other
+   * means), the operator is looking at the wrong state. The device is what
+   * records, so we flag the disagreement rather than "correct" either side.
+   * Older appliances do not report visibility: then there is nothing to say.
+   */
+  private async reconcileVisibility(
+    session: BroadcastSession,
+    reported: string | null | undefined,
+    now: number
+  ): Promise<void> {
+    if (reported !== 'public' && reported !== 'in_camera') return;
+    const recorded = session.metadata?.visibility?.current ?? 'public';
+    const flagged = session.metadata?.visibilityMismatch;
+
+    if (reported === recorded) {
+      this.visibilityDisagreesSince.delete(session.id);
+      if (flagged) {
+        const { visibilityMismatch: _cleared, ...metadata } =
+          session.metadata ?? {};
+        await this.sessionModel.update(session.id, { metadata });
+      }
+      return;
+    }
+
+    if (flagged?.deviceReports === reported) return;
+    const firstSeen = this.visibilityDisagreesSince.get(session.id);
+    if (firstSeen === undefined) {
+      this.visibilityDisagreesSince.set(session.id, now);
+      return;
+    }
+    if (now - firstSeen < DEVICE_LOSS_GRACE_MS) return;
+
+    await this.sessionModel.update(session.id, {
+      metadata: {
+        ...session.metadata,
+        visibilityMismatch: {
+          deviceReports: reported,
+          since: new Date(firstSeen).toISOString(),
+        },
+      },
+    });
+    await this.deviceEventModel.create({
+      id: uuidv4(),
+      deviceId: session.deviceId,
+      eventType: 'session.visibility_mismatch',
+      eventData: { sessionId: session.id, recorded, deviceReports: reported },
+    });
+    coreWarn('Device reports a different visibility than recorded', {
+      operation: 'broadcast-box:session:visibility-mismatch',
+      sessionId: session.id,
+      recorded,
+      deviceReports: reported,
+    });
+  }
+
   /** Mark a session the device has lost as failed, and record why. */
   private async markInterruptedOnDevice(
     session: BroadcastSession
   ): Promise<void> {
     this.missingOnDeviceSince.delete(session.id);
+    this.visibilityDisagreesSince.delete(session.id);
     await this.handleSessionFailed(session.id, INTERRUPTED_ON_DEVICE);
     await this.deviceEventModel.create({
       id: uuidv4(),

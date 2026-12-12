@@ -2712,9 +2712,17 @@ Narrative and reproduction detail:
       ever.** FIXED `a11bc072` (acknowledged stop; verified on the appliance).
       Was: Reconciliation only covers `recording`; extend it (or fail the
       session when the device nacks `stop_session`).
-- [ ] **The device does not report its current visibility.** The server's
-      `metadata.visibility` is right only because the server is the sole sender.
-      Add it to the device status report and reconcile.
+- [x] **The device does not report its current visibility.** Built 2026-12-12,
+      in two halves. Server and page (this branch, live on the test instance):
+      when two status reports in a row say something else than the recorded
+      state, the session gets `metadata.visibilityMismatch`, a
+      `session.visibility_mismatch` device event is logged, and the session page
+      shows a red "The device and this page disagree" warning. Neither side is
+      overwritten; a confirmed switch or an agreeing report clears it. Appliance
+      (device repo branch `feat/status-reports-visibility`, pushed, **not
+      installed on the test appliance yet**): the status report's session block
+      carries `visibility`. Until that is installed the check has nothing to
+      compare and stays silent (verified with a real recording).
 - [ ] **A partial recording on the device is orphaned when its service restarts
       mid-session** — the file stays in `storage/<session>/`, is never uploaded,
       and nothing reports it.

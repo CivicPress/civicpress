@@ -1055,6 +1055,26 @@ describe('SessionController', () => {
       expect(sm.update).toHaveBeenCalledTimes(1);
     });
 
+    it('a confirmed switch drops an earlier disagreement flag', async () => {
+      const executeCommand = vi.fn().mockResolvedValue({ success: true });
+      primeSession({
+        metadata: {
+          quality: 'high',
+          visibilityMismatch: { deviceReports: 'public', since: 'x' },
+        },
+      });
+
+      const result = await buildController(executeCommand).setSessionVisibility(
+        'bsid',
+        'in_camera',
+        7
+      );
+
+      expect(result.metadata.visibilityMismatch).toBeUndefined();
+      expect(result.metadata.visibility?.current).toBe('in_camera');
+      expect(result.metadata.quality).toBe('high');
+    });
+
     it('appends to the transition history on each confirmed change', async () => {
       const executeCommand = vi.fn().mockResolvedValue({ success: true });
       primeSession({
@@ -1297,6 +1317,130 @@ describe('SessionController', () => {
           deviceId: 'device-id',
           status: 'recording',
         });
+      });
+    });
+
+    describe('the device reports public / in camera', () => {
+      const primeWith = (metadata: any) => {
+        const sm = prime();
+        const session = { ...live, metadata };
+        sm.list.mockResolvedValue([session]);
+        sm.getById.mockResolvedValue(session);
+        return sm;
+      };
+      const report = (controller: any, visibility: any, at: number) =>
+        controller.reconcileWithDeviceReport(
+          'device-id',
+          { sessionId: 'bsid', visibility },
+          at
+        );
+      const inCamera = {
+        visibility: { current: 'in_camera', changedAt: 'x', transitions: [] },
+      };
+
+      it('says nothing while the device agrees with the record', async () => {
+        const sm = primeWith(inCamera);
+        const controller = buildController();
+        for (const t of [T0, T0 + 30_000, T0 + 60_000]) {
+          await report(controller, 'in_camera', t);
+        }
+        expect(sm.update).not.toHaveBeenCalled();
+      });
+
+      it('treats a session with no recorded switch as public', async () => {
+        const sm = primeWith({});
+        const controller = buildController();
+        await report(controller, 'public', T0);
+        await report(controller, 'public', T0 + 30_000);
+        expect(sm.update).not.toHaveBeenCalled();
+      });
+
+      it('does not flag one disagreeing report (it may have crossed a switch)', async () => {
+        const sm = primeWith(inCamera);
+        await report(buildController(), 'public', T0);
+        expect(sm.update).not.toHaveBeenCalled();
+      });
+
+      it('flags it when the device keeps reporting public while we show in camera', async () => {
+        const sm = primeWith(inCamera);
+        const events = (sessionController as any).deviceEventModel;
+        events.create.mockClear();
+        const controller = buildController();
+        await report(controller, 'public', T0);
+        await report(controller, 'public', T0 + 30_000);
+
+        expect(sm.update).toHaveBeenCalledTimes(1);
+        const [, patch] = sm.update.mock.calls[0];
+        expect(patch.metadata.visibilityMismatch).toEqual({
+          deviceReports: 'public',
+          since: new Date(T0).toISOString(),
+        });
+        // Our own record is not rewritten: the operator is told, not overruled.
+        expect(patch.metadata.visibility.current).toBe('in_camera');
+        expect(patch.status).toBeUndefined();
+        expect(events.create).toHaveBeenCalledWith(
+          expect.objectContaining({
+            eventType: 'session.visibility_mismatch',
+            eventData: {
+              sessionId: 'bsid',
+              recorded: 'in_camera',
+              deviceReports: 'public',
+            },
+          })
+        );
+      });
+
+      it('flags the other direction too: device in camera, record public', async () => {
+        const sm = primeWith({});
+        const controller = buildController();
+        await report(controller, 'in_camera', T0);
+        await report(controller, 'in_camera', T0 + 30_000);
+        expect(
+          sm.update.mock.calls[0][1].metadata.visibilityMismatch.deviceReports
+        ).toBe('in_camera');
+      });
+
+      it('a matching report in between resets the clock', async () => {
+        const sm = primeWith(inCamera);
+        const controller = buildController();
+        await report(controller, 'public', T0);
+        await report(controller, 'in_camera', T0 + 30_000);
+        await report(controller, 'public', T0 + 60_000);
+        expect(sm.update).not.toHaveBeenCalled();
+      });
+
+      it('does not write the same flag again on every report', async () => {
+        const sm = primeWith({
+          ...inCamera,
+          visibilityMismatch: { deviceReports: 'public', since: 'x' },
+        });
+        const controller = buildController();
+        for (const t of [T0, T0 + 30_000, T0 + 60_000]) {
+          await report(controller, 'public', t);
+        }
+        expect(sm.update).not.toHaveBeenCalled();
+      });
+
+      it('clears the flag as soon as the device agrees again', async () => {
+        const sm = primeWith({
+          ...inCamera,
+          visibilityMismatch: { deviceReports: 'public', since: 'x' },
+        });
+        await report(buildController(), 'in_camera', T0);
+        expect(sm.update).toHaveBeenCalledTimes(1);
+        const [, patch] = sm.update.mock.calls[0];
+        expect(patch.metadata.visibilityMismatch).toBeUndefined();
+        expect(patch.metadata.visibility.current).toBe('in_camera');
+      });
+
+      it('ignores appliances that do not report visibility, and junk values', async () => {
+        const sm = primeWith(inCamera);
+        const controller = buildController();
+        for (const v of [undefined, null, 'secret', undefined]) {
+          await report(controller, v, T0 + 100_000);
+        }
+        await report(controller, undefined, T0 + 200_000);
+        expect(sm.update).not.toHaveBeenCalled();
       });
     });
 

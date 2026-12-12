@@ -560,7 +560,10 @@ export class DeviceRoomHandler implements RoomTypeHandler {
       try {
         await this.config.sessionController.reconcileWithDeviceReport(
           deviceAuth.deviceId,
-          { sessionId: reported.session_id ?? null }
+          {
+            sessionId: reported.session_id ?? null,
+            visibility: reported.visibility ?? null,
+          }
         );
       } catch (error) {
         this.config.logger.warn('Session reconciliation failed', {

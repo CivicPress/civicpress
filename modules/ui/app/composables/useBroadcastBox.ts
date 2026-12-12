@@ -80,7 +80,11 @@ export interface BroadcastSession {
   stoppedAt?: string;
   /** Why the session failed, when `status` is `failed`. */
   error?: string;
-  metadata?: Record<string, unknown> & { visibility?: SessionVisibilityState };
+  metadata?: Record<string, unknown> & {
+    visibility?: SessionVisibilityState;
+    /** The device keeps reporting a different state than `visibility`. */
+    visibilityMismatch?: { deviceReports: SessionVisibility; since: string };
+  };
   createdAt: string;
   updatedAt: string;
 }
