@@ -2705,9 +2705,10 @@ Narrative and reproduction detail:
       `command_handler.py:1767`, "Using fallback audio source"). The ack says
       `configured`. A meeting can be recorded from the wrong microphone with no
       warning anywhere. Should refuse, or report the source actually used.
-- [ ] **Capture devices are enumerated only at device startup** — a camera or
-      microphone plugged in later is not fully visible until the service
-      restarts (the cause of the wrong-microphone case above).
+- [x] **Capture devices are enumerated only at device startup** — FIXED and
+      installed on the test appliance 2026-12-12 (device repo
+      `fix/capture-device-cache`): a camera or microphone plugged in later is
+      now seen.
 - [x] **`stop` on a session the device has already lost leaves it `stopping` for
       ever.** FIXED `a11bc072` (acknowledged stop; verified on the appliance).
       Was: Reconciliation only covers `recording`; extend it (or fail the
@@ -2796,17 +2797,17 @@ configured microphone and completed). Not yet merged to the device repo's
       the wrong-microphone recording: the video and audio device lists shared
       one cache timestamp, so the audio list was enumerated once at startup.
       Fixed on `fix/capture-device-cache` (separate timestamps, re-check before
-      any fallback, fallback from a configured source logged as a warning). 912
-      unit tests pass. Not deployed.
+      any fallback, fallback from a configured source logged as a warning).
+      Installed 2026-12-12.
 - [x] **`/api/status` says `enrolled: false` on an enrolled device** — fixed on
-      `fix/config-ui-enrolled-status` (holding credentials counts). Not
-      deployed.
+      `fix/config-ui-enrolled-status` (holding credentials counts). Installed
+      2026-12-12.
 - [ ] **Decision:** when the configured source is truly absent, should a
       recording refuse to start instead of using another input? Today it records
       from the first input found (now with a warning in the log).
 - [x] **`list_sources` returns "Picture-in-Picture" once more on every call**
       (three times after three calls) — it appended to a cached list. FIXED on
-      `fix/capture-device-cache` (device repo, local).
+      `fix/capture-device-cache`; installed 2026-12-12.
 - [x] **`get_status` is an allowed command in the API but the device answers
       "Unknown command type"** — the device now answers it with its current
       status (device repo branch `feat/get-status-command`, pushed, not
@@ -2826,13 +2827,13 @@ configured microphone and completed). Not yet merged to the device repo's
       (`web/api/routes.py:283`, "For now, just return success") — the UI's
       apply/restart button reports success and does nothing. Implement or remove
       the button.
-- [ ] **`/api/status` reports `enrolled: false` on an enrolled, connected
-      device** (`web/api/routes.py:180` reads a config key enrolment does not
-      set).
+- [x] **`/api/status` reports `enrolled: false` on an enrolled, connected
+      device** — fixed and installed, see "Appliance fixes in the device repo".
 - [ ] **The config UI closes itself 15 minutes after the service starts, with no
       setting.** A change adding `AP_MODE_TIMEOUT_MINUTES` (default unchanged)
       exists on a local device-repo branch, `feat/ap-mode-timeout-setting`,
-      uncommitted — needs the maintainer's decision before it goes anywhere.
+      committed locally, not pushed — needs the maintainer's decision before it
+      goes anywhere.
 
 ### Open — CivicPress UI and deployment
 
@@ -2883,3 +2884,6 @@ configured microphone and completed). Not yet merged to the device repo's
       is used) — the API log and `civic doctor` ("Storage location") now say so
       when the two differ, and a file with only the old `backend:` section gets
       a local provider at that path instead of failing to start.
+- [x] **Production build of the UI on this branch** — checked 2026-12-12 in a
+      separate working copy (`nuxt build`: no errors; the built app serves and
+      loads its scripts). Only the usual chunk-size warning.
