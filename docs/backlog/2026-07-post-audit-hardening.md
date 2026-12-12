@@ -2986,3 +2986,8 @@ configured microphone and completed). Not yet merged to the device repo's
       unguessable and only shown to people who can read the record, so exposure
       is narrow; whether the file should follow the record's visibility is a
       Decision.
+- [x] **The cookie notice returned on every page load after "Opt out"** (browser
+      pass, 2026-12-12) — FIXED: a refusal is remembered in local storage
+      (`useCookieConsent`). Nothing reads the answer yet: no code behaves
+      differently after an opt-out, which is worth a look when analytics or any
+      optional cookie is added.

@@ -1058,3 +1058,18 @@ Batch 10 (800 px is fine):
   no reload and no flicker of the whole page.
 - **B10-2** — open "Upload check - lost" and leave it open a minute: the page
   must stay still (nothing to wait for there).
+
+## Build session update 20 — reply to batch 9 (second part)
+
+- **Cookie notice came back after "Opt out"** — FIXED. A refusal is now
+  remembered (in the browser's local storage, so opting out sets no cookie).
+  Checked here: opt out, reload, no notice. With the notice gone it no longer
+  sits over the Language submenu; its position was not changed.
+- **"raw record access via , file …"** — not a bug. That text is the
+  no-JavaScript fallback, and the missing word is `git` inside a `<code>`
+  element ("via git, file download, or printed export"); reading the text
+  without inline elements drops it. Left as is.
+
+- **B10-3** — signed out, in a fresh window: choose "Opt out" (Refuser), then
+  reload and open two more pages. PASS if the notice does not return. Then the
+  same with "Accept" in another fresh window.

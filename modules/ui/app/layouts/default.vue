@@ -70,8 +70,9 @@ onMounted(() => {
 });
 
 onMounted(async () => {
-  const cookie = useCookie('cookie-consent');
-  if (cookie.value === 'accepted') {
+  const consent = useCookieConsent();
+  // Answered already, either way: do not ask again.
+  if (consent.answer() !== null) {
     return;
   }
 
@@ -84,14 +85,13 @@ onMounted(async () => {
         label: t('cookies.accept'),
         color: 'neutral',
         variant: 'outline',
-        onClick: () => {
-          cookie.value = 'accepted';
-        },
+        onClick: () => consent.accept(),
       },
       {
         label: t('cookies.optOut'),
         color: 'neutral',
         variant: 'ghost',
+        onClick: () => consent.decline(),
       },
     ],
   });
