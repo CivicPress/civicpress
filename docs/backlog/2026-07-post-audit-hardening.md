@@ -2763,9 +2763,14 @@ Narrative and reproduction detail:
   Rename-in-CivicPress LANDED (the practical fix). Still true that a name typed
   into the appliance's own UI goes nowhere. Was: appliance's config UI changes
   only the device.
-- [ ] **Session manifests arrive UNVERIFIED after
-      `configure_device.py     --enroll`** — that path does not register the
-      device signing key.
+- [x] **Session manifests arrive UNVERIFIED after
+      `configure_device.py --enroll`** — the script built its enrollment service
+      without the device's signing key, so no public key was registered. FIXED
+      on device repo branch `fix/enroll-script-registers-signing-key` (pushed,
+      not installed). The test appliance was enrolled with the old script, so it
+      has no key on record and its manifests stay unverified until it is
+      enrolled again with the fixed script — the maintainer's call, since that
+      issues a new device token.
 
 ### Appliance fixes in the device repo
 
