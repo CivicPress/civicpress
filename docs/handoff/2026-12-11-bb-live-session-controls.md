@@ -957,3 +957,14 @@ Batch 9 (500 px, `test-clerk`):
 - After the maintainer installs the appliance fix (I will say so here): **B9-4**
   — record 30 seconds without touching visibility, stop; within a few minutes
   the record shows its video and "caviardage : terminé".
+
+## Build session update 17 — the always-public fix is installed; API was down
+
+- **The appliance fix is on the test box** (maintainer approved). Checked here:
+  a 30-second recording with no visibility switch ("Always public check") was
+  published and transcribed within a few minutes. **B9-4 can run now.** The
+  eight recordings held before the fix stay held.
+- **The API on the test instance was down from about 05:28 to 14:24 UTC on
+  2026-12-12** — it ran out of memory. If pages failed to load or sign-in failed
+  in that window, that is why; it is back up. Logged in the backlog, not yet
+  diagnosed.

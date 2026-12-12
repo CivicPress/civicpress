@@ -2928,7 +2928,11 @@ configured microphone and completed). Not yet merged to the device repo's
       Chromium at 500 px (open drawer, user menu, Language, choose Français:
       first Escape closes the menu, second closes the drawer). Seen only in
       Chrome on the Mac so far; needs exact steps before anything is changed.
-- [ ] **BLOCKER — a recording that never goes in camera is never published**
+- [x] **BLOCKER — a recording that never goes in camera is never published.
+      VERIFIED 2026-12-12 on the test appliance** (fix installed with the
+      maintainer's approval): a 30-second recording with no visibility switch
+      arrived with one public segment, was published and transcribed within
+      minutes. The device-repo branch still has to be merged. Original note:
       (found by the browser pass, 2026-12-12). The appliance sent an empty
       segment list for a fully public recording; the server reads an empty list
       as "visibility unknown" and holds it (correctly — fail closed). Only
@@ -2945,3 +2949,12 @@ configured microphone and completed). Not yet merged to the device repo's
 - [x] **Record pages ignored the site language for dates and "Record ID"**, and
       the finishing line contradicted the "has not arrived" notice — FIXED
       2026-12-12.
+- [ ] **The API process ran out of memory after about three hours and died**
+      (test instance, 2026-12-12 02:20 → 05:28 UTC; heap at the 4 GB limit,
+      "Ineffective mark-compacts near heap limit"). Nothing restarted it, so the
+      instance was down for nine hours unnoticed. Not diagnosed. What was
+      unusual in that run: about ten session records held at "visibility
+      unknown", which the redaction and transcription workers re-examine every
+      cycle (the log has ~14,000 "holding" lines), so a leak per held record per
+      cycle is the first thing to rule out. Needs a heap profile before a fix; a
+      process supervisor for the API is a separate, deployment question.
