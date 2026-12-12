@@ -563,6 +563,9 @@ export class DeviceRoomHandler implements RoomTypeHandler {
           {
             sessionId: reported.session_id ?? null,
             visibility: reported.visibility ?? null,
+            uploadsPending: pendingUploads(
+              (payload?.eventData ?? payload)?.upload
+            ),
           }
         );
       } catch (error) {
@@ -712,4 +715,21 @@ export function createDeviceRoomHandler(
   config: DeviceRoomHandlerConfig
 ): DeviceRoomHandler {
   return new DeviceRoomHandler(config);
+}
+
+/**
+ * Recordings the device still has to deliver, from its status report's
+ * `upload` block; null when the device does not report one.
+ */
+export function pendingUploads(upload: unknown): number | null {
+  if (!upload || typeof upload !== 'object') return null;
+  const { queue_size: queued, active_uploads: active } = upload as {
+    queue_size?: unknown;
+    active_uploads?: unknown;
+  };
+  if (typeof queued !== 'number' && typeof active !== 'number') return null;
+  return (
+    (typeof queued === 'number' ? queued : 0) +
+    (typeof active === 'number' ? active : 0)
+  );
 }

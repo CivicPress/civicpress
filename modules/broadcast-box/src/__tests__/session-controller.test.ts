@@ -1320,6 +1320,126 @@ describe('SessionController', () => {
       });
     });
 
+    describe('a stopped session whose recording is not on its way', () => {
+      const stopped = (metadata: any = {}) => ({
+        id: 'bsid',
+        deviceId: 'device-id',
+        status: 'stopping',
+        metadata,
+      });
+      const primeStopped = (session: any) => {
+        const sm = prime();
+        sm.list.mockImplementation(async (filter: any) =>
+          filter.status === 'stopping' ? [session] : []
+        );
+        return sm;
+      };
+      const report = (controller: any, r: any, at: number) =>
+        controller.reconcileWithDeviceReport('device-id', r, at);
+      const idle = { sessionId: null, uploadsPending: 0 };
+
+      it('is left alone while the device still holds the session', async () => {
+        const sm = primeStopped(stopped());
+        const controller = buildController();
+        for (const t of [T0, T0 + 60_000, T0 + 600_000]) {
+          await report(controller, { sessionId: 'bsid', uploadsPending: 0 }, t);
+        }
+        expect(sm.update).not.toHaveBeenCalled();
+      });
+
+      it('is left alone while an upload is queued or running, however long', async () => {
+        const sm = primeStopped(stopped());
+        const controller = buildController();
+        for (const t of [T0, T0 + 60_000, T0 + 3_600_000]) {
+          await report(controller, { sessionId: null, uploadsPending: 1 }, t);
+        }
+        expect(sm.update).not.toHaveBeenCalled();
+      });
+
+      it('is not flagged inside the grace period', async () => {
+        const sm = primeStopped(stopped());
+        const controller = buildController();
+        for (const t of [T0, T0 + 30_000, T0 + 59_999]) {
+          await report(controller, idle, t);
+        }
+        expect(sm.update).not.toHaveBeenCalled();
+      });
+
+      it('is flagged, not failed, once the device has had nothing to send past the grace', async () => {
+        const sm = primeStopped(stopped({ quality: 'high' }));
+        const events = (sessionController as any).deviceEventModel;
+        events.create.mockClear();
+        const controller = buildController();
+        await report(controller, idle, T0);
+        await report(controller, idle, T0 + 60_000);
+
+        expect(sm.update).toHaveBeenCalledTimes(1);
+        const [id, patch] = sm.update.mock.calls[0];
+        expect(id).toBe('bsid');
+        expect(patch.metadata).toEqual({
+          quality: 'high',
+          uploadMissing: { since: new Date(T0).toISOString() },
+        });
+        // The recording may still be on the device: never failed from here.
+        expect(patch.status).toBeUndefined();
+        expect(events.create).toHaveBeenCalledWith(
+          expect.objectContaining({
+            eventType: 'session.upload_missing',
+            eventData: { sessionId: 'bsid' },
+          })
+        );
+      });
+
+      it('is flagged once, not again on every later report', async () => {
+        const sm = primeStopped(stopped({ uploadMissing: { since: 'x' } }));
+        const controller = buildController();
+        for (const t of [T0, T0 + 60_000, T0 + 120_000]) {
+          await report(controller, idle, t);
+        }
+        expect(sm.update).not.toHaveBeenCalled();
+      });
+
+      it('loses the flag if the device starts sending after all', async () => {
+        const sm = primeStopped(
+          stopped({ quality: 'high', uploadMissing: { since: 'x' } })
+        );
+        await report(
+          buildController(),
+          { sessionId: null, uploadsPending: 1 },
+          T0
+        );
+        expect(sm.update).toHaveBeenCalledTimes(1);
+        expect(sm.update.mock.calls[0][1].metadata).toEqual({
+          quality: 'high',
+        });
+      });
+
+      it('a report with something pending resets the clock', async () => {
+        const sm = primeStopped(stopped());
+        const controller = buildController();
+        await report(controller, idle, T0);
+        await report(
+          controller,
+          { sessionId: null, uploadsPending: 1 },
+          T0 + 30_000
+        );
+        await report(controller, idle, T0 + 61_000);
+        expect(sm.update).not.toHaveBeenCalled();
+      });
+
+      it('says nothing for an appliance that does not report its upload queue', async () => {
+        const sm = primeStopped(stopped());
+        const controller = buildController();
+        for (const t of [T0, T0 + 60_000, T0 + 600_000]) {
+          await report(controller, { sessionId: null }, t);
+        }
+        expect(sm.update).not.toHaveBeenCalled();
+        expect(sm.list).not.toHaveBeenCalledWith(
+          expect.objectContaining({ status: 'stopping' })
+        );
+      });
+    });
+
     describe('the device reports public / in camera', () => {
       const primeWith = (metadata: any) => {
         const sm = prime();

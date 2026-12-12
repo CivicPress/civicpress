@@ -345,6 +345,14 @@ export interface SessionMetadata {
    * two agree again or a new switch is confirmed.
    */
   visibilityMismatch?: { deviceReports: SessionVisibility; since: string };
+
+  /**
+   * Set on a `stopping` session when the device no longer holds it and
+   * reports nothing queued or uploading: the recording has not arrived and is
+   * not on its way. The session is not failed (the file may still be on the
+   * device); cleared if the device starts sending again.
+   */
+  uploadMissing?: { since: string };
 }
 
 export type SessionVisibility = 'public' | 'in_camera';

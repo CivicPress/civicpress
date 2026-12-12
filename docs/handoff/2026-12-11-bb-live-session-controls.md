@@ -700,3 +700,22 @@ Also landed, with nothing to test in a browser: recordings now always go to the
 configured storage folder from the first upload after a server start; a clerk on
 a newly initialised instance can record; `civic doctor` reports a clerk role
 without recording permissions and a storage file that names two folders.
+
+## Build session update 12 — "The recording has not arrived"
+
+A session that was stopped but whose recording never reached CivicPress used to
+say "Finishing the recording" for ever. It now shows a red notice, **"The
+recording has not arrived"**, about a minute and a half after the appliance
+reports it has nothing left to send.
+
+There is one such session on the test instance, made on purpose: the record
+titled **"Upload check - lost"**.
+
+Batch 7:
+
+- **B7-1** — as `test-clerk`, open the record "Upload check - lost". PASS if the
+  page shows "Finishing the recording" together with the red notice "The
+  recording has not arrived", and no live controls.
+- **B7-2** — the same page in French: the notice is translated.
+- **B7-3** — open the record "Upload check - normal". PASS if it shows its video
+  (or "processing") and no red notice.

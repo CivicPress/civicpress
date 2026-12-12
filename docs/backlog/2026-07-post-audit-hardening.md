@@ -2889,3 +2889,13 @@ configured microphone and completed). Not yet merged to the device repo's
 - [x] **Production build of the UI on this branch** — checked 2026-12-12 in a
       separate working copy (`nuxt build`: no errors; the built app serves and
       loads its scripts). Only the usual chunk-size warning.
+- [x] **A stopped session whose recording never arrives said "Finishing the
+      recording" for ever** — FIXED 2026-12-12. When the device no longer holds
+      a `stopping` session and reports nothing queued or uploading for a minute,
+      the session gets `metadata.uploadMissing`, a `session.upload_missing`
+      device event is logged and the session page says "The recording has not
+      arrived". The session is not failed: the file may still be on the device
+      and a late upload is still accepted. Reproduced on the appliance (service
+      restarted as a recording was stopped: flagged after about 100 s; a normal
+      stop is not flagged; a new recording can still be started). Appliances
+      that do not report their upload queue are left alone.

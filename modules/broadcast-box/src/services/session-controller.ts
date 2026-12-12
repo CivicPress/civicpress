@@ -54,6 +54,14 @@ export class SessionLostOnDeviceError extends Error {
  */
 export const DEVICE_LOSS_GRACE_MS = 25_000;
 
+/**
+ * How long a stopped session's recording may be absent — the device no
+ * longer holds the session and reports nothing queued or uploading — before
+ * the operator is told it has not arrived. Longer than the loss grace: the
+ * device finishes and hashes the file before it queues the upload.
+ */
+export const UPLOAD_MISSING_GRACE_MS = 60_000;
+
 const INTERRUPTED_ON_DEVICE =
   'Recording interrupted: the device is no longer recording this session';
 
@@ -64,6 +72,8 @@ export class SessionController {
   private missingOnDeviceSince = new Map<string, number>();
   /** sessionId → when the device first reported a different visibility. */
   private visibilityDisagreesSince = new Map<string, number>();
+  /** sessionId → when the device first had nothing left to send for it. */
+  private uploadAbsentSince = new Map<string, number>();
 
   constructor(
     private deviceManager: DeviceManager,
@@ -598,7 +608,12 @@ export class SessionController {
    */
   async reconcileWithDeviceReport(
     deviceId: string,
-    report: { sessionId?: string | null; visibility?: string | null },
+    report: {
+      sessionId?: string | null;
+      visibility?: string | null;
+      /** Recordings the device still has queued or is uploading. */
+      uploadsPending?: number | null;
+    },
     now: number = Date.now()
   ): Promise<BroadcastSession[]> {
     const device =
@@ -627,7 +642,70 @@ export class SessionController {
       await this.markInterruptedOnDevice(session);
       interrupted.push(session);
     }
+
+    await this.reconcileStoppedSessions(device?.id ?? deviceId, report, now);
     return interrupted;
+  }
+
+  /**
+   * A stopped session waits at `stopping` for the device to deliver its
+   * recording. If the device no longer holds the session and has nothing
+   * queued or uploading, that recording is not on its way (the device
+   * restarted, or its upload failed for good) and the page would say
+   * "finishing" for ever. Flag it — `metadata.uploadMissing` — so the
+   * operator is told; the session is NOT failed, because the file may still
+   * be on the device and a late upload must still be accepted. Appliances
+   * that do not report their upload queue are left alone.
+   */
+  private async reconcileStoppedSessions(
+    deviceId: string,
+    report: { sessionId?: string | null; uploadsPending?: number | null },
+    now: number
+  ): Promise<void> {
+    if (typeof report.uploadsPending !== 'number') return;
+    const stopping = await this.sessionModel.list({
+      deviceId,
+      status: 'stopping',
+    });
+    for (const session of stopping) {
+      const onItsWay =
+        report.sessionId === session.id || report.uploadsPending > 0;
+      const flagged = session.metadata?.uploadMissing;
+      if (onItsWay) {
+        this.uploadAbsentSince.delete(session.id);
+        if (flagged) {
+          const { uploadMissing: _cleared, ...metadata } =
+            session.metadata ?? {};
+          await this.sessionModel.update(session.id, { metadata });
+        }
+        continue;
+      }
+      if (flagged) continue;
+      const firstSeen = this.uploadAbsentSince.get(session.id);
+      if (firstSeen === undefined) {
+        this.uploadAbsentSince.set(session.id, now);
+        continue;
+      }
+      if (now - firstSeen < UPLOAD_MISSING_GRACE_MS) continue;
+
+      this.uploadAbsentSince.delete(session.id);
+      await this.sessionModel.update(session.id, {
+        metadata: {
+          ...session.metadata,
+          uploadMissing: { since: new Date(firstSeen).toISOString() },
+        },
+      });
+      await this.deviceEventModel.create({
+        id: uuidv4(),
+        deviceId: session.deviceId,
+        eventType: 'session.upload_missing',
+        eventData: { sessionId: session.id },
+      });
+      coreWarn('Stopped session: the device has no recording left to send', {
+        operation: 'broadcast-box:session:upload-missing',
+        sessionId: session.id,
+      });
+    }
   }
 
   /**

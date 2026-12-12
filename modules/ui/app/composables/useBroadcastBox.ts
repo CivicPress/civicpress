@@ -108,6 +108,8 @@ export interface BroadcastSession {
     visibility?: SessionVisibilityState;
     /** The device keeps reporting a different state than `visibility`. */
     visibilityMismatch?: { deviceReports: SessionVisibility; since: string };
+    /** Stopped, and the device has no recording left to send for it. */
+    uploadMissing?: { since: string };
   };
   createdAt: string;
   updatedAt: string;

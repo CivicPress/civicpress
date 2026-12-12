@@ -36,6 +36,13 @@ const canManage = computed(() =>
 const FINALIZING = ['stopping', 'encoding', 'uploading'];
 const session = ref<BroadcastSession | null>(null);
 const isRecording = computed(() => session.value?.status === 'recording');
+// Stopped, but the device reports it has nothing left to send: the recording
+// has not arrived and "finishing" would otherwise sit there for ever.
+const uploadMissing = computed(
+  () =>
+    session.value?.status === 'stopping' &&
+    !!session.value?.metadata?.uploadMissing
+);
 const visibility = computed<SessionVisibility>(
   () => session.value?.metadata?.visibility?.current ?? 'public'
 );
@@ -256,6 +263,16 @@ onUnmounted(() => {
         />
       </div>
     </template>
+
+    <UAlert
+      v-if="uploadMissing"
+      :title="t('settings.broadcastBox.live.uploadMissing')"
+      :description="t('settings.broadcastBox.live.uploadMissingHelp')"
+      color="error"
+      variant="subtle"
+      icon="i-lucide-triangle-alert"
+      data-testid="live-upload-missing"
+    />
 
     <template v-if="isRecording">
       <UAlert

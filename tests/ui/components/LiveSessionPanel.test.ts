@@ -360,4 +360,43 @@ describe('LiveSessionPanel', () => {
       expect(warning(wrapper).exists()).toBe(false);
     });
   });
+
+  describe('stopped, but the recording is not on its way', () => {
+    const stopping = { ...recording, status: 'stopping' };
+    const notice = (w: any) => w.find('[data-testid="live-upload-missing"]');
+
+    it('a normal stop just says it is finishing', async () => {
+      list = [stopping];
+      const wrapper = mountPanel();
+      await flushPromises();
+      expect(wrapper.text()).toContain('settings.broadcastBox.live.finalizing');
+      expect(notice(wrapper).exists()).toBe(false);
+    });
+
+    it('says so when the server has flagged that nothing is coming', async () => {
+      list = [
+        {
+          ...stopping,
+          metadata: { uploadMissing: { since: '2026-01-01T00:10:00Z' } },
+        },
+      ];
+      const wrapper = mountPanel();
+      await flushPromises();
+      expect(notice(wrapper).text()).toContain(
+        'settings.broadcastBox.live.uploadMissing'
+      );
+    });
+
+    it('does not show a leftover flag on a session that is recording', async () => {
+      list = [
+        {
+          ...recording,
+          metadata: { uploadMissing: { since: '2026-01-01T00:10:00Z' } },
+        },
+      ];
+      const wrapper = mountPanel();
+      await flushPromises();
+      expect(notice(wrapper).exists()).toBe(false);
+    });
+  });
 });

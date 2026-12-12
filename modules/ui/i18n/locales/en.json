@@ -819,6 +819,8 @@
         "openLive": "Open live controls",
         "interrupted": "Recording interrupted",
         "interruptedHelp": "The device stopped recording this session before it was ended (it restarted or lost the session). Nothing is being recorded. Start a new session to continue.",
+        "uploadMissing": "The recording has not arrived",
+        "uploadMissingHelp": "The device reports it has nothing left to send for this session, so the video will not appear by itself. The file may still be on the device — tell the person who looks after it before recording again.",
         "mismatchTitle": "The device and this page disagree",
         "mismatchDevicePublic": "The device reports it is recording IN PUBLIC, but this page shows in camera. What is recorded follows the device. Use the button below to set the state again, and check that this warning goes away.",
         "mismatchDeviceInCamera": "The device reports it is in camera, but this page shows a public session. What is recorded follows the device. Use the button below to set the state again, and check that this warning goes away."
