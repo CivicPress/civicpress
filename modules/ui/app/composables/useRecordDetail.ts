@@ -333,9 +333,19 @@ export function useRecordDetail(deps: UseRecordDetailDeps) {
 
   // --- Data fetch + actions --------------------------------------------------
 
-  const fetchRecord = async () => {
-    loading.value = true;
-    error.value = '';
+  // `silent` re-reads the record in place: no loading state (the page would
+  // blank and rebuild) and a failure leaves what is shown untouched. Used to
+  // pick up a recording's video and transcript when processing finishes.
+  // (Also bound to a button, so the argument can be a click event.)
+  const fetchRecord = async (options?: unknown) => {
+    const silent =
+      typeof options === 'object' &&
+      options !== null &&
+      (options as { silent?: unknown }).silent === true;
+    if (!silent) {
+      loading.value = true;
+      error.value = '';
+    }
 
     try {
       // Direct API call for now to test
@@ -389,6 +399,7 @@ export function useRecordDetail(deps: UseRecordDetailDeps) {
         throw new Error(t('records.failedToLoadRecord'));
       }
     } catch (err: unknown) {
+      if (silent) return;
       // The API answers 404 both for a record that does not exist and for one
       // this user may not see (it does not reveal which). Neither is a fault,
       // so do not word it as one.
@@ -400,7 +411,7 @@ export function useRecordDetail(deps: UseRecordDetailDeps) {
             t('records.failedToLoadRecord');
       console.error('Error fetching record:', err);
     } finally {
-      loading.value = false;
+      if (!silent) loading.value = false;
     }
   };
 

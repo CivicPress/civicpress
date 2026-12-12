@@ -7,6 +7,7 @@ import RecordDetailAccordion from './_components/RecordDetailAccordion.vue';
 import TranscriptViewer from './_components/TranscriptViewer.vue';
 import LiveSessionPanel from './_components/LiveSessionPanel.vue';
 import { useRecordDetail } from '~/composables/useRecordDetail';
+import { useSessionProcessingRefresh } from '~/composables/useSessionProcessingRefresh';
 
 // Route parameters
 const route = useRoute();
@@ -61,6 +62,14 @@ type SessionMediaMetadata = {
 const sessionMetadata = computed(
   () => record.value?.metadata as SessionMediaMetadata | undefined
 );
+// A recording's video and transcript arrive minutes after it stops: keep the
+// open page current instead of leaving "No attachments" until a reload.
+if (type === 'session') {
+  useSessionProcessingRefresh(
+    computed(() => record.value?.metadata),
+    () => fetchRecord({ silent: true })
+  );
+}
 const transcriptSrc = computed(() => sessionMetadata.value?.media?.transcript);
 const transcriptStatus = computed(
   () => sessionMetadata.value?.transcript_status

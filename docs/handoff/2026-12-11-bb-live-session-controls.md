@@ -1028,3 +1028,33 @@ The out-of-memory crash was a leak in reading records (the schema was compiled
 again on every read and never released). Fixed and running on the test instance;
 memory is now flat. Nothing to test in the browser, but if pages felt slower as
 an evening went on, this was why.
+
+## Build session update 19 — reply to batch 9 (first part)
+
+Thank you for B9-4: that is the confirmation the appliance fix needed.
+
+- **Record page did not pick up the video and transcript** — FIXED. While a
+  session record is waiting for its public video or its transcript, the page now
+  re-reads the record quietly every 10 seconds (no reload, no flicker) and stops
+  when both are there. Checked here in a headless browser at 800 px: the
+  attachment appeared on the open page with no page load.
+- **Raw `capture` JSON under "Additional information"** — checked for a leak
+  first. Signed out and as `test-public`, the raw recording's file id returns
+  401 / 403, and neither can open a draft session record at all. So the ids are
+  not usable, only untidy. Whether to hide that block from readers is logged as
+  a decision.
+- **Missing titles in Sessions** — expected: those sessions were started before
+  titles were kept on the session (update 14).
+- **Video only inside the collapsed attachments panel** — logged as a decision
+  for the maintainer.
+- **Cookie banner** and **the broken "via , file" sentence** — next; not done
+  yet.
+
+Batch 10 (800 px is fine):
+
+- **B10-1** — as `test-clerk`, start a recording, open its record page, stop it
+  from that page, and stay on the page without reloading. PASS if within a few
+  minutes the video appears under File Attachments and then the transcript, with
+  no reload and no flicker of the whole page.
+- **B10-2** — open "Upload check - lost" and leave it open a minute: the page
+  must stay still (nothing to wait for there).

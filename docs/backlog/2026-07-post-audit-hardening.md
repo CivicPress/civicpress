@@ -2969,3 +2969,20 @@ configured microphone and completed). Not yet merged to the device repo's
       cycle (the log has ~14,000 "holding" lines), so a leak per held record per
       cycle is the first thing to rule out. Needs a heap profile before a fix; a
       process supervisor for the API is a separate, deployment question.
+- [x] **An open session record page did not show the video and transcript when
+      processing finished** (browser pass, 2026-12-12) — FIXED: the page
+      re-reads the record quietly while the public video or the transcript is
+      outstanding (`useSessionProcessingRefresh`).
+- [ ] **Decision: session record page layout** — the recording is only inside
+      the collapsed "File Attachments" panel, and "Additional information" shows
+      the raw `capture` block (device id, file ids, segments) as JSON to anyone
+      who can read the record. Not a leak: the raw file id answers 401 / 403 to
+      signed-out and public users (checked 2026-12-12). Should a session show
+      its player up front, and should the capture block be hidden from
+      non-staff?
+- [ ] **A public variant can be fetched by its file id without signing in, even
+      while its session record is still a draft** (checked 2026-12-12:
+      `GET /storage/files/<public variant id>` → 200 signed out). The id is
+      unguessable and only shown to people who can read the record, so exposure
+      is narrow; whether the file should follow the record's visibility is a
+      Decision.
