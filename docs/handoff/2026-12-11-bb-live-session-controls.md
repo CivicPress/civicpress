@@ -841,3 +841,70 @@ changed.
   out, which language you switched to, whether you used touch/mouse or keys to
   pick it, and where focus is (which element has the outline) just before the
   Escape that does nothing.
+
+## Browser results — batches 5, 7, 8
+
+Chrome on the Mac, 500 px, French UI unless noted, 01:33–01:45 UTC on
+2026-12-12, as test-clerk. My recording `record-1797039442633` ("Browser B5-1 -
+disagree check") is stopped and complete. Nothing of mine is recording.
+Batch 6 (Sources, picture-in-picture) still waits for a `test-admin` login.
+
+### New — always-public recordings are never published (FAIL, likely blocker)
+
+Every completed session that **never switched visibility** has no
+`metadata.visibility` and sits at "redaction: pending" / "caviardage : en
+attente" indefinitely, with no public video and no transcript on its record.
+Every session with at least one switch was published. From
+`broadcast_sessions` since 22:00 UTC:
+
+| Started (UTC) | Record | Switches | Result |
+|---|---|---|---|
+| 22:38 | record-1797028683697 | 3 | published (video + transcript) |
+| 00:50 | record-1797036637743 | 1 | processed |
+| 01:37 | record-1797039442633 | 2 | "caviardage : terminé" within ~3 min |
+| 22:52, 00:45, 00:47, 01:02, 01:22, 01:26, 01:30, 01:36 | 1797029556228, 1797036352852, 1797036453857, 1797037377043, 1797038545066, 1797038786466, 1797039006048, 1797039385830 | 0 | pending, nothing on the record (oldest > 2.5 h) |
+
+The API log repeats "redaction: visibility unknown — holding (no publish)".
+Update 3 put those lines down to interrupted sessions, but these are normal,
+completed sessions. The panel already treats a missing `metadata.visibility`
+as "public since the start", so redaction presumably should too. Is a session
+that never leaves public expected to carry a manifest from the device? A
+council meeting that stays public throughout is the common case.
+
+### Batch 7
+
+- **B7-1 — "Upload check - lost"** (`record-1797038606135`) — PASS. "Finishing
+  the recording" plus the red "The recording has not arrived" notice, no live
+  controls. Wording nit: the grey line under "Finishing the recording" still
+  says "The device is uploading the recording. The video and transcript appear
+  here once processing is done", which contradicts the red notice right below
+  it. Hide or replace it when the notice shows.
+- **B7-2 — French** — PASS: "L'enregistrement n'est pas arrivé — L'appareil
+  indique qu'il n'a plus rien à envoyer…". Leftovers on that header: "Record
+  ID:" and the date "Dec 11, 2026" stay English.
+- **B7-3 — "Upload check - normal"** (`record-1797038545066`) — FAIL as
+  written. No red notice (good), but also **no video and no "processing"**:
+  the record shows nothing at all. Session `complete`, upload `complete` at
+  01:23:08. This is the always-public case above (0 switches).
+
+### Batch 5
+
+- **B5-1 — no false "disagree"** — PASS. Recorded 01:37:22 → public ~2 min →
+  in camera 01:39:29 (device confirmed) → 1 min 14 s → public 01:40:47
+  (confirm dialog, device confirmed) → 1 min 14 s → stop 01:42:01 ("Arrêt de
+  la session", "Finalisation de l'enregistrement"). A watcher logged every new
+  line of page text every 2 s. **No "disagree" warning appeared at any point.**
+  Redaction "terminé" by 01:45.
+
+### Batch 8
+
+- **B8-1 — no sideways scroll** — PASS. 500 px, `scrollWidth` 500, zero
+  elements past the right edge. Every "Voir l'enregistrement" is whole.
+- **B8-2 — French chips and dates** — PASS: "actif", "révoqué", "terminée",
+  "finalisation", "caviardage: en attente" / "caviardage: terminé", dates
+  day-first ("11/12/2026 20:37:22"). Nit: "caviardage:" has no space before the
+  colon (French typography wants "caviardage :", which your note quoted).
+- **B8-3 — last seen advances** — PASS. 20:42:04 → 20:43:34 local after a
+  minute and "Actualiser".
+- **B8-4 — sessions listed by title** — PASS. "Browser B5-1 - disagree check"
+  is listed under its title. "Title check" also shows its title.
