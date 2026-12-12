@@ -18,6 +18,7 @@ import {
   Logger,
 } from '@civicpress/core';
 import type { AuthUser, Geography, TableInfoRow } from '@civicpress/core';
+import { HttpError } from '../../utils/http-error.js';
 import { normalizeDateString } from './helpers.js';
 import { assertStatusWritableByRole } from './status-transition-guard.js';
 import { canSeeStatus } from './visibility.js';
@@ -308,7 +309,11 @@ export class RecordsFrontmatterAndPublish {
   }> {
     const draft = await this.deps.db.getDraft(id);
     if (!draft) {
-      throw new Error(`Draft not found: ${id}`);
+      // Nothing to publish is the caller's mistake (the record may exist with
+      // no draft), not a server fault: a plain Error surfaced as a 500.
+      throw new HttpError(404, 'Draft not found', 'DRAFT_NOT_FOUND', {
+        details: { id },
+      });
     }
 
     const hasPermission = await userCan(user, 'records:edit', {

@@ -2477,9 +2477,11 @@ about either.
 
       **Outcome.** `getAllowedTransitions` falls back to the `record_drafts` row.
 
-- [ ] **"Change status to …" answers 500 when there is nothing to publish.** The
-      editor's generic status items go through `POST /records/:id/publish`,
-      which requires a draft. For a record with no draft it throws a plain
+- [x] **"Change status to …" answers 500 when there is nothing to publish. FIXED
+      2026-12-12** — `publishDraft` now answers `404 DRAFT_NOT_FOUND` (test in
+      `tests/api/shipped-review-chain.test.ts`). Original note: The editor's
+      generic status items go through `POST /records/:id/publish`, which
+      requires a draft. For a record with no draft it throws a plain
       `Error('Draft not found')`, which surfaces as `500 INTERNAL_ERROR`
       ("Failed to publish record") rather than a 4xx. Return-to-draft and
       archive do not have this problem: they use `POST /records/:id/status`.
