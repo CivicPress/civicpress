@@ -10,6 +10,7 @@
     "optOut": "Opt out"
   },
   "common": {
+    "colon": ":",
     "loading": "Loading...",
     "error": "Error",
     "tryAgain": "Try Again",

@@ -2919,3 +2919,20 @@ configured microphone and completed). Not yet merged to the device repo's
       Chromium at 500 px (open drawer, user menu, Language, choose Français:
       first Escape closes the menu, second closes the drawer). Seen only in
       Chrome on the Mac so far; needs exact steps before anything is changed.
+- [ ] **BLOCKER — a recording that never goes in camera is never published**
+      (found by the browser pass, 2026-12-12). The appliance sent an empty
+      segment list for a fully public recording; the server reads an empty list
+      as "visibility unknown" and holds it (correctly — fail closed). Only
+      sessions with at least one switch were published. FIXED in the device
+      repo, branch `fix/all-public-manifest-attests` (one public segment
+      covering the recording; still empty when the device did not see the
+      session start). Server unchanged. Open until installed on a device and a
+      never-switched recording is seen to publish.
+- [ ] **No way in the interface to release a held recording** — the API has
+      `POST /broadcast-box/sessions/records/:id/redaction` (`retry`,
+      `publish_public`, needs `storage:manage`), but nothing in the interface
+      calls it, so a recording "waiting for review" stays there. Needs a
+      Decision on who may attest and where the button lives.
+- [x] **Record pages ignored the site language for dates and "Record ID"**, and
+      the finishing line contradicted the "has not arrived" notice — FIXED
+      2026-12-12.

@@ -10,6 +10,7 @@
     "optOut": "Refuser"
   },
   "common": {
+    "colon": "\u00a0:",
     "loading": "Chargement...",
     "error": "Erreur",
     "tryAgain": "Réessayer",

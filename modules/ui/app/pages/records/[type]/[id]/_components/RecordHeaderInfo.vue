@@ -26,7 +26,7 @@ const authStore = useAuthStore();
       class="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-gray-600 dark:text-gray-400"
     >
       <span class="font-medium text-gray-800 dark:text-gray-100">
-        Record ID:
+        {{ t('records.raw.recordId') }}{{ t('common.colon') }}
         <code
           class="ml-1 bg-gray-100 dark:bg-gray-800 px-2 py-1 rounded text-xs tracking-tight"
           >{{ record.id }}</code

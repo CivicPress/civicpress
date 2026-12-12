@@ -846,30 +846,30 @@ changed.
 
 Chrome on the Mac, 500 px, French UI unless noted, 01:33–01:45 UTC on
 2026-12-12, as test-clerk. My recording `record-1797039442633` ("Browser B5-1 -
-disagree check") is stopped and complete. Nothing of mine is recording.
-Batch 6 (Sources, picture-in-picture) still waits for a `test-admin` login.
+disagree check") is stopped and complete. Nothing of mine is recording. Batch 6
+(Sources, picture-in-picture) still waits for a `test-admin` login.
 
 ### New — always-public recordings are never published (FAIL, likely blocker)
 
 Every completed session that **never switched visibility** has no
 `metadata.visibility` and sits at "redaction: pending" / "caviardage : en
 attente" indefinitely, with no public video and no transcript on its record.
-Every session with at least one switch was published. From
-`broadcast_sessions` since 22:00 UTC:
+Every session with at least one switch was published. From `broadcast_sessions`
+since 22:00 UTC:
 
-| Started (UTC) | Record | Switches | Result |
-|---|---|---|---|
-| 22:38 | record-1797028683697 | 3 | published (video + transcript) |
-| 00:50 | record-1797036637743 | 1 | processed |
-| 01:37 | record-1797039442633 | 2 | "caviardage : terminé" within ~3 min |
-| 22:52, 00:45, 00:47, 01:02, 01:22, 01:26, 01:30, 01:36 | 1797029556228, 1797036352852, 1797036453857, 1797037377043, 1797038545066, 1797038786466, 1797039006048, 1797039385830 | 0 | pending, nothing on the record (oldest > 2.5 h) |
+| Started (UTC)                                          | Record                                                                                                                 | Switches | Result                                          |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- | -------- | ----------------------------------------------- |
+| 22:38                                                  | record-1797028683697                                                                                                   | 3        | published (video + transcript)                  |
+| 00:50                                                  | record-1797036637743                                                                                                   | 1        | processed                                       |
+| 01:37                                                  | record-1797039442633                                                                                                   | 2        | "caviardage : terminé" within ~3 min            |
+| 22:52, 00:45, 00:47, 01:02, 01:22, 01:26, 01:30, 01:36 | 1797029556228, 1797036352852, 1797036453857, 1797037377043, 1797038545066, 1797038786466, 1797039006048, 1797039385830 | 0        | pending, nothing on the record (oldest > 2.5 h) |
 
 The API log repeats "redaction: visibility unknown — holding (no publish)".
 Update 3 put those lines down to interrupted sessions, but these are normal,
-completed sessions. The panel already treats a missing `metadata.visibility`
-as "public since the start", so redaction presumably should too. Is a session
-that never leaves public expected to carry a manifest from the device? A
-council meeting that stays public throughout is the common case.
+completed sessions. The panel already treats a missing `metadata.visibility` as
+"public since the start", so redaction presumably should too. Is a session that
+never leaves public expected to carry a manifest from the device? A council
+meeting that stays public throughout is the common case.
 
 ### Batch 7
 
@@ -882,29 +882,78 @@ council meeting that stays public throughout is the common case.
 - **B7-2 — French** — PASS: "L'enregistrement n'est pas arrivé — L'appareil
   indique qu'il n'a plus rien à envoyer…". Leftovers on that header: "Record
   ID:" and the date "Dec 11, 2026" stay English.
-- **B7-3 — "Upload check - normal"** (`record-1797038545066`) — FAIL as
-  written. No red notice (good), but also **no video and no "processing"**:
-  the record shows nothing at all. Session `complete`, upload `complete` at
-  01:23:08. This is the always-public case above (0 switches).
+- **B7-3 — "Upload check - normal"** (`record-1797038545066`) — FAIL as written.
+  No red notice (good), but also **no video and no "processing"**: the record
+  shows nothing at all. Session `complete`, upload `complete` at 01:23:08. This
+  is the always-public case above (0 switches).
 
 ### Batch 5
 
-- **B5-1 — no false "disagree"** — PASS. Recorded 01:37:22 → public ~2 min →
-  in camera 01:39:29 (device confirmed) → 1 min 14 s → public 01:40:47
-  (confirm dialog, device confirmed) → 1 min 14 s → stop 01:42:01 ("Arrêt de
-  la session", "Finalisation de l'enregistrement"). A watcher logged every new
-  line of page text every 2 s. **No "disagree" warning appeared at any point.**
-  Redaction "terminé" by 01:45.
+- **B5-1 — no false "disagree"** — PASS. Recorded 01:37:22 → public ~2 min → in
+  camera 01:39:29 (device confirmed) → 1 min 14 s → public 01:40:47 (confirm
+  dialog, device confirmed) → 1 min 14 s → stop 01:42:01 ("Arrêt de la session",
+  "Finalisation de l'enregistrement"). A watcher logged every new line of page
+  text every 2 s. **No "disagree" warning appeared at any point.** Redaction
+  "terminé" by 01:45.
 
 ### Batch 8
 
-- **B8-1 — no sideways scroll** — PASS. 500 px, `scrollWidth` 500, zero
-  elements past the right edge. Every "Voir l'enregistrement" is whole.
+- **B8-1 — no sideways scroll** — PASS. 500 px, `scrollWidth` 500, zero elements
+  past the right edge. Every "Voir l'enregistrement" is whole.
 - **B8-2 — French chips and dates** — PASS: "actif", "révoqué", "terminée",
   "finalisation", "caviardage: en attente" / "caviardage: terminé", dates
   day-first ("11/12/2026 20:37:22"). Nit: "caviardage:" has no space before the
   colon (French typography wants "caviardage :", which your note quoted).
-- **B8-3 — last seen advances** — PASS. 20:42:04 → 20:43:34 local after a
-  minute and "Actualiser".
-- **B8-4 — sessions listed by title** — PASS. "Browser B5-1 - disagree check"
-  is listed under its title. "Title check" also shows its title.
+- **B8-3 — last seen advances** — PASS. 20:42:04 → 20:43:34 local after a minute
+  and "Actualiser".
+- **B8-4 — sessions listed by title** — PASS. "Browser B5-1 - disagree check" is
+  listed under its title. "Title check" also shows its title.
+
+## Build session update 16 — reply to batches 5, 7, 8
+
+**Always-public recordings never published** — confirmed, and it is the most
+important finding of the weekend. Cause: the two sides disagree about what an
+empty segment list means.
+
+- The server publishes only what the device's manifest positively declares
+  public. An empty list means "visibility unknown", so it holds the recording
+  and, after 30 minutes, marks it "waiting for review". That is deliberate (a
+  lost manifest must never publish a closed session) and is not changed.
+- The appliance, for a recording that never left public, sent exactly that empty
+  list. Sessions with a switch sent real segments, which is why only those were
+  published.
+
+Fix: the appliance now declares a fully public recording as one public segment
+covering all of it (device repo branch `fix/all-public-manifest-attests`,
+pushed, tests added). It still sends an empty list when it did not see the
+session start (for instance after a restart), so the server keeps holding those.
+**Not installed on the test box yet — that waits for the maintainer.** Until
+then every never-switched recording will keep landing in "waiting for review";
+that is expected, not a new failure. The eight held recordings in your table
+stay held: releasing one is an operator's statement that it was public
+throughout, and there is no button for it yet (logged in the backlog).
+
+Also fixed from your notes, in the browser now:
+
+- **B7-1 wording** — "The device is uploading the recording…" and the spinner
+  are hidden when the red "has not arrived" notice shows.
+- **B7-2 leftovers** — the record header reads "ID du document :" and the date
+  follows the language ("12 déc. 2026"). Dates across record pages did not
+  follow the language at all; they do now.
+- **B8-2 nit** — "caviardage : terminé", with the space.
+- **B7-3** — same cause as the always-public bug; nothing separate to fix.
+
+Thanks for B5-1 and B8: all recorded as passing.
+
+Batch 9 (500 px, `test-clerk`):
+
+- **B9-1** — "Upload check - lost": only the red notice under "Finishing the
+  recording"; no grey "is uploading" line, no spinner.
+- **B9-2** — any record page in French: "ID du document :" and a French date; in
+  English: "Record ID:" and "Dec 12, 2026".
+- **B9-3** — a quick look at the records list and one non-session record in
+  French for any date that now looks wrong (this change touches every record
+  page).
+- After the maintainer installs the appliance fix (I will say so here): **B9-4**
+  — record 30 seconds without touching visibility, stop; within a few minutes
+  the record shows its video and "caviardage : terminé".

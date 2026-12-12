@@ -46,9 +46,7 @@ export const useRecordUtils = () => {
     };
 
     const iconKey = typeIconMap[type];
-    return iconKey
-      ? getIcon(iconKey as IconName)
-      : getIcon('file' as IconName);
+    return iconKey ? getIcon(iconKey as IconName) : getIcon('file' as IconName);
   };
 
   // Type label mapping
@@ -93,9 +91,7 @@ export const useRecordUtils = () => {
     };
 
     const iconKey = statusIconMap[status];
-    return iconKey
-      ? getIcon(iconKey as IconName)
-      : getIcon('info' as IconName);
+    return iconKey ? getIcon(iconKey as IconName) : getIcon('info' as IconName);
   };
 
   /**
@@ -123,6 +119,20 @@ export const useRecordUtils = () => {
   /**
    * Format date with flexible options for i18n support
    */
+  // The site's language, so dates read "11 déc. 2026" in French. Read at
+  // call time (the language can change without a reload); English when the
+  // language cannot be read.
+  const siteLocale = (): string => {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const locale = (useNuxtApp() as any).$i18n?.locale;
+      const code = typeof locale === 'string' ? locale : locale?.value;
+      return typeof code === 'string' && code && code !== 'en' ? code : 'en-US';
+    } catch {
+      return 'en-US';
+    }
+  };
+
   const formatDate = (
     date: string | Date,
     options: Intl.DateTimeFormatOptions = {}
@@ -143,7 +153,9 @@ export const useRecordUtils = () => {
         typeof normalizedDate === 'string'
           ? new Date(normalizedDate)
           : normalizedDate;
-      return new Intl.DateTimeFormat('en-US', defaultOptions).format(dateObj);
+      return new Intl.DateTimeFormat(siteLocale(), defaultOptions).format(
+        dateObj
+      );
     } catch (error) {
       console.error('Error formatting date:', error);
       return '';

@@ -370,6 +370,9 @@ describe('LiveSessionPanel', () => {
       const wrapper = mountPanel();
       await flushPromises();
       expect(wrapper.text()).toContain('settings.broadcastBox.live.finalizing');
+      expect(
+        wrapper.find('[data-testid="live-finalizing-help"]').exists()
+      ).toBe(true);
       expect(notice(wrapper).exists()).toBe(false);
     });
 
@@ -385,6 +388,10 @@ describe('LiveSessionPanel', () => {
       expect(notice(wrapper).text()).toContain(
         'settings.broadcastBox.live.uploadMissing'
       );
+      // "The device is uploading the recording" would contradict the notice.
+      expect(
+        wrapper.find('[data-testid="live-finalizing-help"]').exists()
+      ).toBe(false);
     });
 
     it('does not show a leftover flag on a session that is recording', async () => {

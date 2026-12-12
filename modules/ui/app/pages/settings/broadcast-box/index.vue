@@ -535,7 +535,8 @@ onMounted(refresh);
                   :color="redactionColor(redaction[s.civicpressSessionId])"
                   variant="soft"
                 >
-                  {{ t('settings.broadcastBox.redaction') }}:
+                  {{ t('settings.broadcastBox.redaction')
+                  }}{{ t('common.colon') }}
                   {{
                     statusLabel('redaction', redaction[s.civicpressSessionId])
                   }}

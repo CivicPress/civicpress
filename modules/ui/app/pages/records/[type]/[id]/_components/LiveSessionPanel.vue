@@ -251,7 +251,11 @@ onUnmounted(() => {
           >
             {{ formatElapsed(session.startedAt) }}
           </p>
-          <p v-else class="text-sm text-gray-600 dark:text-gray-400">
+          <p
+            v-else-if="!uploadMissing"
+            class="text-sm text-gray-600 dark:text-gray-400"
+            data-testid="live-finalizing-help"
+          >
             {{ t('settings.broadcastBox.live.finalizingHelp') }}
           </p>
         </div>
@@ -262,7 +266,7 @@ onUnmounted(() => {
           <span class="relative inline-flex h-3 w-3 rounded-full bg-red-600" />
         </span>
         <UIcon
-          v-else
+          v-else-if="!uploadMissing"
           name="i-lucide-loader-2"
           class="w-5 h-5 animate-spin text-gray-400 shrink-0"
         />
