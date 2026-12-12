@@ -45,20 +45,43 @@ interface JsonSchemaObject {
 // W3-T1 inventory flagged — Ajv exposes the same class via both default
 // and named exports, but the dual-shape import shim doesn't model
 // cleanly in the type system.
-const Ajv = ((AjvModule as unknown as { default?: typeof AjvClass }).default ||
-  (AjvModule as unknown as typeof AjvClass));
+const Ajv =
+  (AjvModule as unknown as { default?: typeof AjvClass }).default ||
+  (AjvModule as unknown as typeof AjvClass);
 type AddFormatsFn = (ajv: AjvInstance) => AjvInstance;
-const addFormats = (((addFormatsModule as unknown) as {
-  default?: AddFormatsFn;
-}).default || (addFormatsModule as unknown as AddFormatsFn));
+const addFormats =
+  (
+    addFormatsModule as unknown as {
+      default?: AddFormatsFn;
+    }
+  ).default || (addFormatsModule as unknown as AddFormatsFn);
 
 const logger = new Logger();
 
 /**
  * RecordSchemaValidator - Validates frontmatter against JSON Schema
  */
+/** Far above the number of record types × options any instance has. */
+const MAX_COMPILED_VALIDATORS = 200;
+
 export class RecordSchemaValidator {
   private static ajvInstance: AjvInstance | null = null;
+  /** Compiled validators, by the schema they were compiled from. */
+  private static compiledValidators = new Map<
+    string,
+    ReturnType<AjvInstance['compile']>
+  >();
+
+  /** How many distinct schemas are compiled right now (for tests). */
+  static compiledValidatorCount(): number {
+    return this.compiledValidators.size;
+  }
+
+  /** Forget every compiled validator (tests, and after a config reload). */
+  static resetCompiledValidators(): void {
+    this.compiledValidators.clear();
+    this.ajvInstance = null;
+  }
 
   /**
    * Get or create the Ajv instance (singleton)
@@ -132,26 +155,44 @@ export class RecordSchemaValidator {
       const schemaForValidation = JSON.parse(JSON.stringify(schema));
       this.removeSchemaIds(schemaForValidation);
 
-      // Get Ajv instance - create new instance in test/CLI environments to avoid schema ID collisions
-      const ajv = this.getAjv();
-
-      // Try to compile schema - if it fails due to ID collision, create a fresh AJV instance
-      let validate;
-      try {
-        validate = ajv.compile(schemaForValidation);
-      } catch (compileError: unknown) {
-        const compileMsg = errorMessage(compileError);
-        if (
-          compileMsg.includes('already exists') ||
-          compileMsg.includes('key or id')
-        ) {
-          // Schema ID collision - create a fresh AJV instance and try again
+      // Compile once per distinct schema. Ajv keeps every schema OBJECT it
+      // compiles, and the copy above is a new object each call — so compiling
+      // here on every validation grew the process without bound (a server
+      // re-reading a dozen records every few seconds reached its 4 GB heap
+      // limit in three hours).
+      const schemaKey = JSON.stringify(schemaForValidation);
+      let validate = this.compiledValidators.get(schemaKey);
+      if (!validate) {
+        if (this.compiledValidators.size >= MAX_COMPILED_VALIDATORS) {
+          // Schemas change only when configuration does; this many distinct
+          // ones means something is generating them. Start over rather than
+          // grow: drop the validators and the Ajv instance that holds them.
+          this.compiledValidators.clear();
           this.ajvInstance = null;
-          const freshAjv = this.getAjv();
-          validate = freshAjv.compile(schemaForValidation);
-        } else {
-          throw compileError;
         }
+
+        // Get Ajv instance - create new instance in test/CLI environments to avoid schema ID collisions
+        const ajv = this.getAjv();
+
+        // Try to compile schema - if it fails due to ID collision, create a fresh AJV instance
+        try {
+          validate = ajv.compile(schemaForValidation);
+        } catch (compileError: unknown) {
+          const compileMsg = errorMessage(compileError);
+          if (
+            compileMsg.includes('already exists') ||
+            compileMsg.includes('key or id')
+          ) {
+            // Schema ID collision - create a fresh AJV instance and try again
+            this.ajvInstance = null;
+            this.compiledValidators.clear();
+            const freshAjv = this.getAjv();
+            validate = freshAjv.compile(schemaForValidation);
+          } else {
+            throw compileError;
+          }
+        }
+        this.compiledValidators.set(schemaKey, validate);
       }
 
       // Validate the frontmatter
@@ -345,13 +386,19 @@ export class RecordSchemaValidator {
 
     // Recursively process nested schemas
     if (schema.allOf) {
-      schema.allOf.forEach((subSchema: JsonSchemaObject) => this.removeSchemaIds(subSchema));
+      schema.allOf.forEach((subSchema: JsonSchemaObject) =>
+        this.removeSchemaIds(subSchema)
+      );
     }
     if (schema.anyOf) {
-      schema.anyOf.forEach((subSchema: JsonSchemaObject) => this.removeSchemaIds(subSchema));
+      schema.anyOf.forEach((subSchema: JsonSchemaObject) =>
+        this.removeSchemaIds(subSchema)
+      );
     }
     if (schema.oneOf) {
-      schema.oneOf.forEach((subSchema: JsonSchemaObject) => this.removeSchemaIds(subSchema));
+      schema.oneOf.forEach((subSchema: JsonSchemaObject) =>
+        this.removeSchemaIds(subSchema)
+      );
     }
     if (this.isSchemaObject(schema.if)) {
       this.removeSchemaIds(schema.if);

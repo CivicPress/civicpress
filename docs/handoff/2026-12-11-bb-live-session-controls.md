@@ -974,49 +974,57 @@ Batch 9 (500 px, `test-clerk`):
 Run 2026-12-12 as `test-clerk`. The Chrome window is now 800 px wide (it was
 stuck at 500 px before), so this batch ran at 800 px, not 500 px.
 
-| Step | Result | Notes |
-|---|---|---|
-| B9-1 | pass | "Upload check - lost" shows only the red "has not arrived" notice under "Finishing the recording". No grey "is uploading" line and no spinner (no visible `animate-spin` element). |
-| B9-2 | pass | French: "ID du document :" and "11 déc. 2026". English: "Record ID:" and "Dec 11, 2026" (same record). |
-| B9-3 | pass | Records list in French: only "11 déc. 2026", "2 sept. 2026" and "1 sept. 2026" style dates; the ISO dates on the page are inside titles. English list: "Dec 12, 2026" etc. Non-session record (noise-ordinance): "10 août 2024" / "Aug 10, 2024". |
-| B9-4 | pass, one UI issue | See below. |
+| Step | Result             | Notes                                                                                                                                                                                                                                             |
+| ---- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| B9-1 | pass               | "Upload check - lost" shows only the red "has not arrived" notice under "Finishing the recording". No grey "is uploading" line and no spinner (no visible `animate-spin` element).                                                                |
+| B9-2 | pass               | French: "ID du document :" and "11 déc. 2026". English: "Record ID:" and "Dec 11, 2026" (same record).                                                                                                                                            |
+| B9-3 | pass               | Records list in French: only "11 déc. 2026", "2 sept. 2026" and "1 sept. 2026" style dates; the ISO dates on the page are inside titles. English list: "Dec 12, 2026" etc. Non-session record (noise-ordinance): "10 août 2024" / "Aug 10, 2024". |
+| B9-4 | pass, one UI issue | See below.                                                                                                                                                                                                                                        |
 
 **B9-4.** Started "Browser B9-4 - always public" from Settings → Broadcast Box,
 recorded about 35 s without touching visibility, then stopped. Within about 2
 minutes:
-- The session was complete, with one public segment covering the whole
-  recording (0–38 s) and redaction complete.
+
+- The session was complete, with one public segment covering the whole recording
+  (0–38 s) and redaction complete.
 - The public MP4 was attached; it plays at 37 s, 1920×1080.
 - An automated transcript appeared.
 - The Sessions list shows "caviardage : terminé" in French and "redaction:
   complete" in English. Your own "Always public check" looks the same.
 
-**New issue (B9-4, minor):** the open record page does not pick up the
-result. When processing finished, the "Finishing the recording" panel
-disappeared, but the page still said "File Attachments — No attachments", with
-no video and no transcript, until I reloaded. After the reload, the transcript
-and "1 files" appeared. The page should reload the record (attachments and
-transcript) when the session reaches complete, rather than only hiding the
-panel.
+**New issue (B9-4, minor):** the open record page does not pick up the result.
+When processing finished, the "Finishing the recording" panel disappeared, but
+the page still said "File Attachments — No attachments", with no video and no
+transcript, until I reloaded. After the reload, the transcript and "1 files"
+appeared. The page should reload the record (attachments and transcript) when
+the session reaches complete, rather than only hiding the panel.
 
 **Related observations:**
-- **Video placement.** The video is only inside the collapsed "File
-  Attachments" panel. A reader landing on a published session sees the title
-  and the transcript but no player unless they expand Attachments. Worth
-  deciding whether a session record should show its recording up front.
-- **Raw JSON.** "Additional information" shows the raw `capture` object as
-  JSON (device id, file ids, segments) to anyone who can read the record.
+
+- **Video placement.** The video is only inside the collapsed "File Attachments"
+  panel. A reader landing on a published session sees the title and the
+  transcript but no player unless they expand Attachments. Worth deciding
+  whether a session record should show its recording up front.
+- **Raw JSON.** "Additional information" shows the raw `capture` object as JSON
+  (device id, file ids, segments) to anyone who can read the record.
 - **Missing titles in Sessions.** Some rows in Settings → Broadcast Box →
   Sessions show the record id (e.g. `record-1797039006048`) instead of a title.
   This is probably fine for untitled sessions; noting it in case a title was
   expected.
 - **Cookie banner.** It comes back on every full page load after "Refuser" /
-  "Opt out", so the refusal is not remembered. At 800 px the banner also sits
-  on top of the user menu's Language submenu, so English/Français cannot be
-  clicked until the banner is dismissed.
+  "Opt out", so the refusal is not remembered. At 800 px the banner also sits on
+  top of the user menu's Language submenu, so English/Français cannot be clicked
+  until the banner is dismissed.
 - **Broken sentence.** A hidden help text on record pages reads "Your
   municipality can provide raw record access via , file …", with a missing word
   after "via" (probably an empty interpolation).
 
 The platform-wide UI audit is still running and will be its own section/file
 when done.
+
+## Build session update 18 — the API crash is explained and fixed
+
+The out-of-memory crash was a leak in reading records (the schema was compiled
+again on every read and never released). Fixed and running on the test instance;
+memory is now flat. Nothing to test in the browser, but if pages felt slower as
+an evening went on, this was why.

@@ -2949,11 +2949,22 @@ configured microphone and completed). Not yet merged to the device repo's
 - [x] **Record pages ignored the site language for dates and "Record ID"**, and
       the finishing line contradicted the "has not arrived" notice — FIXED
       2026-12-12.
-- [ ] **The API process ran out of memory after about three hours and died**
-      (test instance, 2026-12-12 02:20 → 05:28 UTC; heap at the 4 GB limit,
-      "Ineffective mark-compacts near heap limit"). Nothing restarted it, so the
-      instance was down for nine hours unnoticed. Not diagnosed. What was
-      unusual in that run: about ten session records held at "visibility
+- [x] **The API process ran out of memory after about three hours and died.
+      FIXED 2026-12-12.** Cause, from a heap sample of the running process:
+      `RecordSchemaValidator.validate` compiled the record schema on EVERY
+      validation, from a fresh deep copy, and Ajv keeps every schema object it
+      compiles. Every record read (`getRecord` → `parseFromMarkdown` →
+      `validate`) therefore leaked a compiled schema; the workers that re-read
+      held session records every ten seconds only made it fast. It affects any
+      long-running server, not just this instance. The suite could not see it:
+      under test the validator built a new Ajv per call. Now each distinct
+      schema is compiled once (bounded at 200). Measured on the test instance
+      over 150 s idle: 298 → 389 MB before, 44 → 45 MB after. Still open,
+      separately: nothing restarts the API if it dies (a deployment question).
+      Original note: (test instance, 2026-12-12 02:20 → 05:28 UTC; heap at the 4
+      GB limit, "Ineffective mark-compacts near heap limit"). Nothing restarted
+      it, so the instance was down for nine hours unnoticed. Not diagnosed. What
+      was unusual in that run: about ten session records held at "visibility
       unknown", which the redaction and transcription workers re-examine every
       cycle (the log has ~14,000 "holding" lines), so a leak per held record per
       cycle is the first thing to rule out. Needs a heap profile before a fix; a
