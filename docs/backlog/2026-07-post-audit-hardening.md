@@ -2907,3 +2907,12 @@ configured microphone and completed). Not yet merged to the device repo's
       restarted as a recording was stopped: flagged after about 100 s; a normal
       stop is not flagged; a new recording can still be started). Appliances
       that do not report their upload queue are left alone.
+- [x] **Settings → Broadcast Box, found by the browser pass of 2026-12-12** —
+      all FIXED the same day: session rows overflowed a phone screen; status
+      chips and dates ignored the site language; a device's "last seen" only
+      moved when it connected (now with every status report); sessions were
+      listed by record id (new sessions keep their title in `metadata.title`).
+- [ ] **Escape does not close the phone drawer after its language submenu was
+      used** — focus is left on the user-menu button inside the drawer; the
+      first Escape closes the menu, the second does nothing. Tapping outside
+      closes it. Minor, keyboard only.

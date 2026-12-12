@@ -119,6 +119,32 @@ describe('broadcast-box operator page', () => {
     expect(text).toContain('complete'); // the redaction badge
   });
 
+  it('translates status words when the language has them, and keeps unknown ones', async () => {
+    const original = (global as any).useI18n;
+    const known: Record<string, string> = {
+      'settings.broadcastBox.statuses.redaction.complete': 'terminé',
+      'settings.broadcastBox.statuses.device.active': 'actif',
+    };
+    (global as any).useI18n = vi.fn(() => ({
+      t: (key: string) => known[key] ?? key,
+      te: (key: string) => key in known,
+      locale: { value: 'fr' },
+    }));
+    try {
+      const w = mountPage();
+      await flushPromises();
+      const text = w.text();
+      expect(text).toContain('terminé');
+      expect(text).not.toContain('settings.broadcastBox.statuses');
+      // Session rows stack on a phone instead of pushing past the edge.
+      const row = w.find('[data-testid="session-row"]');
+      expect(row.classes()).toContain('flex-col');
+      expect(row.classes()).toContain('sm:flex-row');
+    } finally {
+      (global as any).useI18n = original;
+    }
+  });
+
   it('hides the Enroll action without broadcast-box:devices:enroll', async () => {
     hasPerm = (p) => p !== 'broadcast-box:devices:enroll';
     const w = mountPage();

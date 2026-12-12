@@ -12,7 +12,7 @@ import {
   type DeviceLiveState,
 } from '~/composables/useBroadcastBox';
 
-const { t } = useI18n();
+const { t, te, locale } = useI18n();
 const authStore = useAuthStore();
 const toast = useToast();
 const ready = computed(() => authStore.isInitialized);
@@ -198,7 +198,10 @@ const startDeviceId = ref<string | undefined>(undefined);
 const startTitle = ref('');
 const startBusy = ref(false);
 const deviceOptions = computed(() =>
-  devices.value.map((d) => ({ label: `${d.name} (${d.status})`, value: d.id }))
+  devices.value.map((d) => ({
+    label: `${d.name} (${statusLabel('device', d.status)})`,
+    value: d.id,
+  }))
 );
 
 // A device records one session at a time. Say so before the operator tries —
@@ -293,7 +296,19 @@ const redactionColor = (s?: string) =>
 
 const sessionTitle = (s: BroadcastSession) =>
   (s.metadata?.title as string) || s.civicpressSessionId;
-const formatDate = (d?: string) => (d ? new Date(d).toLocaleString() : '—');
+// Dates in the site's language, not the browser's default.
+const formatDate = (d?: string) =>
+  d ? new Date(d).toLocaleString(locale.value) : '—';
+// Status words come from the server in English; show a translation when
+// there is one, the raw word otherwise (a status added later still shows).
+const statusLabel = (
+  group: 'device' | 'session' | 'redaction',
+  value?: string
+) => {
+  if (!value) return '';
+  const key = `settings.broadcastBox.statuses.${group}.${value}`;
+  return typeof te === 'function' && te(key) ? t(key) : value;
+};
 
 const breadcrumbItems = computed(() => [
   { label: t('common.home'), to: '/' },
@@ -460,7 +475,7 @@ onMounted(refresh);
                   {{ t('settings.broadcastBox.sources.button') }}
                 </UButton>
                 <UBadge :color="deviceColor(d.status)" variant="soft">
-                  {{ d.status }}
+                  {{ statusLabel('device', d.status) }}
                 </UBadge>
               </div>
             </div>
@@ -501,7 +516,8 @@ onMounted(refresh);
             <div
               v-for="s in sessions"
               :key="s.id"
-              class="flex items-center justify-between rounded-lg border border-gray-200 dark:border-gray-800 p-3"
+              class="flex flex-col gap-2 rounded-lg border border-gray-200 dark:border-gray-800 p-3 sm:flex-row sm:items-center sm:justify-between"
+              data-testid="session-row"
             >
               <div class="min-w-0">
                 <div class="font-medium truncate">{{ sessionTitle(s) }}</div>
@@ -510,9 +526,9 @@ onMounted(refresh);
                   {{ formatDate(s.startedAt) }}
                 </div>
               </div>
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
                 <UBadge :color="sessionColor(s.status)" variant="soft">
-                  {{ s.status }}
+                  {{ statusLabel('session', s.status) }}
                 </UBadge>
                 <UBadge
                   v-if="redaction[s.civicpressSessionId]"
@@ -520,7 +536,9 @@ onMounted(refresh);
                   variant="soft"
                 >
                   {{ t('settings.broadcastBox.redaction') }}:
-                  {{ redaction[s.civicpressSessionId] }}
+                  {{
+                    statusLabel('redaction', redaction[s.civicpressSessionId])
+                  }}
                 </UBadge>
                 <UButton
                   v-if="s.status === 'recording'"

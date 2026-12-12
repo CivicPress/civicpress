@@ -314,6 +314,30 @@ describe('createDefaultEventHandlers', () => {
         .map((c: any[]) => c[1].health)
         .filter(Boolean);
 
+    it('moves "last seen" on every report, not only on connect', async () => {
+      const updateLastSeen = vi.fn().mockResolvedValue(undefined);
+      mockContext.deviceManager = { updateLastSeen };
+
+      await registry.handleEvent(status({}), mockContext);
+      await registry.handleEvent(status({}), mockContext);
+
+      expect(updateLastSeen).toHaveBeenCalledTimes(2);
+      expect(updateLastSeen).toHaveBeenCalledWith(mockContext.deviceId);
+    });
+
+    it('still handles the report when "last seen" cannot be saved', async () => {
+      mockContext.deviceManager = {
+        updateLastSeen: vi.fn().mockRejectedValue(new Error('db locked')),
+      };
+
+      await registry.handleEvent(
+        status({ resources: { cpu_percent: 1, healthy: true } }),
+        mockContext
+      );
+
+      expect(healthUpdates()).toHaveLength(1);
+    });
+
     it('reads the resources block the appliance sends', async () => {
       await registry.handleEvent(
         status({

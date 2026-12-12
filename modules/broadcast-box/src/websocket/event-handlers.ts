@@ -991,6 +991,19 @@ export function createDefaultEventHandlers(
       } as any);
     }
 
+    // A status report is proof the device is there. "Last seen" was only
+    // moved on connect, so a device online for hours showed the time it
+    // connected. Never let this bookkeeping break status handling.
+    try {
+      await context.deviceManager?.updateLastSeen?.(context.deviceId);
+    } catch (error) {
+      context.logger?.warn?.('Could not update device last-seen', {
+        operation: 'broadcast-box:event:status',
+        deviceId: context.deviceId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+
     // Extract and store extended status sections (storage, upload, connection, streaming)
     const extendedSections: Record<string, Record<string, unknown>> = {};
     if (payload.storage && typeof payload.storage === 'object') {

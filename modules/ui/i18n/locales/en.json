@@ -734,6 +734,28 @@
       "startSession": "Start session",
       "noSessions": "No sessions yet.",
       "started": "started",
+      "statuses": {
+        "device": {
+          "enrolled": "enrolled",
+          "active": "active",
+          "suspended": "suspended",
+          "revoked": "revoked",
+          "decommissioned": "decommissioned"
+        },
+        "session": {
+          "pending": "pending",
+          "starting": "starting",
+          "recording": "recording",
+          "stopping": "finishing",
+          "complete": "complete",
+          "failed": "failed"
+        },
+        "redaction": {
+          "pending": "pending",
+          "awaiting_visibility": "waiting for review",
+          "complete": "complete"
+        }
+      },
       "redaction": "redaction",
       "viewRecord": "View record",
       "stop": "Stop",

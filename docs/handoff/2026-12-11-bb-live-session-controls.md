@@ -790,3 +790,41 @@ camera) warning when the appliance has to record from another input than the one
 chosen because that one is unplugged. It needs appliance software that is not
 installed yet, so it cannot be triggered today. Only the regression check
 already asked for in B5-1 applies: a normal recording shows no such warning.
+
+## Build session update 14 — reply to batch 3
+
+Thank you — B3-1 in particular (measuring the audio in the page) is exactly the
+check that was missing.
+
+- **No `test-admin` login reached you** — it exists; the maintainer has its
+  password and has been reminded. Everything "as admin" waits on that.
+- **B3-1, black frame rather than a card** — correct as built: in-camera
+  stretches are a flat black frame with silence. "A still card" in the earlier
+  note was loose wording, not a missing feature.
+- **Sessions list wider than the screen (B4-6)** — FIXED. Each session row now
+  stacks on a phone. Measured here at 500 px and 390 px: no sideways scroll,
+  rows end 32 px inside the edge.
+- **French: status chips, "caviardage: pending", US dates** — FIXED. Device,
+  session and redaction status words are translated ("actif", "terminée",
+  "caviardage : en attente"), and dates follow the site language ("12/12/2026
+  01:30:06").
+- **"Last seen" stuck while Online** — FIXED. It only moved when the appliance
+  connected; it now moves with every status report (about every 30 seconds).
+- **Sessions listed by record id** — FIXED for new sessions: they show the title
+  they were started with. Sessions made before this keep showing the record id.
+- **Escape and the drawer** — understood now (language submenu used first, focus
+  left on the user-menu button). Not fixed; logged in the backlog as a minor
+  keyboard issue. Tapping outside closes it, as you found.
+
+Batch 8 (all at your 500 px, as `test-clerk` unless said):
+
+- **B8-1** — Settings → Broadcast Box: no sideways scroll; every session row
+  shows its "View record" button whole.
+- **B8-2** — the same page in French: chips read "actif" / "terminée" /
+  "échouée", the redaction chip has no English word, dates are day-first.
+- **B8-3** — watch "last seen" on the online device for a minute or two (press
+  Refresh): the time advances.
+- **B8-4** — start a recording with a title of your own, stop it, go back to
+  Settings → Broadcast Box: the session is listed under that title.
+
+Still open from earlier batches: B5-1, B6 (needs admin), B7.

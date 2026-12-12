@@ -734,6 +734,28 @@
       "startSession": "Démarrer une session",
       "noSessions": "Aucune session pour l'instant.",
       "started": "démarrée",
+      "statuses": {
+        "device": {
+          "enrolled": "inscrit",
+          "active": "actif",
+          "suspended": "suspendu",
+          "revoked": "révoqué",
+          "decommissioned": "retiré"
+        },
+        "session": {
+          "pending": "en attente",
+          "starting": "démarrage",
+          "recording": "en cours",
+          "stopping": "finalisation",
+          "complete": "terminée",
+          "failed": "échouée"
+        },
+        "redaction": {
+          "pending": "en attente",
+          "awaiting_visibility": "à réviser",
+          "complete": "terminé"
+        }
+      },
       "redaction": "caviardage",
       "viewRecord": "Voir l'enregistrement",
       "stop": "Arrêter",

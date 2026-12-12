@@ -317,6 +317,9 @@ export type SessionStatus =
   | 'failed';
 
 export interface SessionMetadata {
+  /** The session's title, as given when it was started. */
+  title?: string;
+
   // Legacy: String source names
   videoSource?: string;
   audioSource?: string;

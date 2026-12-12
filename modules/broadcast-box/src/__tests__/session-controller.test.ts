@@ -558,6 +558,28 @@ describe('SessionController', () => {
       });
     };
 
+    it('keeps the title on the session, so lists can name it', async () => {
+      primeConnectedIdleDevice();
+      mockRecordManager.createRecord = vi
+        .fn()
+        .mockResolvedValue({ id: 'record-1', type: 'session' });
+      const startSession = vi
+        .spyOn(sessionController, 'startSession')
+        .mockResolvedValue({ id: 'bsid' } as any);
+
+      await sessionController.quickStartSession({
+        deviceId: 'device-id',
+        title: '  Council, 12 December  ',
+      });
+
+      expect(startSession).toHaveBeenCalledWith({
+        deviceId: 'device-id',
+        civicpressSessionId: 'record-1',
+        metadata: { title: 'Council, 12 December' },
+      });
+      startSession.mockRestore();
+    });
+
     it('rejects a meetingId that resolves to no record (maps to 404)', async () => {
       primeConnectedIdleDevice();
       mockRecordManager.createRecord = vi.fn();

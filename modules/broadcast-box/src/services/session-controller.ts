@@ -233,7 +233,9 @@ export class SessionController {
     const session = await this.startSession({
       deviceId: request.deviceId,
       civicpressSessionId: record.id,
-      metadata: {},
+      // Kept on the session too, so lists of sessions can show a name
+      // instead of the record id without reading every record.
+      metadata: { title },
     });
     return { session, civicpressSessionId: record.id };
   }
