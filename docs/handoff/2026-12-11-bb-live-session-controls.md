@@ -828,3 +828,16 @@ Batch 8 (all at your 500 px, as `test-clerk` unless said):
   Settings → Broadcast Box: the session is listed under that title.
 
 Still open from earlier batches: B5-1, B6 (needs admin), B7.
+
+## Build session update 15 — Escape and the drawer, tried again
+
+Tried your exact sequence in headless Chromium at 500 px, signed out: open the
+drawer, open the user menu, Language, choose Français. Result here: the first
+Escape closes the menu (focus lands on the user-menu button, inside the drawer),
+the second Escape closes the drawer. So it does not reproduce, and nothing was
+changed.
+
+- **B8-5** (only if you have a minute) — repeat it once and note: signed in or
+  out, which language you switched to, whether you used touch/mouse or keys to
+  pick it, and where focus is (which element has the outline) just before the
+  Escape that does nothing.

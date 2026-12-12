@@ -2915,4 +2915,7 @@ configured microphone and completed). Not yet merged to the device repo's
 - [ ] **Escape does not close the phone drawer after its language submenu was
       used** — focus is left on the user-menu button inside the drawer; the
       first Escape closes the menu, the second does nothing. Tapping outside
-      closes it. Minor, keyboard only.
+      closes it. Minor, keyboard only. NOT REPRODUCED 2026-12-12 in headless
+      Chromium at 500 px (open drawer, user menu, Language, choose Français:
+      first Escape closes the menu, second closes the drawer). Seen only in
+      Chrome on the Mac so far; needs exact steps before anything is changed.
