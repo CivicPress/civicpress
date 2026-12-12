@@ -2751,11 +2751,23 @@ Narrative and reproduction detail:
       scheduled/offline recording is a stub. Wants scoping (a meeting model
       exists as a spec:
       `docs/specs/2026-06-26-broadcast-box-meeting-model-design.md`).
-- [~] **Device setup controls in CivicPress** — LANDED: source picker (Settings
-  → Broadcast Box → Sources, `DeviceSourcesDialog.vue`) and online state +
-  health per device (the server never read the appliance's `resources` block and
-  answered placeholders). Renaming a device LANDED. Still open:
-  picture-in-picture setup. renaming a device.
+- [x] **Device setup controls in CivicPress** — all landed: source picker
+      (Settings → Broadcast Box → Sources, `DeviceSourcesDialog.vue`), online
+      state + health per device, renaming a device, and (2026-12-12)
+      picture-in-picture: choosing "Picture-in-picture (two cameras)" as the
+      camera asks for the full-frame camera, the inset camera, its corner and
+      its size; the layout is sent first and the camera switched only once the
+      appliance accepted it. Offered only when two cameras are connected.
+      Verified on the appliance from a 390 px browser, and by recording with it.
+- [ ] **Picture-in-picture always records the inset top-right** (device repo).
+      The layout stores the corner as `position`; the recording path read
+      `pip_position` and fell back to the default. Seen on the appliance:
+      bottom-right configured and acknowledged, top-right in the file. FIXED on
+      device repo branch `fix/pip-position-ignored` (pushed, **not installed**)
+      — until it is, the corner chosen in CivicPress has no effect.
+- [ ] **The appliance reports "Picture-in-Picture" twice in its capabilities**
+      (`capabilities.videoSources` has `pip` twice; separate from the
+      list-growing bug already fixed). CivicPress shows it once. Cosmetic.
 - [ ] **Live preview in CivicPress** — the WebRTC relay through the device room
       exists; there is no viewer. Until then the appliance's own config UI is
       the only preview.

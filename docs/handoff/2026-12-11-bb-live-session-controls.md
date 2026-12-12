@@ -670,3 +670,33 @@ regression check only:
 - **B5-1** — as `test-clerk`, record for about two minutes, go in camera, wait a
   full minute, return to public, wait a full minute, stop. PASS if the red
   "disagree" warning never appears and everything else behaves as in batch 1.
+
+## Build session update 11 — picture-in-picture, and three fixes you cannot see
+
+New in **Settings → Broadcast Box → Sources** (as `test-admin`): the Camera list
+has **"Picture-in-picture (two cameras)"**. Choosing it shows four more fields:
+full-frame camera, inset camera, inset position, inset size.
+
+Batch 6:
+
+- **B6-1** — open Sources, choose "Picture-in-picture (two cameras)". PASS if
+  the four fields appear and Save stays disabled until two different cameras are
+  chosen.
+- **B6-2** — pick a full-frame camera; the same camera must not be offered as
+  the inset.
+- **B6-3** — choose two cameras, any corner, any size, Save. PASS if the dialog
+  closes with a success message and the device row then shows Picture-in-Picture
+  as its camera.
+- **B6-4** — record one minute as `test-clerk`, stop, and when the video appears
+  on the record page, play it. PASS if one camera fills the frame and the other
+  is inset. **Known:** the inset is top-right whatever corner was chosen — an
+  appliance bug, fixed but not installed yet. Say which corner you chose and
+  where it showed.
+- **B6-5** — afterwards set the camera back to the single camera it had (Razer
+  Kiyo Pro) and Save. Please do not skip this one.
+- **B6-6** — the same dialog in French: every label translated.
+
+Also landed, with nothing to test in a browser: recordings now always go to the
+configured storage folder from the first upload after a server start; a clerk on
+a newly initialised instance can record; `civic doctor` reports a clerk role
+without recording permissions and a storage file that names two folders.

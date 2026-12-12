@@ -33,12 +33,36 @@ export interface BroadcastDevice {
   capabilities?: {
     videoSourceObjects?: CaptureSource[];
     audioSourceObjects?: CaptureSource[];
+    pipSupported?: boolean;
+  };
+  /** The picture-in-picture layout the appliance last reported. */
+  pipConfig?: {
+    configured?: boolean;
+    mainSource?: string | null;
+    pipSource?: string | null;
+    position?: PipPosition;
+    size?: number;
   };
   /** What it is set to record from, as last reported by the appliance. */
   activeSources?: {
     video?: CaptureSource | null;
     audio?: CaptureSource | null;
   };
+}
+
+export type PipPosition =
+  | 'top_left'
+  | 'top_right'
+  | 'bottom_left'
+  | 'bottom_right';
+
+/** A picture-in-picture layout: one camera full frame, another inset. */
+export interface PipLayout {
+  mainSource: string;
+  pipSource: string;
+  position: PipPosition;
+  /** Inset width as a fraction of the picture (0.1 – 0.9). */
+  size: number;
 }
 
 /** Whether an appliance is reachable right now, and what it last reported. */
@@ -230,6 +254,47 @@ export function useBroadcastBox() {
   }
 
   /**
+   * Set the picture-in-picture layout (which camera is full frame, which is
+   * the inset, where and how large). Like `setDeviceSources`: resolves with
+   * what the appliance confirmed, rejects with its reason otherwise. The
+   * layout is only recorded when the camera is then set to `pip`.
+   */
+  async function setDevicePip(
+    deviceId: string,
+    layout: PipLayout
+  ): Promise<PipLayout> {
+    const res = (await $civicApi(`${base}/devices/${deviceId}/command`, {
+      method: 'POST',
+      body: {
+        action: 'set_pip',
+        payload: {
+          mainSource: layout.mainSource,
+          pipSource: layout.pipSource,
+          pipPosition: layout.position,
+          pipSize: layout.size,
+        },
+      },
+    })) as {
+      success: boolean;
+      ack?: {
+        payload?: {
+          main_source?: string;
+          pip_source?: string;
+          pip_position?: PipPosition;
+          pip_size?: number;
+        };
+      };
+    };
+    const confirmed = res.ack?.payload;
+    return {
+      mainSource: confirmed?.main_source ?? layout.mainSource,
+      pipSource: confirmed?.pip_source ?? layout.pipSource,
+      position: confirmed?.pip_position ?? layout.position,
+      size: confirmed?.pip_size ?? layout.size,
+    };
+  }
+
+  /**
    * Redaction status lives on the CivicPress `session` record at
    * metadata.capture.redaction_status (pending | awaiting_visibility |
    * complete). Undefined = no capture yet. Swallows errors so a missing record
@@ -254,6 +319,7 @@ export function useBroadcastBox() {
     listDevices,
     enrollDevice,
     setDeviceSources,
+    setDevicePip,
     updateDevice,
     getDeviceLiveState,
     listSessions,

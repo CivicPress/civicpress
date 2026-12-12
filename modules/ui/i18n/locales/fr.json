@@ -773,7 +773,26 @@
         "noneReported": "Cet appareil n'a encore signalé aucune caméra ni aucun microphone. Il les signale lorsqu'il est en ligne.",
         "recordingWarning": "Cet appareil enregistre. Un changement s'applique immédiatement à l'enregistrement.",
         "saved": "L'appareil utilise maintenant la caméra et le microphone sélectionnés.",
-        "notSaved": "L'appareil n'a pas accepté le changement; rien n'a été modifié."
+        "notSaved": "L'appareil n'a pas accepté le changement; rien n'a été modifié.",
+        "pip": {
+          "option": "Image dans l'image (deux caméras)",
+          "main": "Caméra plein cadre",
+          "inset": "Caméra en médaillon",
+          "position": "Position du médaillon",
+          "size": "Taille du médaillon",
+          "incomplete": "Choisissez deux caméras différentes.",
+          "positions": {
+            "top_left": "En haut à gauche",
+            "top_right": "En haut à droite",
+            "bottom_left": "En bas à gauche",
+            "bottom_right": "En bas à droite"
+          },
+          "sizes": {
+            "small": "Petit",
+            "medium": "Moyen",
+            "large": "Grand"
+          }
+        }
       },
       "device": "Appareil",
       "selectDevice": "Sélectionner un appareil",

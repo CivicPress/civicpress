@@ -99,7 +99,7 @@ describe('DeviceSourcesDialog', () => {
     expect(options(w, 'sources-video')).toEqual([
       'HDMI capture',
       'Webcam',
-      'Picture-in-Picture',
+      'settings.broadcastBox.sources.pip.option',
     ]);
   });
 
@@ -189,5 +189,207 @@ describe('DeviceSourcesDialog', () => {
       (w.find('[data-testid="sources-video"]').element as HTMLSelectElement)
         .value
     ).toBe('hdmi');
+  });
+
+  describe('picture-in-picture', () => {
+    const pipCalls = () =>
+      civicApiMock.mock.calls.filter(([, o]) => o?.body?.action === 'set_pip');
+    const sourceCalls = () =>
+      civicApiMock.mock.calls.filter(
+        ([, o]) => o?.body?.action === 'sources.set'
+      );
+    const respond = () =>
+      civicApiMock.mockImplementation((_url: string, o: any) =>
+        Promise.resolve(
+          o.body.action === 'set_pip'
+            ? {
+                success: true,
+                ack: {
+                  payload: {
+                    main_source: o.body.payload.mainSource,
+                    pip_source: o.body.payload.pipSource,
+                    pip_position: o.body.payload.pipPosition,
+                    pip_size: o.body.payload.pipSize,
+                  },
+                },
+              }
+            : { success: true, ack: { payload: o.body.payload } }
+        )
+      );
+
+    it('is not offered when the appliance has a single camera', () => {
+      const w = mountDialog({
+        device: {
+          ...device,
+          capabilities: {
+            ...device.capabilities,
+            videoSourceObjects: [
+              { identifier: 'hdmi', name: 'HDMI capture', available: true },
+              { identifier: 'pip', name: 'Picture-in-Picture' },
+            ],
+          },
+        },
+      });
+      expect(options(w, 'sources-video')).toEqual(['HDMI capture']);
+    });
+
+    it('is not offered when the second camera is not connected', () => {
+      const w = mountDialog({
+        device: {
+          ...device,
+          capabilities: {
+            ...device.capabilities,
+            videoSourceObjects: [
+              { identifier: 'hdmi', name: 'HDMI capture', available: true },
+              { identifier: 'webcam', name: 'Webcam', available: false },
+              { identifier: 'pip', name: 'Picture-in-Picture' },
+            ],
+          },
+        },
+      });
+      expect(options(w, 'sources-video')).not.toContain(
+        'settings.broadcastBox.sources.pip.option'
+      );
+    });
+
+    it('shows the layout fields only once it is chosen, and needs two cameras', async () => {
+      const w = mountDialog();
+      expect(w.find('[data-testid="sources-pip"]').exists()).toBe(false);
+
+      await choose(w, 'sources-video', 'pip');
+
+      expect(w.find('[data-testid="sources-pip"]').exists()).toBe(true);
+      expect(w.find('[data-testid="sources-pip-incomplete"]').exists()).toBe(
+        true
+      );
+      expect(save(w).attributes('disabled')).toBeDefined();
+      // The layout cameras are real ones: the virtual source is not a choice.
+      expect(options(w, 'sources-pip-main')).toEqual([
+        'HDMI capture',
+        'Webcam',
+      ]);
+    });
+
+    it('does not let the same camera be both full frame and inset', async () => {
+      const w = mountDialog();
+      await choose(w, 'sources-video', 'pip');
+      await choose(w, 'sources-pip-main', 'hdmi');
+
+      expect(options(w, 'sources-pip-inset')).toEqual(['Webcam']);
+
+      await choose(w, 'sources-pip-inset', 'webcam');
+      expect(save(w).attributes('disabled')).toBeUndefined();
+      // Making the inset camera the main one clears the inset.
+      await choose(w, 'sources-pip-main', 'webcam');
+      expect(save(w).attributes('disabled')).toBeDefined();
+    });
+
+    it('sends the layout first, then switches the camera to it', async () => {
+      respond();
+      const w = mountDialog();
+      await choose(w, 'sources-video', 'pip');
+      await choose(w, 'sources-pip-main', 'hdmi');
+      await choose(w, 'sources-pip-inset', 'webcam');
+      await choose(w, 'sources-pip-position', 'top_left');
+      await save(w).trigger('click');
+      await flushPromises();
+
+      const actions = civicApiMock.mock.calls.map(([, o]) => o.body.action);
+      expect(actions).toEqual(['set_pip', 'sources.set']);
+      expect(pipCalls()[0][1].body.payload).toEqual({
+        mainSource: 'hdmi',
+        pipSource: 'webcam',
+        pipPosition: 'top_left',
+        pipSize: 0.25,
+      });
+      expect(sourceCalls()[0][1].body.payload).toEqual({
+        video: 'pip',
+        audio: 'hdmi_audio',
+      });
+      expect(w.emitted('saved')?.[0]?.[0]).toEqual({
+        video: 'pip',
+        audio: 'hdmi_audio',
+        pip: {
+          mainSource: 'hdmi',
+          pipSource: 'webcam',
+          position: 'top_left',
+          size: 0.25,
+        },
+      });
+    });
+
+    it('does not switch the camera when the appliance refuses the layout', async () => {
+      civicApiMock.mockRejectedValue(new Error('pipSize must be between'));
+      const w = mountDialog();
+      await choose(w, 'sources-video', 'pip');
+      await choose(w, 'sources-pip-main', 'hdmi');
+      await choose(w, 'sources-pip-inset', 'webcam');
+      await save(w).trigger('click');
+      await flushPromises();
+
+      expect(sourceCalls()).toHaveLength(0);
+      expect(w.find('[data-testid="sources-error"]').text()).toContain(
+        'pipSize must be between'
+      );
+      expect(w.emitted('saved')).toBeUndefined();
+    });
+
+    it('starts from the layout the appliance reported, and re-sends it only if changed', async () => {
+      respond();
+      const w = mountDialog({
+        device: {
+          ...device,
+          pipConfig: {
+            configured: true,
+            mainSource: 'webcam',
+            pipSource: 'hdmi',
+            position: 'top_right',
+            size: 0.25,
+          },
+        },
+      });
+      await choose(w, 'sources-video', 'pip');
+      expect(
+        (
+          w.find('[data-testid="sources-pip-main"]')
+            .element as HTMLSelectElement
+        ).value
+      ).toBe('webcam');
+
+      await save(w).trigger('click');
+      await flushPromises();
+
+      // The layout is already what the appliance has: only the camera switch.
+      expect(pipCalls()).toHaveLength(0);
+      expect(sourceCalls()).toHaveLength(1);
+    });
+
+    it('lets the layout be changed while it is already the camera', async () => {
+      respond();
+      const w = mountDialog({
+        device: {
+          ...device,
+          activeSources: {
+            ...device.activeSources,
+            video: { identifier: 'pip', name: 'Picture-in-Picture' },
+          },
+          pipConfig: {
+            configured: true,
+            mainSource: 'webcam',
+            pipSource: 'hdmi',
+            position: 'top_right',
+            size: 0.25,
+          },
+        },
+      });
+      expect(save(w).attributes('disabled')).toBeDefined();
+
+      await choose(w, 'sources-pip-position', 'bottom_left');
+      expect(save(w).attributes('disabled')).toBeUndefined();
+      await save(w).trigger('click');
+      await flushPromises();
+
+      expect(pipCalls()[0][1].body.payload.pipPosition).toBe('bottom_left');
+    });
   });
 });

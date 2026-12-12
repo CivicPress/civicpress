@@ -8,6 +8,7 @@ import {
   type BroadcastDevice,
   type BroadcastSession,
   type CaptureSource,
+  type PipLayout,
   type DeviceLiveState,
 } from '~/composables/useBroadcastBox';
 
@@ -125,7 +126,11 @@ const sourcesDeviceRecording = computed(() =>
 );
 // Show what the appliance just confirmed. Re-reading the device list here
 // would put the OLD sources back on screen until its next status report.
-const onSourcesSaved = (confirmed: { video?: string; audio?: string }) => {
+const onSourcesSaved = (confirmed: {
+  video?: string;
+  audio?: string;
+  pip?: PipLayout;
+}) => {
   const d = sourcesDevice.value;
   if (!d) return;
   const pick = (list: CaptureSource[] | undefined, id: string | undefined) =>
@@ -138,6 +143,7 @@ const onSourcesSaved = (confirmed: { video?: string; audio?: string }) => {
       pick(d.capabilities?.audioSourceObjects, confirmed.audio) ??
       d.activeSources?.audio,
   };
+  if (confirmed.pip) d.pipConfig = { configured: true, ...confirmed.pip };
 };
 const openSources = (d: BroadcastDevice) => {
   sourcesDeviceId.value = d.id;
