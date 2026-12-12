@@ -33,6 +33,10 @@ import type {
   SessionController,
   UploadProcessor,
 } from '@civicpress/broadcast-box';
+import {
+  initializeStorageService,
+  type CloudUuidStorageService,
+} from '@civicpress/storage';
 import { authMiddleware } from './middleware/auth.js';
 
 /** Outcome of attempting to mount broadcast-box in-process. */
@@ -125,6 +129,26 @@ export async function startInProcessBroadcastBox(
       }
       if (!container.isRegistered('authService')) {
         container.registerInstance('authService', civicPress.getAuthService());
+      }
+    }
+
+    // 0. Make the storage service read storage.yml NOW. It is registered with
+    //    default settings and only applies the file when something
+    //    initializes it; storage routes and the transcription worker do, this
+    //    mount did not. Without it, a recording uploaded before any storage
+    //    route had been called was written under the default
+    //    `.system-data/storage`, then could not be found once the configured
+    //    location took over.
+    if (container.isRegistered('storage')) {
+      try {
+        await initializeStorageService(
+          container.resolve<CloudUuidStorageService>('storage')
+        );
+      } catch (error) {
+        logger.error(
+          'broadcast-box: could not apply storage.yml — recordings would go to the default location. Fix the storage configuration:',
+          error
+        );
       }
     }
 

@@ -2725,7 +2725,22 @@ Narrative and reproduction detail:
       compare and stays silent (verified with a real recording).
 - [ ] **A partial recording on the device is orphaned when its service restarts
       mid-session** — the file stays in `storage/<session>/`, is never uploaded,
-      and nothing reports it.
+      and nothing reports it. Looked into on 2026-12-12; not built, because the
+      honest fix is a retention design, not a patch. What the code does today
+      (device repo): (1) the upload queue is in memory only (`upload_queue.py`),
+      so a restart also drops uploads that were queued or in flight, not just a
+      recording in progress; (2) nothing records which sessions were delivered —
+      there is no ledger or marker; (3) `StorageService.delete_session` is never
+      called, so **every recording stays on the appliance's disk for ever, raw
+      and unredacted, in-camera parts included** (27 session folders, about 0.6
+      GB, on the test appliance; a real one fills up, and holds closed-session
+      audio with no expiry); (4) the public / in-camera switch times live in
+      memory (`upload_coordinator.py`), so after a restart the device no longer
+      knows which parts of a partial file were in camera — **a leftover file
+      must never be uploaded automatically**. Needs the maintainer's decisions:
+      how long the appliance keeps a delivered recording, whether switch times
+      are written to disk as they happen, and what an operator is shown for an
+      undelivered one.
 - [ ] **AUTH_FAILED exits the device process and systemd restarts it every ~30
       s** (unit ships `Restart=on-failure`). Needs the maintainer's call: stay
       alive but quiet, or exit with a code the unit does not restart.
@@ -2836,5 +2851,18 @@ configured microphone and completed). Not yet merged to the device repo's
       start does on a busy device is unchecked.
 - [x] FIXED `4b3230b9`. **A record the user may not see says "Failed to load
       record"** — reads like a fault, not "you do not have access".
-- [ ] **BroadcastBox storage ignores `storage.yml` `backend.path`** (carried
-      forward from 2026-08-05; still true).
+- [x] **BroadcastBox storage ignores `storage.yml`** — FIXED 2026-12-12; the
+      real cause was not `backend.path`. The storage service is registered with
+      default settings and applies `storage.yml` only when something initializes
+      it. Storage routes and the transcription worker do; the BroadcastBox mount
+      did not. On an instance without transcription, a recording uploaded before
+      any storage route had been called was written under the default
+      `.system-data/storage`, and could not be found once the configured
+      location took over. It happened on the test instance: the first recording
+      of 2026-12-11 is in the wrong folder. The mount now applies the file first
+      (`modules/api/src/broadcast-box-bootstrap.ts`;
+      `tests/broadcast-box/storage-config-on-mount.test.ts` fails without it).
+      Also: `backend.path` really is a leftover (only `providers.<active>.path`
+      is used) — the API log and `civic doctor` ("Storage location") now say so
+      when the two differ, and a file with only the old `backend:` section gets
+      a local provider at that path instead of failing to start.
