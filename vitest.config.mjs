@@ -22,7 +22,12 @@ export default defineConfig({
     // it — without it an all-`execSync` test file blocks its worker past the
     // 60s birpc deadline on `onTaskUpdate` and fails the run with an unhandled
     // error while every test passes.
-    setupFiles: ['./tests/fixtures/event-loop-yield.ts'],
+    setupFiles: [
+      './tests/fixtures/event-loop-yield.ts',
+      // Keeps a test that boots core without an instance of its own from
+      // writing into the repository's .system-data. Read the file.
+      './tests/fixtures/ambient-instance-guard.ts',
+    ],
     // forks, not threads: `process.chdir()` throws ERR_WORKER_UNSUPPORTED_OPERATION
     // in a worker thread, and tests/cli/sync.test.ts,
     // tests/core/config-discovery.test.ts and test-setup.ts's cleanup still call

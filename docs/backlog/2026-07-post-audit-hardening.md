@@ -2532,8 +2532,15 @@ about either.
 
 ### Test hygiene — found 2026-10-02
 
-- [ ] **Tests that boot without a hermetic instance context write into the
-      repository's own `.system-data`.** During a suite run the repo's
+- [x] **Tests that boot without a hermetic instance context write into the
+      repository's own `.system-data`. FIXED 2026-12-12** in the test setup, not
+      in product code: `tests/fixtures/ambient-instance-guard.ts` (a vitest
+      setup file) swaps the repository's ambient context for a throwaway
+      instance before each test, in both copies of core. Measured: eleven
+      `tests/core` files grew `activity.log` / `notification-audit.jsonl`
+      before; the full suite (243 files) now leaves `.system-data` untouched.
+      The "fail loudly" variant below was not built — it would need every bare
+      test rewritten first. Original note: During a suite run the repo's
       `.system-data/notification-audit.jsonl` grows (mtime moves), and until
       2026-10-02 the same was true of `activity.log`: core tests that call
       `new CivicPress({ dataDir })` without `createTestInstance` /
