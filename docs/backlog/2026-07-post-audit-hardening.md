@@ -2766,9 +2766,11 @@ Narrative and reproduction detail:
       bottom-right configured and acknowledged, top-right in the file. FIXED on
       device repo branch `fix/pip-position-ignored` (pushed, **not installed**)
       — until it is, the corner chosen in CivicPress has no effect.
-- [ ] **The appliance reports "Picture-in-Picture" twice in its capabilities**
-      (`capabilities.videoSources` has `pip` twice; separate from the
-      list-growing bug already fixed). CivicPress shows it once. Cosmetic.
+- [x] **The appliance reports "Picture-in-Picture" more than once in its
+      capabilities** — the status report appended it to a cached camera list on
+      every report (and a single camera then counted as two). FIXED on device
+      repo branch `fix/status-lists-pip-once` (pushed, not installed).
+      CivicPress already shows it once.
 - [ ] **Live preview in CivicPress** — the WebRTC relay through the device room
       exists; there is no viewer. Until then the appliance's own config UI is
       the only preview.
