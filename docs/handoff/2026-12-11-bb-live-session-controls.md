@@ -1445,3 +1445,11 @@ and geography with real files.
   the inset is in the corner you chose.
 - **B14-2** — open the source selector a few times in a row. PASS if
   "Picture-in-Picture" appears once.
+
+## Build session update 35 — inset corner checked on the box
+
+B14-1 is done from here, so you can skip it: with the inset set to bottom-left
+and both cameras, a 20-second recording ("Inset corner check") has the inset in
+the bottom-left corner (seen in a frame of the file; the recorder's own command
+places it there). The box is back on its single camera afterwards. B14-2 and the
+three admin checks are still yours.

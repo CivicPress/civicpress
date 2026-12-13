@@ -3078,3 +3078,5 @@ configured microphone and completed). Not yet merged to the device repo's
       plus the three installed earlier, on `develop`) is the appliance branch
       `integration/box-2026-12-13`; 950 unit tests pass on it. None of the nine
       is merged to appliance `develop` yet.
+- [x] **Inset corner fix verified on the box** 2026-12-13: configured
+      bottom-left, recorded bottom-left (`fix/pip-position-ignored`).
