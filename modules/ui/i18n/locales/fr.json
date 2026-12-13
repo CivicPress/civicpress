@@ -885,6 +885,9 @@
       "sessionTitle": "Titre de la session",
       "start": "Démarrer",
       "live": {
+        "processingVideo": "L’enregistrement est en préparation",
+        "processingTranscript": "La transcription est en préparation",
+        "processingHelp": "Le contenu apparaîtra sur cette page automatiquement; inutile de recharger.",
         "recording": "Enregistrement",
         "public": "Public",
         "publicHelp": "Séance publique — enregistrée pour le public",

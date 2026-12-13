@@ -1341,3 +1341,16 @@ Batch 12 (French):
   PASS if the sessions request goes out about once a minute, not every 5 s.
 - **B12-5** — as an admin if you have a login, `/settings/configuration` in
   French (update 28).
+
+## Build session update 30 — "being prepared" notice
+
+The gap you saw in B10-1 ("Aucune pièce jointe" between the panel leaving and
+the video arriving) now has a notice on the record page: "L’enregistrement est
+en préparation — Le contenu apparaîtra sur cette page automatiquement; inutile
+de recharger.", then the same for the transcript, and nothing once both are
+there or the wait is given up. Checked here with a real 40-second recording: the
+notice showed from the stop until the video was attached.
+
+- **B12-6** — as `test-clerk`, record 30 s, stop from the record page and stay.
+  PASS if the notice shows while the attachments list is still empty and goes
+  away by itself when the video (and then the transcript) is there.

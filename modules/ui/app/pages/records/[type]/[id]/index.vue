@@ -64,12 +64,13 @@ const sessionMetadata = computed(
 );
 // A recording's video and transcript arrive minutes after it stops: keep the
 // open page current instead of leaving "No attachments" until a reload.
-if (type === 'session') {
-  useSessionProcessingRefresh(
-    computed(() => record.value?.metadata),
-    () => fetchRecord({ silent: true })
-  );
-}
+const sessionWaitingFor =
+  type === 'session'
+    ? useSessionProcessingRefresh(
+        computed(() => record.value?.metadata),
+        () => fetchRecord({ silent: true })
+      ).waitingFor
+    : ref(null);
 const transcriptSrc = computed(() => sessionMetadata.value?.media?.transcript);
 const transcriptStatus = computed(
   () => sessionMetadata.value?.transcript_status
@@ -161,6 +162,23 @@ const transcriptStatus = computed(
           v-if="type === 'session'"
           :record-id="id"
           @ended="fetchRecord"
+        />
+
+        <!-- Between the end of a recording and its video / transcript
+             arriving, say so: the attachments list below is still empty. -->
+        <UAlert
+          v-if="sessionWaitingFor"
+          data-testid="session-processing"
+          color="info"
+          variant="soft"
+          icon="i-lucide-loader-2"
+          :ui="{ icon: 'animate-spin' }"
+          :title="
+            sessionWaitingFor === 'video'
+              ? t('settings.broadcastBox.live.processingVideo')
+              : t('settings.broadcastBox.live.processingTranscript')
+          "
+          :description="t('settings.broadcastBox.live.processingHelp')"
         />
 
         <RecordContentBody

@@ -3056,9 +3056,9 @@ configured microphone and completed). Not yet merged to the device repo's
       missing** — FIXED 2026-12-13: once a minute in that state.
 - [x] **Bare ":" after translated labels** (no French space) in 31 places —
       FIXED 2026-12-13 (`common.colon`).
-- [ ] **Session record shows "No attachments" for a few seconds after the
-      recording completes**, until the public video is attached. Show
-      "processing" while `useSessionProcessingRefresh` is waiting.
+- [x] **Session record showed "No attachments" for a few seconds after the
+      recording completed** — FIXED 2026-12-13: the page says the recording
+      (then the transcript) is being prepared while it waits.
 - [ ] **Unexplained sign-out** seen once by the browser session (a fresh page
       load's token check answered 401 for a ten-minute-old token). The API had
       not restarted; a second sign-in does not end the first. It coincided with

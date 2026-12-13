@@ -885,6 +885,9 @@
       "sessionTitle": "Session title",
       "start": "Start",
       "live": {
+        "processingVideo": "The recording is being prepared",
+        "processingTranscript": "The transcript is being prepared",
+        "processingHelp": "It will appear on this page by itself; there is no need to reload.",
         "recording": "Recording",
         "public": "Public",
         "publicHelp": "On the record — being recorded for the public",

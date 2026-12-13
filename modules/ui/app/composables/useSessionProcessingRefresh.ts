@@ -1,4 +1,4 @@
-import { onBeforeUnmount, watch, type Ref } from 'vue';
+import { onBeforeUnmount, ref, watch, type Ref } from 'vue';
 
 /**
  * A session recording is processed after it stops: the public video is
@@ -42,12 +42,16 @@ export function useSessionProcessingRefresh(
 ) {
   let timer: ReturnType<typeof setInterval> | undefined;
   let stage: ProcessingStage = null;
+  // What the page is waiting for, so it can say so instead of showing an
+  // empty attachments list; cleared when the wait is given up.
+  const waitingFor = ref<ProcessingStage>(null);
   let stageSince = 0;
   let busy = false;
 
   const stop = () => {
     if (timer) clearInterval(timer);
     timer = undefined;
+    waitingFor.value = null;
   };
 
   const tick = async () => {
@@ -72,11 +76,14 @@ export function useSessionProcessingRefresh(
       stageSince = Date.now();
       stop();
     }
-    if (stage && !timer) timer = setInterval(tick, SESSION_REFRESH_MS);
+    if (stage && !timer) {
+      timer = setInterval(tick, SESSION_REFRESH_MS);
+      waitingFor.value = stage;
+    }
   };
 
   watch(metadata, evaluate, { immediate: true, deep: true });
   onBeforeUnmount(stop);
 
-  return { stop };
+  return { stop, waitingFor };
 }

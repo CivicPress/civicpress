@@ -47,15 +47,16 @@ describe('useSessionProcessingRefresh', () => {
   const setup = (initial: unknown) => {
     const metadata = ref<unknown>(initial);
     const refresh = vi.fn(async () => undefined);
+    let api: ReturnType<typeof useSessionProcessingRefresh> | undefined;
     const wrapper = mount(
       defineComponent({
         setup() {
-          useSessionProcessingRefresh(metadata, refresh);
+          api = useSessionProcessingRefresh(metadata, refresh);
           return () => h('div');
         },
       })
     );
-    return { metadata, refresh, wrapper };
+    return { metadata, refresh, wrapper, waitingFor: api!.waitingFor };
   };
 
   it('re-reads the record while the video is outstanding, and stops when all is there', async () => {
@@ -99,5 +100,27 @@ describe('useSessionProcessingRefresh', () => {
     wrapper.unmount();
     await vi.advanceTimersByTimeAsync(SESSION_REFRESH_MS * 5);
     expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  // The attachments list read "No attachments" for the seconds between the
+  // recording ending and its video arriving; the page now says what it is
+  // waiting for.
+  it('tells the page what it is waiting for, and nothing once it has arrived', async () => {
+    const { metadata, waitingFor } = setup(waitingForVideo);
+    expect(waitingFor.value).toBe('video');
+    metadata.value = waitingForTranscript;
+    await nextTick();
+    expect(waitingFor.value).toBe('transcript');
+    metadata.value = done;
+    await nextTick();
+    expect(waitingFor.value).toBeNull();
+  });
+
+  it('stops saying it is waiting once it has given up', async () => {
+    const { waitingFor } = setup(waitingForTranscript);
+    await vi.advanceTimersByTimeAsync(
+      SESSION_REFRESH_TRANSCRIPT_LIMIT_MS + SESSION_REFRESH_MS * 3
+    );
+    expect(waitingFor.value).toBeNull();
   });
 });
