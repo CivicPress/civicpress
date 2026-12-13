@@ -152,6 +152,27 @@ describe('broadcast-box operator page', () => {
     expect(w.text()).not.toContain('settings.broadcastBox.enrollDevice');
   });
 
+  // An observer may see sessions but not devices. The device request was
+  // refused and the whole page showed a load failure.
+  it('shows sessions to a role that may not see devices, without asking for them', async () => {
+    hasPerm = (p) => p === 'broadcast-box:sessions:view';
+    civicApiMock.mockImplementation((url: string) =>
+      url === '/api/v1/broadcast-box/devices'
+        ? Promise.reject(Object.assign(new Error('Forbidden'), { status: 403 }))
+        : routeApi(url)
+    );
+    const w = mountPage();
+    await flushPromises();
+    expect(w.text()).toContain('Council Meeting');
+    expect(w.find('[data-testid="devices-card"]').exists()).toBe(false);
+    expect(w.find('.alert').exists()).toBe(false);
+    expect(
+      civicApiMock.mock.calls.some(
+        (c) => c[0] === '/api/v1/broadcast-box/devices'
+      )
+    ).toBe(false);
+  });
+
   it('shows the Enroll action with the permission', async () => {
     const w = mountPage();
     await flushPromises();

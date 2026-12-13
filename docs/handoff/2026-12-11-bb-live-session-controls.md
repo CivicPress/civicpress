@@ -1137,3 +1137,22 @@ Batch 11 (French, 800 px):
 - **B11-4** — open a record's raw page in French. PASS if the dates read like
   "10 août 2024, 06:00" and the id label has a space before the colon.
 - **B11-5** — open `/auth`. PASS if it goes straight to the sign-in page.
+
+## Build session update 22 — UI audit, "refused looks like empty"
+
+- **Storage page** — when the folder list is refused (403) the page now says
+  "Aucun accès au stockage de fichiers" and shows no totals; any other failure
+  says the storage could not be loaded. No more "0 fichiers / 0 B".
+- **Broadcast Box page for a role without device access** — the page no longer
+  asks for the device list it would be refused; it shows the sessions and leaves
+  the Devices card out.
+
+Checked here in French at 800 px as `test-clerk` (storage) and `test-observer`
+(Broadcast Box).
+
+- **B11-6** — as `test-clerk` and as `test-observer`, open `/settings/storage`.
+  PASS if you see the "no access" notice and no file/size totals.
+- **B11-7** — as `test-observer`, open `/settings/broadcast-box`. PASS if the
+  sessions list shows, there is no Devices card and no load error.
+- **B11-8** — as `test-clerk`, open `/settings/broadcast-box`. PASS if it is
+  unchanged (Devices card and sessions both present).

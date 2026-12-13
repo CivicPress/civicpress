@@ -987,6 +987,10 @@
     "usersNav": "Users",
     "usersDescription": "Manage system users and roles",
     "storage": {
+      "noAccessTitle": "No access to file storage",
+      "noAccessDescription": "Your account cannot view the storage folders. Ask an administrator if you need access.",
+      "loadFailedTitle": "Storage could not be loaded",
+      "loadFailedDescription": "The storage folders could not be read. Try again in a moment.",
       "title": "File Storage",
       "description": "Manage and organize your files across different storage folders",
       "files": "Files",

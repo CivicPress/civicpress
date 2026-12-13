@@ -3002,9 +3002,12 @@ configured microphone and completed). Not yet merged to the device repo's
       permission and a role that do not exist.
 - [x] **Raw record page used the browser's date format** — FIXED.
 - [x] **`/auth` showed a lone English "Login" button** — FIXED: redirects.
-- [ ] **A refused request is shown as empty data**: `/settings/storage` shows "0
-      files" after a 403; `/settings/broadcast-box` fails entirely for a role
-      that may see sessions but not devices.
+- [x] **A refused request was shown as empty data** — FIXED: `/settings/storage`
+      says "no access" after a 403 (and "could not be loaded" otherwise) instead
+      of "0 files"; `/settings/broadcast-box` no longer requests devices for a
+      role that may only see sessions. Still open: Storage is linked from
+      Settings for roles that cannot use it (which permission the config
+      endpoint should need is a Decision).
 - [ ] **Remaining hard-coded English** (about 60 strings): store toasts, editor
       tabs, geography empty state and placeholders, media player, record loading
       / not-found text, status-transition dialog, admin page headings,

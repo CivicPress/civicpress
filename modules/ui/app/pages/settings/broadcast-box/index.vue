@@ -28,6 +28,12 @@ const canManageSessions = computed(() =>
   authStore.hasPermission('broadcast-box:sessions:manage')
 );
 
+// Some roles may see sessions but not devices (an observer). Asking for the
+// device list would be refused and used to fail the whole page.
+const canViewDevices = computed(() =>
+  authStore.hasPermission('broadcast-box:devices:view')
+);
+
 const devices = ref<BroadcastDevice[]>([]);
 const sessions = ref<BroadcastSession[]>([]);
 const redaction = ref<Record<string, string>>({});
@@ -40,7 +46,10 @@ const refresh = async () => {
   loading.value = true;
   error.value = '';
   try {
-    const [d, s] = await Promise.all([bb.listDevices(), bb.listSessions()]);
+    const [d, s] = await Promise.all([
+      canViewDevices.value ? bb.listDevices() : Promise.resolve([]),
+      bb.listSessions(),
+    ]);
     devices.value = d;
     sessions.value = s;
     const states = await Promise.all(
@@ -366,7 +375,11 @@ onMounted(refresh);
 
       <template v-else>
         <!-- Devices -->
-        <UCard class="mb-6 overflow-visible">
+        <UCard
+          v-if="canViewDevices"
+          class="mb-6 overflow-visible"
+          data-testid="devices-card"
+        >
           <template #header>
             <div class="flex items-center justify-between">
               <div>

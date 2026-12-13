@@ -987,6 +987,10 @@
     "usersNav": "Utilisateurs",
     "usersDescription": "Gérer les utilisateurs et les rôles du système",
     "storage": {
+      "noAccessTitle": "Aucun accès au stockage de fichiers",
+      "noAccessDescription": "Votre compte ne peut pas consulter les dossiers de stockage. Adressez-vous à un administrateur si vous en avez besoin.",
+      "loadFailedTitle": "Le stockage n’a pas pu être chargé",
+      "loadFailedDescription": "Les dossiers de stockage n’ont pas pu être lus. Réessayez dans un instant.",
       "title": "Stockage de fichiers",
       "description": "Gérer et organiser vos fichiers dans différents dossiers de stockage",
       "files": "Fichiers",
