@@ -394,6 +394,41 @@ describe('LiveSessionPanel', () => {
       ).toBe(false);
     });
 
+    // A lost upload sat on screen asking the server every 5 seconds, for
+    // as long as the page stayed open.
+    it('checks only once a minute while the upload is flagged missing', async () => {
+      list = [
+        {
+          ...stopping,
+          metadata: { uploadMissing: { since: '2026-01-01T00:10:00Z' } },
+        },
+      ];
+      mountPanel();
+      await flushPromises();
+      const asked = () =>
+        civicApiMock.mock.calls.filter((c) => c[0] === LIST_URL).length;
+      const atMount = asked();
+      await vi.advanceTimersByTimeAsync(55_000);
+      expect(asked() - atMount).toBeLessThanOrEqual(1);
+      await vi.advanceTimersByTimeAsync(70_000);
+      const afterTwoMinutes = asked() - atMount;
+      expect(afterTwoMinutes).toBeGreaterThanOrEqual(2); // still checks
+      expect(afterTwoMinutes).toBeLessThanOrEqual(3); // not 25 times
+    });
+
+    it('keeps the 5-second pace for a normal stop', async () => {
+      list = [stopping];
+      mountPanel();
+      await flushPromises();
+      const before = civicApiMock.mock.calls.filter(
+        (c) => c[0] === LIST_URL
+      ).length;
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(
+        civicApiMock.mock.calls.filter((c) => c[0] === LIST_URL).length - before
+      ).toBe(4);
+    });
+
     it('does not show a leftover flag on a session that is recording', async () => {
       list = [
         {

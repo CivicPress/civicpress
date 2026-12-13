@@ -12,7 +12,10 @@
           >
             <USelectMenu
               :model-value="form.type"
-              @update:model-value="(val: string | SelectOption | null | undefined) => (form.type = val as typeof form.type)"
+              @update:model-value="
+                (val: string | SelectOption | null | undefined) =>
+                  (form.type = val as typeof form.type)
+              "
               :items="typeOptions"
               :placeholder="t('geography.selectFileType')"
               :disabled="saving"
@@ -139,7 +142,7 @@
             class="space-y-2"
           >
             <h5 class="text-sm font-medium text-red-600">
-              {{ t('geography.validationErrors') }}:
+              {{ t('geography.validationErrors') }}{{ t('common.colon') }}
             </h5>
             <ul class="text-sm text-red-600 space-y-1">
               <li
@@ -156,12 +159,9 @@
             </ul>
           </div>
 
-          <div
-            v-if="preview.validation.warnings.length > 0"
-            class="space-y-2"
-          >
+          <div v-if="preview.validation.warnings.length > 0" class="space-y-2">
             <h5 class="text-sm font-medium text-yellow-600">
-              {{ t('geography.warnings') }}:
+              {{ t('geography.warnings') }}{{ t('common.colon') }}
             </h5>
             <ul class="text-sm text-yellow-600 space-y-1">
               <li
@@ -181,27 +181,32 @@
           <!-- Parsed Data Summary -->
           <div v-if="preview.parsed" class="space-y-2">
             <h5 class="text-sm font-medium text-gray-900 dark:text-white">
-              {{ t('geography.dataSummary') }}:
+              {{ t('geography.dataSummary') }}{{ t('common.colon') }}
             </h5>
             <div class="text-sm text-gray-600 space-y-1">
               <div class="flex justify-between">
-                <span>{{ t('geography.features') }}:</span>
+                <span
+                  >{{ t('geography.features') }}{{ t('common.colon') }}</span
+                >
                 <span class="font-medium">{{
                   preview.parsed.featureCount
                 }}</span>
               </div>
               <div class="flex justify-between">
-                <span>{{ t('geography.geometryTypesLabel') }}:</span>
+                <span
+                  >{{ t('geography.geometryTypesLabel')
+                  }}{{ t('common.colon') }}</span
+                >
                 <span class="font-medium">{{
                   preview.parsed.geometryTypes.join(', ')
                 }}</span>
               </div>
               <div class="flex justify-between">
-                <span>{{ t('geography.srid') }}:</span>
+                <span>{{ t('geography.srid') }}{{ t('common.colon') }}</span>
                 <span class="font-medium">{{ preview.parsed.srid }}</span>
               </div>
               <div class="flex justify-between">
-                <span>{{ t('geography.bounds') }}:</span>
+                <span>{{ t('geography.bounds') }}{{ t('common.colon') }}</span>
                 <span class="font-medium text-xs">{{
                   formatBounds(preview.parsed.bounds)
                 }}</span>

@@ -20,6 +20,10 @@
     }
   },
   "messages": {
+    "editorTab": "Éditeur",
+    "noGeographyMatchHelp": "Modifiez ou effacez vos filtres pour voir tous les fichiers géographiques disponibles.",
+    "clearAllFilters": "Effacer tous les filtres",
+    "createGeographyFile": "Créer un fichier de géographie",
     "loginFailed": "Échec de la connexion",
     "recordsLoadFailed": "Échec du chargement des documents",
     "searchFailed": "Échec de la recherche",

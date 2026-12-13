@@ -117,8 +117,7 @@
                 {{ t('messages.noGeographyMatch') }}
               </h3>
               <p class="mt-2 text-sm text-gray-600 dark:text-gray-400">
-                Try adjusting or clearing your filters to see all available
-                geography files.
+                {{ t('messages.noGeographyMatchHelp') }}
               </p>
               <div class="mt-6 flex flex-col items-center gap-3 sm:flex-row">
                 <UButton
@@ -127,7 +126,7 @@
                   class="text-sm"
                   @click="resetFilters"
                 >
-                  Clear all filters
+                  {{ t('messages.clearAllFilters') }}
                 </UButton>
                 <UButton
                   v-if="canCreateGeography"
@@ -136,7 +135,7 @@
                   class="text-sm"
                   @click="navigateToCreate"
                 >
-                  Create new geography file
+                  {{ t('messages.createGeographyFile') }}
                 </UButton>
               </div>
             </div>
@@ -190,7 +189,8 @@
 
                   <!-- Bounds Info -->
                   <div class="text-xs text-gray-500">
-                    {{ t('geography.bounds') }}: {{ formatBounds(file.bounds) }}
+                    {{ t('geography.bounds') }}{{ t('common.colon') }}
+                    {{ formatBounds(file.bounds) }}
                   </div>
                 </div>
               </div>

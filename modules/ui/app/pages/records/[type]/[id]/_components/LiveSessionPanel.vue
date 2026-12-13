@@ -169,9 +169,16 @@ const load = async () => {
   if (hadSession && !session.value) emit('ended');
 };
 
+// Once the server has flagged that the recording is not arriving, nothing is
+// expected to change soon: ask once a minute instead of every 5 seconds.
+const SLOW_POLL_MS = 60_000;
+let lastPollAt = 0;
+
 const poll = async () => {
   // Not while a switch is in flight: its answer is newer than a poll's.
   if (!session.value || busy.value || stopBusy.value || stale.value) return;
+  if (uploadMissing.value && Date.now() - lastPollAt < SLOW_POLL_MS) return;
+  lastPollAt = Date.now();
   try {
     await load();
   } catch {

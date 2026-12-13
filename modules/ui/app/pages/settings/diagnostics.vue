@@ -336,7 +336,8 @@
                           name="i-lucide-box"
                           class="w-3 h-3 inline mr-1"
                         />
-                        {{ t('settings.diagnostics.component') }}:
+                        {{ t('settings.diagnostics.component')
+                        }}{{ t('common.colon') }}
                         {{ issue.component }}
                       </p>
                       <div

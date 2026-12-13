@@ -632,7 +632,7 @@ defineExpose({
                 size="xs"
                 @click="showPreview = false"
               >
-                Editor
+                {{ t('messages.editorTab') }}
               </UButton>
               <UButton
                 :variant="showPreview ? 'solid' : 'ghost'"
@@ -640,7 +640,7 @@ defineExpose({
                 size="xs"
                 @click="showPreview = true"
               >
-                Preview
+                {{ t('common.preview') }}
               </UButton>
             </div>
             <UButton

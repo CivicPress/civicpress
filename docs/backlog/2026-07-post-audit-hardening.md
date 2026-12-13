@@ -3052,3 +3052,17 @@ configured microphone and completed). Not yet merged to the device repo's
 - [ ] **Decision: hide Drafts** from roles that cannot create records.
 - [ ] **Decision: cookie notice position** — it sits over the Language submenu
       until answered.
+- [x] **The live panel polled every 5 s for a session whose upload was flagged
+      missing** — FIXED 2026-12-13: once a minute in that state.
+- [x] **Bare ":" after translated labels** (no French space) in 31 places —
+      FIXED 2026-12-13 (`common.colon`).
+- [ ] **Session record shows "No attachments" for a few seconds after the
+      recording completes**, until the public video is attached. Show
+      "processing" while `useSessionProcessingRefresh` is waiting.
+- [ ] **Unexplained sign-out** seen once by the browser session (a fresh page
+      load's token check answered 401 for a ten-minute-old token). The API had
+      not restarted; a second sign-in does not end the first. It coincided with
+      a UI dev-server restart. Watch for a repeat.
+- [ ] **Decision: two meanings of "draft"** — session records carry a "Draft"
+      status badge while the Drafts page (unpublished edits) is empty for the
+      same user.

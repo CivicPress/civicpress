@@ -270,7 +270,9 @@ const breadcrumbItems = computed(() => [
               v-if="record.metadata?.tags && record.metadata.tags.length > 0"
               class="flex flex-wrap items-center gap-2 text-sm text-gray-600 dark:text-gray-400"
             >
-              <span class="font-medium">{{ t('records.raw.tags') }}:</span>
+              <span class="font-medium"
+                >{{ t('records.raw.tags') }}{{ t('common.colon') }}</span
+              >
               <div class="flex flex-wrap gap-1">
                 <UBadge
                   v-for="tag in record.metadata.tags"
@@ -332,7 +334,7 @@ const breadcrumbItems = computed(() => [
               <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <span class="inline-flex items-center gap-2">
                   <UIcon name="i-lucide-file-text" class="w-4 h-4" />
-                  {{ t('records.raw.filePath') }}:
+                  {{ t('records.raw.filePath') }}{{ t('common.colon') }}
                   <code
                     class="ml-1 bg-gray-100 dark:bg-gray-800 px-2 py-1 rounded text-xs"
                   >

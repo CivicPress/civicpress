@@ -70,7 +70,7 @@
           </UFormField>
           <div v-else-if="linkedRecord.category" class="text-xs">
             <span class="font-medium text-gray-700 dark:text-gray-300"
-              >{{ t('common.category') }}:</span
+              >{{ t('common.category') }}{{ t('common.colon') }}</span
             >
             <span class="ml-1 text-gray-600 dark:text-gray-400">{{
               linkedRecord.category
@@ -95,7 +95,7 @@
           </UFormField>
           <div v-else-if="linkedRecord.description" class="text-xs">
             <span class="font-medium text-gray-700 dark:text-gray-300"
-              >{{ t('common.description') }}:</span
+              >{{ t('common.description') }}{{ t('common.colon') }}</span
             >
             <span class="ml-1 text-gray-600 dark:text-gray-400">{{
               linkedRecord.description
@@ -108,7 +108,6 @@
 </template>
 
 <script setup lang="ts">
-
 // Composables
 const { t } = useI18n();
 
@@ -121,8 +120,7 @@ interface LinkedRecord {
 }
 
 // Composables
-const { getLinkCategoryOptions, fetchLinkCategories } =
-  useLinkCategories();
+const { getLinkCategoryOptions, fetchLinkCategories } = useLinkCategories();
 
 interface Props {
   modelValue: LinkedRecord[];
@@ -165,7 +163,9 @@ const updateLinkDescription = (index: number, newDescription: string) => {
 
 type LinkCategoryOption = { label: string; value: string; description: string };
 
-const categoryFor = (linkedRecord: LinkedRecord): LinkCategoryOption | undefined => {
+const categoryFor = (
+  linkedRecord: LinkedRecord
+): LinkCategoryOption | undefined => {
   if (!linkedRecord.category) return undefined;
   const options = getLinkCategoryOptions();
   return options.find((o) => o.value === linkedRecord.category);

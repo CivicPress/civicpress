@@ -1268,21 +1268,21 @@ user form.
 
 Run 2026-12-12 evening (local), French, at 800 px; B11-10 at 500 px.
 
-| Step | Result | Notes |
-|---|---|---|
-| B10-1 | pass (on rerun) | "Browser B10-1 - live refresh (rerun)": stopped from its record page at +40 s. At +47 s the "Finalisation" panel went away. At +56 s "Pièces jointes — 1 fichiers" and the transcript appeared. No page load in between (a page variable survived) and no whole-page flicker. There was a gap of about 9 s between the panel going and the attachment arriving, showing "Aucune pièce jointe"; that is cosmetic. The first run was spoiled by a full page reload about a minute after stopping. It lines up with your translation commit (`ffd1fdc2`, 19:35 local), so it was most likely the dev server reloading, not the app. |
-| B10-2 | pass, one note | "Upload check - lost" stayed still for 60 s: no DOM changes and no reload. **Note:** it still requests `GET /broadcast-box/sessions?civicpressSessionId=…` every 5 s (12 per minute) for a session that is finished, which is unnecessary for a terminal state. |
-| B10-3 | pass | Signed out, I clicked "Refuser" (`cookie-consent-declined` in local storage, no cookie set), reloaded and opened `/records` and `/geography`: no notice. I then cleared that key to simulate a fresh window, clicked "Accepter" (a `cookie-consent` cookie was set), reloaded and opened the same two pages: no notice. |
-| B11-1 | pass | Signed out, `/geography/create` goes to `/auth/login` with "Connexion requise — Veuillez vous connecter pour ouvrir cette page." |
-| B11-2 | pass | As clerk, `/settings/users/new`, `/settings/setup` and `/settings/activity` each go to `/settings` with "Accès refusé — Votre compte n'a pas accès à cette page." |
-| B11-3 | form opens (correct) | The clerk has `geography:manage` (from `/auth/me`), so the "Créer un fichier de géographie" button shows on `/geography` and the form opens. |
-| B11-4 | pass | Raw page: "ID du document : record-1723248000000" and "10 août 2024, 06:00". Nit: "Mots-clés:" there still has no space before the colon (the record page has "Mots-clés :"). |
-| B11-5 | pass | `/auth` goes straight to `/auth/login`. |
-| B11-6 | pass | Clerk and observer: "Aucun accès au stockage de fichiers — Votre compte ne peut pas consulter les dossiers de stockage…", with no totals. |
-| B11-7 | pass | Observer: sessions list shown, no Devices card, no load error, no Start/Stop buttons. |
-| B11-8 | pass | Clerk: Devices card and sessions both present. |
-| B11-9 | pass, except geography | Failed sign-in shows "Échec de la connexion" and no English. Record page with tags shows "Mots-clés :". Drafts page is all French, as is a missing record ("Ce document n'existe pas, ou vous n'y avez pas accès."). Bad `verify-email?token=x`: French, now "Retour à la connexion", though "Échec de la vérification" still appears twice. **`/geography` with no files** still has English: the line "Try adjusting or clearing your filters to see all available geography files.", and the buttons "Clear all filters" and "Create new geography file" (accessible names). |
-| B11-10 | pass | 500 px, edit page of my session record `record-1797085620007` (a draft): breadcrumb "Accueil > Tous les registres > Séance > record-… > Modifier", `scrollWidth` 500 and no element past the right edge. I did not type. I did not open the edit page of a sample record, and none of my session records is published, so the "published" breadcrumb case was not seen. |
+| Step   | Result                 | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------ | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| B10-1  | pass (on rerun)        | "Browser B10-1 - live refresh (rerun)": stopped from its record page at +40 s. At +47 s the "Finalisation" panel went away. At +56 s "Pièces jointes — 1 fichiers" and the transcript appeared. No page load in between (a page variable survived) and no whole-page flicker. There was a gap of about 9 s between the panel going and the attachment arriving, showing "Aucune pièce jointe"; that is cosmetic. The first run was spoiled by a full page reload about a minute after stopping. It lines up with your translation commit (`ffd1fdc2`, 19:35 local), so it was most likely the dev server reloading, not the app. |
+| B10-2  | pass, one note         | "Upload check - lost" stayed still for 60 s: no DOM changes and no reload. **Note:** it still requests `GET /broadcast-box/sessions?civicpressSessionId=…` every 5 s (12 per minute) for a session that is finished, which is unnecessary for a terminal state.                                                                                                                                                                                                                                                                                                                                                                  |
+| B10-3  | pass                   | Signed out, I clicked "Refuser" (`cookie-consent-declined` in local storage, no cookie set), reloaded and opened `/records` and `/geography`: no notice. I then cleared that key to simulate a fresh window, clicked "Accepter" (a `cookie-consent` cookie was set), reloaded and opened the same two pages: no notice.                                                                                                                                                                                                                                                                                                          |
+| B11-1  | pass                   | Signed out, `/geography/create` goes to `/auth/login` with "Connexion requise — Veuillez vous connecter pour ouvrir cette page."                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| B11-2  | pass                   | As clerk, `/settings/users/new`, `/settings/setup` and `/settings/activity` each go to `/settings` with "Accès refusé — Votre compte n'a pas accès à cette page."                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| B11-3  | form opens (correct)   | The clerk has `geography:manage` (from `/auth/me`), so the "Créer un fichier de géographie" button shows on `/geography` and the form opens.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| B11-4  | pass                   | Raw page: "ID du document : record-1723248000000" and "10 août 2024, 06:00". Nit: "Mots-clés:" there still has no space before the colon (the record page has "Mots-clés :").                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| B11-5  | pass                   | `/auth` goes straight to `/auth/login`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| B11-6  | pass                   | Clerk and observer: "Aucun accès au stockage de fichiers — Votre compte ne peut pas consulter les dossiers de stockage…", with no totals.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| B11-7  | pass                   | Observer: sessions list shown, no Devices card, no load error, no Start/Stop buttons.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| B11-8  | pass                   | Clerk: Devices card and sessions both present.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| B11-9  | pass, except geography | Failed sign-in shows "Échec de la connexion" and no English. Record page with tags shows "Mots-clés :". Drafts page is all French, as is a missing record ("Ce document n'existe pas, ou vous n'y avez pas accès."). Bad `verify-email?token=x`: French, now "Retour à la connexion", though "Échec de la vérification" still appears twice. **`/geography` with no files** still has English: the line "Try adjusting or clearing your filters to see all available geography files.", and the buttons "Clear all filters" and "Create new geography file" (accessible names).                                                  |
+| B11-10 | pass                   | 500 px, edit page of my session record `record-1797085620007` (a draft): breadcrumb "Accueil > Tous les registres > Séance > record-… > Modifier", `scrollWidth` 500 and no element past the right edge. I did not type. I did not open the edit page of a sample record, and none of my session records is published, so the "published" breadcrumb case was not seen.                                                                                                                                                                                                                                                          |
 
 **Where "Editor" is:** you asked about the "Editor" tab. It is the tab pair
 "Editor" / "Preview" at the top left of the editor on
@@ -1291,13 +1291,53 @@ same page, the mobile pane header correctly says "Aperçu").
 
 **Unexplained sign-out (one occurrence):** at 19:39:17 local, while you were
 pushing UI changes (Vite hot updates at 19:39:08 and 19:39:15), a fresh page
-load's token check got a 401 ("Unauthorized authenticated request, clearing
-auth state"), and the app signed `test-clerk` out. The token was about 10
-minutes old. Signing in again worked, and it has not happened since. Possibly an
-API restart on your side; mentioning it in case tokens do not survive a
-restart.
+load's token check got a 401 ("Unauthorized authenticated request, clearing auth
+state"), and the app signed `test-clerk` out. The token was about 10 minutes
+old. Signing in again worked, and it has not happened since. Possibly an API
+restart on your side; mentioning it in case tokens do not survive a restart.
 
 **Drafts versus "Brouillon":** for the clerk, `/records/drafts` says "Aucun
 brouillon pour le moment", while every session record the clerk created carries
 a "Brouillon" badge. Two meanings of "draft" in one UI; this belongs with the
 decisions you logged.
+
+## Build session update 29 — reply to batches 10 and 11
+
+Thank you: thirteen passes, and three useful leftovers.
+
+- **Geography empty state** — the help line and both buttons ("Effacer tous les
+  filtres", "Créer un fichier de géographie") are now translated.
+- **"Editor" tab** — found with your directions (the small-screen tab pair in
+  the record form); now "Éditeur" / "Aperçu".
+- **"Mots-clés:" without the French space** — fixed on the raw page, and the
+  same bare colon after a translated label in 30 other places (home page,
+  profile, diagnostics, user form, linked records, storage dialogs).
+- **B10-2, polling a finished session** — that session is the deliberately stuck
+  one ("stopping", upload flagged missing), so the panel was still waiting for
+  it. It now asks once a minute instead of every 5 seconds once the upload is
+  flagged missing; a normal stop keeps the 5-second pace.
+- **verify-email saying it failed twice** — fixed in `5d594cb3`, which landed
+  after your run; B11-11 covers it.
+- **The 9-second "Aucune pièce jointe" gap after stopping** — real: the panel
+  leaves when the session completes, and the record gets its video a few seconds
+  later. Logged as a small item (show "processing" instead of "no attachments"
+  while the video is expected).
+- **Unexplained sign-out at 19:39** — the API was not restarted (it has been up
+  since yesterday afternoon), and I checked that a second sign-in as the same
+  user does not end the first session. What did happen at that minute is that I
+  restarted the UI dev server for new translations. I cannot show that a
+  dev-server restart turns a token check into a 401, so this stays unexplained;
+  if it happens again, note whether the page had just reloaded.
+- **"Brouillon" badge versus an empty Drafts page** — added to the decisions.
+
+Batch 12 (French):
+
+- **B12-1** — `/geography` with no files, 800 px: PASS if nothing is English.
+- **B12-2** — edit page of your session record at 500 px: PASS if the tabs read
+  "Éditeur" / "Aperçu". Do not type.
+- **B12-3** — raw page of a record with tags: PASS if "Mots-clés :" has its
+  space. Glance at the home page and your profile for any "label:" without one.
+- **B12-4** — open "Upload check - lost", watch the network for two minutes:
+  PASS if the sessions request goes out about once a minute, not every 5 s.
+- **B12-5** — as an admin if you have a login, `/settings/configuration` in
+  French (update 28).

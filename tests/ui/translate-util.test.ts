@@ -69,7 +69,11 @@ describe('messages moved out of the code', () => {
       'pages/geography/index.vue': [
         'No geography files match',
         'Filter by category',
+        'Try adjusting',
+        'Clear all filters',
+        'Create new geography file',
       ],
+      'components/RecordForm.vue': ['                Editor\n'],
       'pages/auth/verify-email.vue': ['Having trouble?', "'Request Failed'"],
       'components/storage/MediaPlayer.vue': [
         'Loading video...',

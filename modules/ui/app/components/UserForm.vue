@@ -292,7 +292,9 @@
                     class="w-5 h-5 text-red-600 mt-0.5"
                   />
                   <div class="text-sm text-red-700 dark:text-red-300">
-                    <p class="font-medium">{{ t('common.warning') }}:</p>
+                    <p class="font-medium">
+                      {{ t('common.warning') }}{{ t('common.colon') }}
+                    </p>
                     <ul class="mt-1 space-y-1">
                       <li>
                         • {{ t('settings.users.deleteWarning.loseAccess') }}

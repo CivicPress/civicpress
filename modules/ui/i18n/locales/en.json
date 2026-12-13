@@ -20,6 +20,10 @@
     }
   },
   "messages": {
+    "editorTab": "Editor",
+    "noGeographyMatchHelp": "Try adjusting or clearing your filters to see all available geography files.",
+    "clearAllFilters": "Clear all filters",
+    "createGeographyFile": "Create new geography file",
     "loginFailed": "Login failed",
     "recordsLoadFailed": "Failed to load records",
     "searchFailed": "Search failed",
