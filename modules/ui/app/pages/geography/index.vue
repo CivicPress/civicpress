@@ -14,7 +14,7 @@
           <UButton
             v-if="
               authStore.isLoggedIn &&
-              authStore.hasPermission('geography:create')
+              authStore.hasPermission('geography:manage')
             "
             color="primary"
             @click="navigateToCreate"
@@ -252,7 +252,7 @@ const totalPages = ref(1);
 
 // Computed properties
 const canCreateGeography = computed(() => {
-  return authStore.isLoggedIn && authStore.hasPermission('geography:create');
+  return authStore.isLoggedIn && authStore.hasPermission('geography:manage');
 });
 
 const categoryOptions = computed(() => [
@@ -327,7 +327,9 @@ const loadGeographyFiles = async () => {
       totalFiles.value = response.data.total;
       totalPages.value = Math.ceil(totalFiles.value / 12);
     } else {
-      throw new Error(extractErrorMessage(response) || 'Failed to load geography files');
+      throw new Error(
+        extractErrorMessage(response) || 'Failed to load geography files'
+      );
     }
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Unknown error occurred';

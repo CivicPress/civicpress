@@ -388,7 +388,7 @@ const breadcrumbItems = computed(() => [
 ]);
 
 const canEditGeography = computed(() => {
-  return authStore.user?.role === 'admin' || authStore.user?.role === 'editor';
+  return authStore.hasPermission('geography:manage');
 });
 
 const parsedGeoJsonData = computed(() => {
@@ -425,7 +425,8 @@ const loadGeographyFile = async () => {
       // Parse content for statistics
       await parseContent();
     } else {
-      error.value = extractErrorMessage(response) || t('geography.failedToLoad');
+      error.value =
+        extractErrorMessage(response) || t('geography.failedToLoad');
     }
   } catch (err) {
     console.error('Error loading geography file:', err);

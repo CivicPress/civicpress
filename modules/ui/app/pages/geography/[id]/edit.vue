@@ -127,6 +127,12 @@
 </template>
 
 <script setup lang="ts">
+// Only people who may change geography get the form; the API refuses the
+// write anyway, but a form that can only fail is a dead end.
+definePageMeta({
+  middleware: ['require-auth', 'require-geography-manage'],
+});
+
 import { ref, computed } from 'vue';
 import { extractErrorMessage, type ApiResponse } from '~/utils/api-response';
 import { useRouter, useRoute } from 'vue-router';
@@ -185,7 +191,8 @@ const deleteFile = async () => {
       // Redirect to geography list after successful deletion
       router.push('/geography');
     } else {
-      error.value = extractErrorMessage(response) || t('geography.failedToDelete');
+      error.value =
+        extractErrorMessage(response) || t('geography.failedToDelete');
     }
   } catch (err) {
     console.error('Error deleting geography file:', err);

@@ -9,6 +9,16 @@
     "accept": "Accept",
     "optOut": "Opt out"
   },
+  "guards": {
+    "signInRequired": {
+      "title": "Sign-in required",
+      "description": "Please log in to open this page."
+    },
+    "noAccess": {
+      "title": "Access denied",
+      "description": "Your account does not have access to this page."
+    }
+  },
   "common": {
     "colon": ":",
     "loading": "Loading...",

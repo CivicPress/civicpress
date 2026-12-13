@@ -9,6 +9,16 @@
     "accept": "Accepter",
     "optOut": "Refuser"
   },
+  "guards": {
+    "signInRequired": {
+      "title": "Connexion requise",
+      "description": "Veuillez vous connecter pour ouvrir cette page."
+    },
+    "noAccess": {
+      "title": "Accès refusé",
+      "description": "Votre compte n’a pas accès à cette page."
+    }
+  },
   "common": {
     "colon": "\u00a0:",
     "loading": "Chargement...",

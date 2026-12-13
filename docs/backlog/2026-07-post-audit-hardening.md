@@ -2991,3 +2991,39 @@ configured microphone and completed). Not yet merged to the device repo's
       (`useCookieConsent`). Nothing reads the answer yet: no code behaves
       differently after an opt-out, which is worth a look when analytics or any
       optional cookie is added.
+
+### From the platform-wide UI audit (`docs/audits/2026-12-12-ui-audit.md`)
+
+- [x] **Route-guard messages were hard-coded English and some named the wrong
+      task** — FIXED: one translated message for all guards (`denyAccess`).
+- [x] **`/geography/create` and `/geography/[id]/edit` had no guard** — FIXED
+      (`require-geography-manage`); the create / edit buttons now check
+      `geography:manage`, the permission the API enforces, instead of a
+      permission and a role that do not exist.
+- [x] **Raw record page used the browser's date format** — FIXED.
+- [x] **`/auth` showed a lone English "Login" button** — FIXED: redirects.
+- [ ] **A refused request is shown as empty data**: `/settings/storage` shows "0
+      files" after a 403; `/settings/broadcast-box` fails entirely for a role
+      that may see sessions but not devices.
+- [ ] **Remaining hard-coded English** (about 60 strings): store toasts, editor
+      tabs, geography empty state and placeholders, media player, record loading
+      / not-found text, status-transition dialog, admin page headings,
+      configuration toasts, verify-email help line.
+- [ ] **Record edit page** loads the record twice (the second, by id, 404s),
+      shows a "Drafts" breadcrumb for a published record, and scrolls sideways
+      at 500 px.
+- [ ] **Reset-password** shows the form for a bad token; **verify-email**
+      repeats its failure message and offers "back to profile" when signed out.
+- [ ] **`settings/users/[username]` and `settings/configuration/[file]`** are
+      guarded only by sign-in; one redirects silently, one with a toast.
+- [ ] **Unauthenticated compute endpoints** `/geography/validate` and
+      `/geography/presets/:key/apply`: check they are rate-limited.
+- [ ] **Decision: record identity in the UI** — the `<h1>` and breadcrumb show
+      the record id, the URL uses the slug for some types and the id for
+      sessions, and the id in a slug URL gives 404.
+- [ ] **Decision: lists** — items are not links (no new-tab, no middle click);
+      previews show raw Markdown; the home page and the record page show
+      different dates for the same record.
+- [ ] **Decision: hide Drafts** from roles that cannot create records.
+- [ ] **Decision: cookie notice position** — it sits over the Language submenu
+      until answered.

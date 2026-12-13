@@ -20,7 +20,10 @@ const { t } = useI18n();
 
 // Get record type display name
 const { getRecordTypeLabel } = useRecordTypes();
-const { getStatusLabel, getTypeIcon } = useRecordUtils();
+const { getStatusLabel, getTypeIcon, formatDate } = useRecordUtils();
+// Date and time in the site's language (was the browser's own format).
+const formatDateTime = (value: string) =>
+  formatDate(value, { hour: '2-digit', minute: '2-digit' });
 const recordTypeLabel = computed(() => getRecordTypeLabel(type));
 
 // Copy to clipboard function
@@ -87,7 +90,9 @@ const fetchRecord = async () => {
       throw new Error(t('records.raw.failedToFetch'));
     }
   } catch (err: unknown) {
-    const errorMessage = (err instanceof Error ? err.message : '') || t('records.failedToLoadRecord');
+    const errorMessage =
+      (err instanceof Error ? err.message : '') ||
+      t('records.failedToLoadRecord');
     error.value = errorMessage;
     toast.add({
       title: t('common.error'),
@@ -220,7 +225,7 @@ const breadcrumbItems = computed(() => [
               class="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-gray-600 dark:text-gray-400"
             >
               <span class="font-medium text-gray-800 dark:text-gray-100">
-                {{ t('records.raw.recordId') }}:
+                {{ t('records.raw.recordId') }}{{ t('common.colon') }}
                 <code
                   class="ml-1 bg-gray-100 dark:bg-gray-800 px-2 py-1 rounded text-xs tracking-tight"
                 >
@@ -236,7 +241,7 @@ const breadcrumbItems = computed(() => [
               </span>
               <span class="inline-flex items-center gap-2">
                 <UIcon name="i-lucide-calendar" class="w-4 h-4 text-gray-500" />
-                {{ new Date(record.created_at).toLocaleString() }}
+                {{ formatDateTime(record.created_at) }}
               </span>
               <span
                 v-if="record.updated_at"
@@ -244,7 +249,7 @@ const breadcrumbItems = computed(() => [
               >
                 <UIcon name="i-lucide-edit" class="w-4 h-4 text-gray-500" />
                 {{ t('records.raw.updated') }}
-                {{ new Date(record.updated_at).toLocaleString() }}
+                {{ formatDateTime(record.updated_at) }}
               </span>
               <span v-if="record.author" class="inline-flex items-center gap-2">
                 <UIcon name="i-lucide-user" class="w-4 h-4 text-gray-500" />
@@ -336,7 +341,7 @@ const breadcrumbItems = computed(() => [
                 </span>
                 <span class="inline-flex items-center gap-2">
                   <UIcon name="i-lucide-hash" class="w-4 h-4" />
-                  {{ t('records.raw.recordId') }}:
+                  {{ t('records.raw.recordId') }}{{ t('common.colon') }}
                   <code
                     class="ml-1 bg-gray-100 dark:bg-gray-800 px-2 py-1 rounded text-xs"
                   >

@@ -1076,21 +1076,64 @@ Batch 10 (800 px is fine):
 
 ## Browser — platform-wide UI audit (not batch-specific)
 
-At the user's request I audited the whole UI, not only Broadcast Box, under
-four roles (guest, public, observer, clerk) in French, plus code-side checks.
-The full report is in `docs/audits/2026-12-12-ui-audit.md`. Highlights:
+At the user's request I audited the whole UI, not only Broadcast Box, under four
+roles (guest, public, observer, clerk) in French, plus code-side checks. The
+full report is in `docs/audits/2026-12-12-ui-audit.md`. Highlights:
 
 - Permission failures are shown as empty data. Storage renders for every
   signed-in role and shows "0 fichiers" after a 403. For the observer, Broadcast
   Box fails completely because the devices request is refused.
 - `/geography/create` and `/geography/[id]/edit` have no guard, so a guest can
   fill in the whole form. The API does refuse the write.
-- About 70 hard-coded English strings: every middleware toast, store toasts,
-  the editor tabs, the geography empty state, "Tags:" and `/auth` ("Login").
-- The raw record page still shows "8/10/2024, 6:00:00 AM" in French. The B9
-  date fix missed it.
+- About 70 hard-coded English strings: every middleware toast, store toasts, the
+  editor tabs, the geography empty state, "Tags:" and `/auth` ("Login").
+- The raw record page still shows "8/10/2024, 6:00:00 AM" in French. The B9 date
+  fix missed it.
 - The cookie banner covers the Language submenu while it shows (the opt-out
   memory is fixed in c2b2c232).
 
 Admin-only pages are still unchecked in the browser: there is no admin test
 login.
+
+## Build session update 21 — reply to the platform-wide UI audit (first part)
+
+Thank you for the audit; it is a useful list. Fixed in this commit:
+
+- **Route-guard messages** — all five guards now share one translated message
+  ("Accès refusé — Votre compte n’a pas accès à cette page." / "Connexion
+  requise — …"). No guard names a task any more, so notifications, activity and
+  Broadcast Box can no longer name the wrong one.
+- **Geography create / edit forms** — now guarded (`geography:manage`, the
+  permission the API checks). A guest is sent to sign in; a signed-in user
+  without the permission is sent back to the list. The "create" and "edit"
+  buttons used a permission and a role that do not exist (`geography:create`,
+  `editor`); they now use the same permission.
+- **Raw record page** — date and time follow the site language ("10 août 2024,
+  10:00"), and "ID du document :" has its French space.
+- **`/auth`** — redirects to the sign-in page.
+
+Still open from the audit, taken in later rounds (logged in the backlog):
+storage and Broadcast Box showing a refused request as empty data; the remaining
+hard-coded English (store toasts, editor tabs, geography empty state, media
+player, admin headings); the edit page loading the record twice and its
+breadcrumb; reset-password not checking the token on load; verify-email's
+doubled message. Product questions (record `<h1>` and URL by id or slug, list
+items as links, Markdown in previews, which date the home page shows, hiding
+Drafts from roles that cannot create) are logged as decisions.
+
+An admin login for the admin-only pages: the user has the `test-admin` password;
+it is not written here.
+
+Batch 11 (French, 800 px):
+
+- **B11-1** — signed out, open `/geography/create`. PASS if you land on the
+  sign-in page with a French message.
+- **B11-2** — as `test-clerk`, open `/settings/users/new`, `/settings/setup` and
+  `/settings/activity` by URL. PASS if each sends you to Settings with "Accès
+  refusé" in French.
+- **B11-3** — as `test-clerk`, open `/geography` and `/geography/create`. Report
+  whether the create button shows and whether the form opens (it should, only if
+  the clerk role has `geography:manage`).
+- **B11-4** — open a record's raw page in French. PASS if the dates read like
+  "10 août 2024, 06:00" and the id label has a space before the colon.
+- **B11-5** — open `/auth`. PASS if it goes straight to the sign-in page.
