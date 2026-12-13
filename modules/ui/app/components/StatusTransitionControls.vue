@@ -59,6 +59,9 @@ const showConfirm = ref(false);
 const saving = ref(false);
 const inlineError = ref<string | null>(null);
 
+// The timeline hands back the entries it was given, typed as its own item.
+const entryOf = (item: unknown) => item as TimelineItem;
+
 const timelineEntries = computed<TimelineItem[]>(() => {
   const historyEntries = Array.isArray(props.statusHistory)
     ? props.statusHistory
@@ -209,8 +212,13 @@ const confirmChange = async () => {
       :default-value="currentStatus"
       class="mt-2"
     >
-      <template #default="{ item }: { item: TimelineItem }">
-        <div class="flex flex-col gap-1 w-full max-w-xs lg:max-w-sm">
+      <!-- The timeline has no default slot; `wrapper` is its per-item content. -->
+      <template #wrapper="{ item: raw }">
+        <div
+          v-for="item in [entryOf(raw)]"
+          :key="item.status"
+          class="flex flex-col gap-1 w-full max-w-xs lg:max-w-sm"
+        >
           <div class="flex items-center justify-between">
             <span
               :class="[

@@ -789,7 +789,7 @@
     "setupPage": {
       "title": "Assistant de configuration",
       "description": "Créer les fichiers de configuration manquants à partir des valeurs par défaut et les valider",
-      "breadcrumb": "Installation",
+      "breadcrumb": "Assistant de configuration",
       "status": "État de la configuration",
       "statusDesc": "Vérifier et créer les fichiers manquants",
       "refresh": "Actualiser",

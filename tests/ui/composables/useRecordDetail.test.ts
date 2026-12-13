@@ -176,3 +176,29 @@ describe('useRecordDetail — statusHistory', () => {
     });
   });
 });
+
+describe('useRecordDetail — attachment count wording', () => {
+  const load = async (n: number) => {
+    civicApiMock.mockResolvedValue({
+      success: true,
+      data: {
+        id: 'x',
+        title: 'X',
+        type: 'bylaw',
+        status: 'published',
+        content: 'body',
+        attachedFiles: Array.from({ length: n }, (_, i) => ({ id: `f${i}` })),
+      },
+    });
+    const d = makeDetail();
+    await d.fetchRecord();
+    return d.detailAccordionItems.value.find((i) => i.value === 'attachments')!
+      .description;
+  };
+
+  // The page read "1 fichiers" for a single attachment.
+  it('uses the singular for one file and the plural otherwise', async () => {
+    expect(await load(1)).toBe('1 records.file');
+    expect(await load(3)).toBe('3 records.files');
+  });
+});

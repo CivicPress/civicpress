@@ -282,7 +282,7 @@ export function useRecordDetail(deps: UseRecordDetailDeps) {
         value: 'attachments',
         iconName: 'i-lucide-paperclip',
         description: currentRecord?.attachedFiles?.length
-          ? `${currentRecord.attachedFiles.length} ${t('records.files')}`
+          ? `${currentRecord.attachedFiles.length} ${t(currentRecord.attachedFiles.length === 1 ? 'records.file' : 'records.files')}`
           : t('records.attachments.noAttachments'),
       },
       {

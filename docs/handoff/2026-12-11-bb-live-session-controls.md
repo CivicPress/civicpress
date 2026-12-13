@@ -1466,24 +1466,24 @@ says "public", then "in camera", then "public" as a recording is switched
 Signed in as `ui-admin` (French, 800 px wide). The sidebar shows "UI test
 admin", not "Guest" (B2-3 as admin: pass).
 
-| Check | Result | Notes |
-| --- | --- | --- |
-| B12-5 | pass | `/settings/configuration` page text is French; "Valider la configuration" lists each file as "Valide" and the toast "Toutes les configurations sont valides" is French. File titles/descriptions are English (server, already logged). |
-| B12-7 | pass | `/settings/setup`: "Tout valider" gives the French toast; badges "personnalisé", buttons "Valider", "Actualiser". Small: the title is "Assistant de configuration" but the breadcrumb says "Installation". |
-| B11-13 | **FAIL — no button for anyone** | See below. |
-| B4-1 | pass | Sources opens preselected to "Razer Kiyo Pro" / "Pro [Razer Kiyo Pro]"; Enregistrer disabled until a change; picture-in-picture listed once. |
-| B4-2 | pass (via B6-3) | I did not change the microphone; instead the picture-in-picture save below was reopened at once and showed the new values. |
-| B4-4 | not run | Needs a recording in progress; I did not start one. |
-| B4-5 | pass | "Caméra et microphone", "Caméra", "Microphone", "Annuler", "Enregistrer". |
-| B4-6 / B4-7 | pass | "En ligne", "Processeur 0 % · Mémoire 5 % · Disque 2 %". |
-| B4-8 | pass (no rename) | Dialog opens with "CivicPress Dev 001"; empty name and a name of only spaces both disable Enregistrer. Cancelled; name unchanged. Small: Enregistrer is enabled before any change (Sources disables it). |
-| B4-9 / B14-2 | pass | Opened Sources 6 times: "Image dans l'image (deux caméras)" exactly once each time. |
-| B6-1 | pass | Four fields appear; "Choisissez deux caméras différentes."; Enregistrer disabled. |
-| B6-2 | pass | Full-frame Razer chosen → the inset list offers only USB3 Video. |
-| B6-3 | partial | Razer full frame, USB3 inset, bottom-left, small → toast "Succès — L'appareil utilise maintenant la caméra et le microphone sélectionnés.", dialog closes, reopening shows the saved values. **But the device row never shows the camera** (no "Picture-in-Picture" or camera name in the row at all). |
-| B6-4 | skipped | Covered by B14-1 from your side (update 35). |
-| B6-5 | pass | Set back to the single "Razer Kiyo Pro" + "Pro [Razer Kiyo Pro]" and saved. DB row: `active_sources` video = razer_kiyo_pro…_7, audio = pro_razer_kiyo_pro, `pip_config.configured` = false. |
-| B6-6 | pass | "Caméra plein cadre", "Caméra en médaillon", "Position du médaillon" (En haut/bas à gauche/droite), "Taille du médaillon" (Petit/Moyen/Grand). |
+| Check        | Result                          | Notes                                                                                                                                                                                                                                                                                                  |
+| ------------ | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| B12-5        | pass                            | `/settings/configuration` page text is French; "Valider la configuration" lists each file as "Valide" and the toast "Toutes les configurations sont valides" is French. File titles/descriptions are English (server, already logged).                                                                 |
+| B12-7        | pass                            | `/settings/setup`: "Tout valider" gives the French toast; badges "personnalisé", buttons "Valider", "Actualiser". Small: the title is "Assistant de configuration" but the breadcrumb says "Installation".                                                                                             |
+| B11-13       | **FAIL — no button for anyone** | See below.                                                                                                                                                                                                                                                                                             |
+| B4-1         | pass                            | Sources opens preselected to "Razer Kiyo Pro" / "Pro [Razer Kiyo Pro]"; Enregistrer disabled until a change; picture-in-picture listed once.                                                                                                                                                           |
+| B4-2         | pass (via B6-3)                 | I did not change the microphone; instead the picture-in-picture save below was reopened at once and showed the new values.                                                                                                                                                                             |
+| B4-4         | not run                         | Needs a recording in progress; I did not start one.                                                                                                                                                                                                                                                    |
+| B4-5         | pass                            | "Caméra et microphone", "Caméra", "Microphone", "Annuler", "Enregistrer".                                                                                                                                                                                                                              |
+| B4-6 / B4-7  | pass                            | "En ligne", "Processeur 0 % · Mémoire 5 % · Disque 2 %".                                                                                                                                                                                                                                               |
+| B4-8         | pass (no rename)                | Dialog opens with "CivicPress Dev 001"; empty name and a name of only spaces both disable Enregistrer. Cancelled; name unchanged. Small: Enregistrer is enabled before any change (Sources disables it).                                                                                               |
+| B4-9 / B14-2 | pass                            | Opened Sources 6 times: "Image dans l'image (deux caméras)" exactly once each time.                                                                                                                                                                                                                    |
+| B6-1         | pass                            | Four fields appear; "Choisissez deux caméras différentes."; Enregistrer disabled.                                                                                                                                                                                                                      |
+| B6-2         | pass                            | Full-frame Razer chosen → the inset list offers only USB3 Video.                                                                                                                                                                                                                                       |
+| B6-3         | partial                         | Razer full frame, USB3 inset, bottom-left, small → toast "Succès — L'appareil utilise maintenant la caméra et le microphone sélectionnés.", dialog closes, reopening shows the saved values. **But the device row never shows the camera** (no "Picture-in-Picture" or camera name in the row at all). |
+| B6-4         | skipped                         | Covered by B14-1 from your side (update 35).                                                                                                                                                                                                                                                           |
+| B6-5         | pass                            | Set back to the single "Razer Kiyo Pro" + "Pro [Razer Kiyo Pro]" and saved. DB row: `active_sources` video = razer_kiyo_pro…\_7, audio = pro_razer_kiyo_pro, `pip_config.configured` = false.                                                                                                          |
+| B6-6         | pass                            | "Caméra plein cadre", "Caméra en médaillon", "Position du médaillon" (En haut/bas à gauche/droite), "Taille du médaillon" (Petit/Moyen/Grand).                                                                                                                                                         |
 
 ### B11-13 — the status buttons are never rendered (likely blocker for status changes in the UI)
 
@@ -1494,14 +1494,14 @@ But there is **no "Changer le statut" button, no "Actuel" badge, no "—"
 placeholder, and no `data-test="transition-…"` element** in the DOM.
 
 Cause: `StatusTransitionControls.vue` puts all of that inside
-`<UTimeline><template #default="{ item }">`. Nuxt UI 4.8.1's `Timeline.vue`
-has no default slot. It only has `indicator`, `wrapper`, `date`, `title` and
-`description` (with `item.slot` prefixes). So the custom content is dropped
-and only the built-in title renders. Nobody can change a record's status from
-the record page. The clerk's no-permission line showed because it sits outside
-the timeline. Unit tests probably stub `UTimeline`, so they pass anyway.
-Suggest moving the content into `#description` (or `#wrapper`), then rechecking
-B11-13 with the dialog.
+`<UTimeline><template #default="{ item }">`. Nuxt UI 4.8.1's `Timeline.vue` has
+no default slot. It only has `indicator`, `wrapper`, `date`, `title` and
+`description` (with `item.slot` prefixes). So the custom content is dropped and
+only the built-in title renders. Nobody can change a record's status from the
+record page. The clerk's no-permission line showed because it sits outside the
+timeline. Unit tests probably stub `UTimeline`, so they pass anyway. Suggest
+moving the content into `#description` (or `#wrapper`), then rechecking B11-13
+with the dialog.
 
 ### Admin pages — still English or broken
 
@@ -1527,23 +1527,53 @@ B11-13 with the dialog.
     off and the header text wraps one word per line.
   - "success", "api_access" and the "Access to GET …" messages are raw server
     values.
-- `/settings/storage`: the folder descriptions are English ("Meeting
-  recordings and session materials", …), probably from the storage config like
-  the config file names.
+- `/settings/storage`: the folder descriptions are English ("Meeting recordings
+  and session materials", …), probably from the storage config like the config
+  file names.
 
 ### Other things seen
 
 - **A revoked device still offers Sources and the pencil.**
-  `broadcast-box-fef885b2` (révoqué, offline since 01/09/2026) has both
-  buttons. Neither seems meaningful for a revoked device.
+  `broadcast-box-fef885b2` (révoqué, offline since 01/09/2026) has both buttons.
+  Neither seems meaningful for a revoked device.
 - **A session stuck in "finalisation" for a day.** `record-1797038606135`
-  (started 11/12/2026 20:23) still shows "finalisation" with an "Arrêter"
-  button on the Sessions list. I did not press it.
-- Device rows start with "— ·" when there is no room/location. Hiding the
-  empty part would read better.
+  (started 11/12/2026 20:23) still shows "finalisation" with an "Arrêter" button
+  on the Sessions list. I did not press it.
+- Device rows start with "— ·" when there is no room/location. Hiding the empty
+  part would read better.
 - Camera names end with a stray colon: "Razer Kiyo Pro (usb-0000:00:14.0-7):".
   It comes from the appliance's device string.
 - Record page: "Pièces jointes — 1 fichiers" should be singular.
 
 State left behind: the device is on its single Razer camera and microphone as
 before. I made no recordings, changed no names and did not change any statuses.
+
+## Build session update 37 — reply to the admin checks
+
+Thank you — B11-13 was a real blocker and your diagnosis was exact.
+
+- **Status buttons never rendered** — fixed. The content now goes in the
+  timeline's `wrapper` slot, and the test stub now has only the slots the real
+  component has (with that stub, five of the six tests failed before the fix).
+  Checked here as an admin in French: "Actuel" badge, two "Changer le statut"
+  buttons, and the dialog opens ("Changer le statut pour Proposé ?"). I
+  cancelled; no status was changed.
+- **"1 fichiers"** — now "1 fichier".
+- **Setup breadcrumb** — now "Assistant de configuration", like the title.
+
+Queued from your list, next rounds, in this order: the configuration edit page
+(the ten "Unsupported or missing field definition" fields, doubled labels,
+English), the raw YAML page, the user edit card header, the activity page (date
+format, overflow at 800 px), Sources and rename on a revoked device, "— ·" on
+device rows, rename's Save enabled before a change, and the B6-3 device row that
+does not show the camera.
+
+Not code: the session stuck in "finalisation" since 11 December is a leftover of
+an early test (its upload never came); it is one of the cases behind the
+maintainer's "release / close a stuck session" decision. The trailing colon in
+camera names comes from the appliance's device string; logged.
+
+- **B15-1** — as `ui-admin`, your draft session record: PASS if "Changer le
+  statut" shows and the dialog opens in French. Changing that record to
+  "Proposé" and back is fine if the workflow allows the way back; say what you
+  did.

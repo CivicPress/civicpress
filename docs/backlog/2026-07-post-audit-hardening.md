@@ -3085,3 +3085,22 @@ configured microphone and completed). Not yet merged to the device repo's
       through a switch and back. Not exercised: the start message when a
       configured input is absent (needs an unplugged device), and the enrol
       script's signing-key registration (needs a re-enrol).
+- [x] **🔴 Nobody could change a record's status from the record page** — the
+      buttons sat in a `default` slot the timeline component does not have, and
+      the test stub had one. FIXED 2026-12-13 (`wrapper` slot; stub now mirrors
+      the real slots). Found by the browser session as admin.
+- [x] "1 fichiers" on the record page; setup breadcrumb wording — FIXED
+      2026-12-13.
+- [ ] **Configuration edit page** (`/settings/configuration/<file>/edit`): ten
+      org fields render "Unsupported or missing field definition" (website,
+      repo_url, email, phone, logo, favicon, banner, description, tagline,
+      mission); every label appears twice; all English.
+- [ ] **Raw YAML page and user edit card header** are English.
+- [ ] **Activity page**: US date format in French; filter row overflows at 800
+      px; raw server values ("success", "api_access").
+- [ ] **BroadcastBox settings, small**: a revoked device still offers Sources
+      and rename; rows start with "— ·" with no room; rename's Save is enabled
+      before a change; after saving picture-in-picture the row does not show the
+      camera.
+- [ ] **Camera names end with a stray colon** (appliance device string).
+- [ ] Storage folder descriptions are English (from the storage config).

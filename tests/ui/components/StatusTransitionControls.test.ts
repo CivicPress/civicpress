@@ -3,9 +3,11 @@ import { mount, flushPromises } from '@vue/test-utils';
 import { nextTick } from 'vue';
 import StatusTransitionControls from '~/components/StatusTransitionControls.vue';
 
-// UTimeline renders its `default` slot once per item. Our stub mimics
-// that contract so the transition buttons inside the slot actually
-// render and can be queried by tests.
+// The real UTimeline (Nuxt UI 4) has NO default slot: per item it renders
+// `wrapper` (and inside it `date`, `title`, `description`) plus `indicator`.
+// An earlier stub rendered a default slot, so the tests passed while in the
+// browser the "change status" buttons were dropped for everyone. This stub
+// renders only the slots the real component has.
 const UTimelineStub = {
   inheritAttrs: false,
   props: ['items', 'orientation', 'color', 'size', 'defaultValue'],
@@ -16,7 +18,7 @@ const UTimelineStub = {
         :key="item.value"
         class="utimeline-item-stub"
       >
-        <slot :item="item" />
+        <slot name="wrapper" :item="item">{{ item.title }}</slot>
       </div>
     </div>
   `,
