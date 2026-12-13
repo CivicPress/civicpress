@@ -3070,3 +3070,11 @@ configured microphone and completed). Not yet merged to the device repo's
 - [ ] **Decision: two meanings of "draft"** — session records carry a "Draft"
       status badge while the Drafts page (unpublished edits) is empty for the
       same user.
+- [x] **Six appliance branches installed on the test box** 2026-12-13, with the
+      maintainer's approval: `fix/pip-position-ignored`,
+      `feat/report-source-fallback`, `fix/status-lists-pip-once`,
+      `feat/get-status-command`, `feat/status-reports-visibility`,
+      `fix/enroll-script-registers-signing-key`. The combined tree (those six
+      plus the three installed earlier, on `develop`) is the appliance branch
+      `integration/box-2026-12-13`; 950 unit tests pass on it. None of the nine
+      is merged to appliance `develop` yet.

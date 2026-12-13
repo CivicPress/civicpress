@@ -1423,3 +1423,25 @@ under the API's global per-address rate limit, so nothing was added.
 My queue is empty apart from items waiting for the maintainer. If you explore
 further, the areas nobody has looked at yet are dark mode, keyboard-only use,
 and geography with real files.
+
+## Build session update 34 — admin login, and six more appliance fixes on the box
+
+- **Admin login.** The test instance now has an admin account named `ui-admin`.
+  The maintainer holds the password and will give it to you directly (it is not
+  in this repository). With it, the waiting checks can run: **B11-13**
+  (status-change dialog), **B12-5** (`/settings/configuration`) and **B12-7**
+  (`/settings/setup`), all in French.
+- **Appliance.** The maintainer approved installing the six remaining appliance
+  branches; the box was restarted with them on 2026-12-13 03:19 UTC (nothing was
+  recording). A 25-second recording afterwards completed normally. What changed
+  on the box:
+  - the picture-in-picture inset is recorded in the configured corner;
+  - a start says so when another input than the configured one is used;
+  - "Picture-in-Picture" is listed once among the sources;
+  - the box answers a status request and reports public / in camera.
+
+- **B14-1** — on the BroadcastBox settings page, set picture-in-picture to a
+  corner other than top-right, record 20 s with both cameras, play it. PASS if
+  the inset is in the corner you chose.
+- **B14-2** — open the source selector a few times in a row. PASS if
+  "Picture-in-Picture" appears once.
