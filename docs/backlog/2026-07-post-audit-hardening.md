@@ -3036,8 +3036,9 @@ configured microphone and completed). Not yet merged to the device repo's
       load needs an endpoint that tells an anonymous caller whether a reset
       token is valid (a small oracle, and one more thing to rate-limit). Today
       the answer comes only on submit.
-- [ ] **`settings/users/[username]` and `settings/configuration/[file]`** are
-      guarded only by sign-in; one redirects silently, one with a toast.
+- [x] **`settings/users/[username]`** redirected silently and was in English —
+      FIXED 2026-12-13 (message via `denyAccess`, page translated).
+      `settings/configuration/[file]` only forwards to its guarded edit page.
 - [ ] **Unauthenticated compute endpoints** `/geography/validate` and
       `/geography/presets/:key/apply`: check they are rate-limited.
 - [ ] **Decision: record identity in the UI** — the `<h1>` and breadcrumb show

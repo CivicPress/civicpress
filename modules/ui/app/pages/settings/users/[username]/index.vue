@@ -23,19 +23,25 @@ const error = ref<string | null>(null);
 
 // Auth store for permissions
 const authStore = useAuthStore();
+const { t } = useI18n();
+const { formatDate } = useRecordUtils();
 
 // Computed properties
 const pageTitle = computed(() => {
   return user.value
-    ? `View ${user.value.name || user.value.username}`
-    : 'View User';
+    ? t('settings.users.viewUserTitle', {
+        name: user.value.name || user.value.username,
+      })
+    : t('settings.users.viewUser');
 });
 
 const breadcrumbItems = computed(() => [
-  { label: 'Home', to: '/' },
-  { label: 'Settings', to: '/settings' },
-  { label: 'Users', to: '/settings/users' },
-  { label: user.value?.name || user.value?.username || 'User' },
+  { label: t('common.home'), to: '/' },
+  { label: t('settings.title'), to: '/settings' },
+  { label: t('settings.users.title'), to: '/settings/users' },
+  {
+    label: user.value?.name || user.value?.username || t('settings.users.user'),
+  },
 ]);
 
 // Permissions
@@ -56,11 +62,14 @@ const fetchUser = async () => {
     if (response.success) {
       user.value = response.data.user as unknown as User;
     } else {
-      error.value = extractErrorMessage(response) || 'Failed to fetch user';
+      error.value =
+        extractErrorMessage(response) || t('settings.users.failedToFetchUser');
     }
   } catch (err: unknown) {
     console.error('Error fetching user:', err);
-    error.value = (err instanceof Error ? err.message : '') || 'Failed to fetch user';
+    error.value =
+      (err instanceof Error ? err.message : '') ||
+      t('settings.users.failedToFetchUser');
   } finally {
     loading.value = false;
   }
@@ -69,7 +78,8 @@ const fetchUser = async () => {
 // Fetch user data on mount with guard
 onMounted(() => {
   if (!canViewPage.value) {
-    navigateTo('/settings');
+    // Say why (this used to redirect without a word).
+    denyAccess('noAccess', '/settings');
     return;
   }
   fetchUser();
@@ -84,14 +94,14 @@ onMounted(() => {
           <HeaderActions
             :actions="[
               {
-                label: 'Back to Users',
+                label: t('settings.users.backToUsers'),
                 icon: 'i-lucide-arrow-left',
                 to: '/settings/users',
                 color: 'neutral',
                 variant: 'outline',
               },
               {
-                label: 'Edit User',
+                label: t('settings.users.editUserAction'),
                 icon: 'i-lucide-edit',
                 to: `/settings/users/${username}/edit`,
                 color: 'primary',
@@ -116,9 +126,11 @@ onMounted(() => {
                 class="w-6 h-6 animate-spin text-primary-600"
               />
               <div>
-                <h2 class="text-xl font-semibold">Loading User</h2>
+                <h2 class="text-xl font-semibold">
+                  {{ t('settings.users.loadingUser') }}
+                </h2>
                 <p class="text-sm text-gray-600 dark:text-gray-400">
-                  Fetching user information...
+                  {{ t('settings.users.fetchingUserInformation') }}
                 </p>
               </div>
             </div>
@@ -140,9 +152,11 @@ onMounted(() => {
             <div class="flex items-center space-x-3">
               <UIcon name="i-lucide-user" class="w-6 h-6 text-primary-600" />
               <div>
-                <h2 class="text-xl font-semibold">User Details</h2>
+                <h2 class="text-xl font-semibold">
+                  {{ t('settings.users.userDetails') }}
+                </h2>
                 <p class="text-sm text-gray-600 dark:text-gray-400">
-                  View user information and details
+                  {{ t('settings.users.userDetailsDesc') }}
                 </p>
               </div>
             </div>
@@ -180,19 +194,19 @@ onMounted(() => {
                 <div>
                   <label
                     class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                    >Email</label
+                    >{{ t('settings.users.emailAddress') }}</label
                   >
                   <p class="text-sm text-gray-900 dark:text-gray-100">
-                    {{ user?.email || 'No email provided' }}
+                    {{ user?.email || t('settings.users.noEmail') }}
                   </p>
                 </div>
                 <div>
                   <label
                     class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                    >Full Name</label
+                    >{{ t('settings.users.fullName') }}</label
                   >
                   <p class="text-sm text-gray-900 dark:text-gray-100">
-                    {{ user?.name || 'No name provided' }}
+                    {{ user?.name || t('settings.users.noName') }}
                   </p>
                 </div>
               </div>
@@ -200,26 +214,26 @@ onMounted(() => {
                 <div>
                   <label
                     class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                    >Created</label
+                    >{{ t('settings.users.created') }}</label
                   >
                   <p class="text-sm text-gray-900 dark:text-gray-100">
                     {{
                       user?.created_at
-                        ? new Date(user.created_at).toLocaleDateString()
-                        : 'Unknown'
+                        ? formatDate(user.created_at)
+                        : t('settings.users.unknown')
                     }}
                   </p>
                 </div>
                 <div>
                   <label
                     class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-                    >Last Updated</label
+                    >{{ t('settings.users.lastUpdated') }}</label
                   >
                   <p class="text-sm text-gray-900 dark:text-gray-100">
                     {{
                       user?.updated_at
-                        ? new Date(user.updated_at).toLocaleDateString()
-                        : 'Unknown'
+                        ? formatDate(user.updated_at)
+                        : t('settings.users.unknown')
                     }}
                   </p>
                 </div>

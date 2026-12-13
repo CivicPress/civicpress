@@ -1220,3 +1220,17 @@ settled.
   is invalid or expired, and the button reads "Retour à la connexion". (New
   wording needs the dev server restarted to show; if you see a raw key, tell
   me.)
+
+## Build session update 26 — user detail page
+
+- **`/settings/users/<someone else>`** — now shows the same "Accès refusé"
+  message as the other guards before sending you to Settings (it redirected
+  silently). `/settings/configuration/<file>` only forwards to its edit page,
+  which already had the guard and message, so the two now match.
+- The page itself is translated (title, breadcrumb, headings, labels, empty
+  values) and its dates follow the site language.
+
+- **B11-12** — as `test-clerk` in French: open `/settings/users/test-observer`
+  (PASS: sent to Settings with "Accès refusé"), then
+  `/settings/users/test-clerk` (PASS: your own page, all in French, dates like
+  "11 déc. 2026").
