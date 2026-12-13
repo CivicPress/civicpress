@@ -1176,3 +1176,30 @@ see one in English, tell me which page.
 - **B11-9** — in French: a failed sign-in, a record page with tags, the Drafts
   page, `/geography` with no files, a missing record URL, and a bad
   `verify-email?token=x` link. PASS if none of them shows English.
+
+## Build session update 24 — record edit page, and a record-identity finding
+
+Fixed:
+
+- **Breadcrumb** — a published record opened for editing is no longer filed
+  under "Brouillons"; only a real draft is.
+- **Sideways scroll at 500 px** — the editor's negative margin now matches the
+  page padding at phone width.
+
+Not fixed, and bigger than "loads twice" — **the edit page's second request
+fails because the record cannot be fetched by the id the API returns for it**.
+For the six imported sample records (bylaws, policies, the resolution) the list
+gives the id `noise-ordinance`, but opening the record returns
+`id: record-1723248000000` (the id written in the file), and that id
+answers 404. The edit form then uses the returned id for everything else, so an
+autosave would be treated as a brand-new draft rather than an edit of the
+published record. Session records and records created in the UI are not affected
+(their two ids agree). This is the same question as your "slug versus id" item;
+which id is the real one is the maintainer's call, so it is logged as a decision
+and **please do not save edits to those six sample records** until it is
+settled.
+
+- **B11-10** — as `test-clerk` at 500 px, open the edit page of a session record
+  you created (not a sample bylaw). PASS if the breadcrumb for a published one
+  reads Accueil > Tous les documents > type > record, and the page does not
+  scroll sideways. Do not type in the editor.

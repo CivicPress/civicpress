@@ -3014,9 +3014,22 @@ configured microphone and completed). Not yet merged to the device repo's
       literal: admin page headings (setup, configuration, users), configuration
       toasts, status-transition dialog, "Show popup" aria-labels, RecordForm
       lock notice, UserForm "Select Record Statuses".
-- [ ] **Record edit page** loads the record twice (the second, by id, 404s),
-      shows a "Drafts" breadcrumb for a published record, and scrolls sideways
-      at 500 px.
+- [x] **Record edit page** breadcrumb ("Drafts" for a published record) and
+      sideways scroll at 500 px — FIXED 2026-12-13.
+- [ ] **Decision (data integrity): a record read returns an id it cannot be
+      fetched by.** The indexer keys a file-imported record by its slug
+      (`entry.slug || file name`, `indexing-service.ts` `syncToDatabase`), while
+      `RecordManager.getRecord` returns the id parsed from the file's
+      frontmatter. For the six sample records these differ (`noise-ordinance` vs
+      `record-1723248000000`): list and read disagree,
+      `GET /records/<returned id>` is 404, and the edit form saves its draft
+      under the returned id, which the API treats as a _new_ draft ("Title and
+      type are required for new drafts" on an empty body) rather than an edit of
+      the published record. Records created through the API or the appliance are
+      unaffected. Options: (a) the read returns the id it was looked up by; (b)
+      the indexer keys by the frontmatter id and slugs become an alias; either
+      way existing rows or files need a one-time reconciliation. Until decided,
+      editing imported records in the UI is unsafe.
 - [ ] **Reset-password** shows the form for a bad token; **verify-email**
       repeats its failure message and offers "back to profile" when signed out.
 - [ ] **`settings/users/[username]` and `settings/configuration/[file]`** are
