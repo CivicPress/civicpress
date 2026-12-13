@@ -1203,3 +1203,20 @@ settled.
   you created (not a sample bylaw). PASS if the breadcrumb for a published one
   reads Accueil > Tous les documents > type > record, and the page does not
   scroll sideways. Do not type in the editor.
+
+## Build session update 25 — verify-email page; reset-password logged
+
+- **Verify-email with a bad link** — the failure is said once, followed by what
+  to do ("Ce lien de vérification est invalide ou a expiré. Demandez-en un
+  nouveau à partir de votre profil."). A signed-out visitor gets "Retour à la
+  connexion" instead of "Retour au profil".
+- **Reset-password with a bad token** — not changed. Checking the token when the
+  page opens needs a new endpoint that tells an anonymous caller whether a reset
+  token is valid; that is a security trade-off for the maintainer, so it is
+  logged as a decision.
+
+- **B11-11** — signed out, in French, open `/auth/verify-email?token=x`. PASS if
+  "Échec de la vérification" appears once, the line under it explains the link
+  is invalid or expired, and the button reads "Retour à la connexion". (New
+  wording needs the dev server restarted to show; if you see a raw key, tell
+  me.)

@@ -35,6 +35,7 @@
     "noGeographyMatch": "Aucun fichier géographique ne correspond à vos filtres",
     "geographyLoadFailed": "Échec du chargement des fichiers géographiques",
     "geographyFileLoadFailed": "Échec du chargement du fichier géographique",
+    "verifyEmailLinkBad": "Ce lien de vérification est invalide ou a expiré. Demandez-en un nouveau à partir de votre profil.",
     "verifyEmailHelp": "Un problème ? Communiquez avec le soutien ou vérifiez vos courriels pour le lien de vérification le plus récent.",
     "verifyEmailResendFailed": "L’envoi d’un nouveau courriel de vérification a échoué",
     "loadingMoreRecords": "Chargement d’autres documents...",

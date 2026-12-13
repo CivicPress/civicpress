@@ -35,6 +35,7 @@
     "noGeographyMatch": "No geography files match your filters",
     "geographyLoadFailed": "Failed to load geography files",
     "geographyFileLoadFailed": "Failed to load geography file",
+    "verifyEmailLinkBad": "This verification link is invalid or has expired. Request a new one from your profile.",
     "verifyEmailHelp": "Having trouble? Contact support or check your email for the latest verification link.",
     "verifyEmailResendFailed": "Failed to request a new verification email",
     "loadingMoreRecords": "Loading more records...",

@@ -3030,8 +3030,12 @@ configured microphone and completed). Not yet merged to the device repo's
       the indexer keys by the frontmatter id and slugs become an alias; either
       way existing rows or files need a one-time reconciliation. Until decided,
       editing imported records in the UI is unsafe.
-- [ ] **Reset-password** shows the form for a bad token; **verify-email**
-      repeats its failure message and offers "back to profile" when signed out.
+- [x] **Verify-email** repeated its failure message and offered "back to
+      profile" when signed out — FIXED 2026-12-13.
+- [ ] **Decision: reset-password shows the form for a bad token.** Checking on
+      load needs an endpoint that tells an anonymous caller whether a reset
+      token is valid (a small oracle, and one more thing to rate-limit). Today
+      the answer comes only on submit.
 - [ ] **`settings/users/[username]` and `settings/configuration/[file]`** are
       guarded only by sign-in; one redirects silently, one with a toast.
 - [ ] **Unauthenticated compute endpoints** `/geography/validate` and
