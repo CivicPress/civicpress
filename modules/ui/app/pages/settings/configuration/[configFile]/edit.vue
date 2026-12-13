@@ -16,14 +16,14 @@
             :loading="saving"
             :disabled="!hasChanges"
           >
-            Save Changes
+            {{ t('settings.configuration.edit.save') }}
           </UButton>
           <UButton
             @click="resetToOriginal"
             variant="outline"
             :disabled="!hasChanges"
           >
-            Reset
+            {{ t('settings.configuration.edit.reset') }}
           </UButton>
         </template>
       </UDashboardNavbar>
@@ -44,9 +44,11 @@
                     class="w-6 h-6 text-primary-500"
                   />
                   <div>
-                    <h3 class="text-lg font-semibold">Configuration Fields</h3>
+                    <h3 class="text-lg font-semibold">
+                      {{ t('settings.configuration.edit.fields') }}
+                    </h3>
                     <p class="text-sm text-gray-600 dark:text-gray-400">
-                      Edit configuration values below
+                      {{ t('settings.configuration.edit.fieldsDesc') }}
                     </p>
                   </div>
                 </div>
@@ -62,7 +64,7 @@
                   class="w-8 h-8 text-primary-500 animate-spin mx-auto mb-4"
                 />
                 <p class="text-gray-600 dark:text-gray-400">
-                  Loading configuration...
+                  {{ t('settings.configuration.edit.loading') }}
                 </p>
               </div>
             </div>
@@ -75,12 +77,12 @@
               <h3
                 class="text-lg font-semibold text-red-700 dark:text-red-300 mb-2"
               >
-                Configuration Error
+                {{ t('settings.configuration.edit.errorTitle') }}
               </h3>
               <p class="text-gray-600 dark:text-gray-400 mb-4">{{ error }}</p>
-              <UButton @click="loadConfiguration" variant="outline"
-                >Retry</UButton
-              >
+              <UButton @click="loadConfiguration" variant="outline">
+                {{ t('common.retry') }}
+              </UButton>
             </div>
 
             <div v-else-if="configMetadata" class="space-y-8">
@@ -107,7 +109,11 @@
                                 >
                                   {{
                                     field.description ||
-                                    `Manage ${formatFieldLabel(String(key)).toLowerCase()}`
+                                    t('settings.configuration.edit.manage', {
+                                      name: formatFieldLabel(
+                                        String(key)
+                                      ).toLowerCase(),
+                                    })
                                   }}
                                 </p>
                               </div>
@@ -123,7 +129,14 @@
                             :key="String(nestedKey)"
                             class="border-l-4 border-primary-200 pl-4"
                           >
+                            <!-- A single field carries its own label; the
+                                 heading is for a group of sub-fields. -->
                             <h5
+                              v-if="
+                                nestedField !== null &&
+                                typeof nestedField === 'object' &&
+                                !isMetadataField(nestedField)
+                              "
                               class="font-medium text-gray-900 dark:text-white mb-3"
                             >
                               {{ formatFieldLabel(String(nestedKey)) }}
@@ -134,6 +147,24 @@
                                 v-if="isMetadataField(nestedField)"
                                 :field-key="`${String(key)}.${String(nestedKey)}`"
                                 :field="nestedField"
+                                :value="
+                                  getSecondLevelValue(
+                                    String(key),
+                                    String(nestedKey)
+                                  )
+                                "
+                                @update="updateSecondLevelFieldValue"
+                              />
+
+                              <!-- A plain value, or an unset one, in a legacy
+                                   file (e.g. social.twitter: null) -->
+                              <ConfigurationField
+                                v-else-if="
+                                  nestedField === null ||
+                                  typeof nestedField !== 'object'
+                                "
+                                :field-key="`${String(key)}.${String(nestedKey)}`"
+                                :field="null"
                                 :value="
                                   getSecondLevelValue(
                                     String(key),
@@ -230,7 +261,7 @@
                   <div v-else>
                     <ConfigurationField
                       :field-key="String(key)"
-                      :field="field"
+                      :field="field ?? null"
                       :value="getTopLevelValue(String(key))"
                       @update="updateFieldValue"
                     />
@@ -241,7 +272,7 @@
 
             <div v-else-if="ready" class="text-center py-12">
               <p class="text-gray-600 dark:text-gray-400">
-                No configuration metadata available
+                {{ t('settings.configuration.edit.noMetadata') }}
               </p>
             </div>
           </template>
@@ -270,6 +301,7 @@ definePageMeta({
 });
 
 const authStore = useAuthStore();
+const { t } = useI18n();
 const ready = computed(() => authStore.isInitialized);
 const route = useRoute();
 
@@ -293,26 +325,29 @@ const config = ref<any>({});
 
 // Computed properties
 const configTitle = computed(
-  () => configMetadata.value?._metadata?.name || 'Configuration'
+  () =>
+    configMetadata.value?._metadata?.name ||
+    route.params.configFile ||
+    t('settings.configuration.title')
 );
 const configDescription = computed(
   () =>
     configMetadata.value?._metadata?.description ||
-    'Manage system configuration'
+    t('settings.configuration.edit.description')
 );
 
 // Breadcrumb navigation
 const breadcrumbItems = computed(() => [
   {
-    label: 'Home',
+    label: t('common.home'),
     to: '/',
   },
   {
-    label: 'Settings',
+    label: t('settings.title'),
     to: '/settings',
   },
   {
-    label: 'Configuration',
+    label: t('settings.configuration.title'),
     to: '/settings/configuration',
   },
   {
@@ -337,7 +372,7 @@ const loadConfiguration = async () => {
     if (metadataResponse.success && metadataResponse.data) {
       configMetadata.value = metadataResponse.data;
     } else {
-      throw new Error('Failed to load configuration metadata');
+      throw new Error(t('settings.configuration.edit.loadFailed'));
     }
 
     // Load configuration data
@@ -349,12 +384,16 @@ const loadConfiguration = async () => {
       config.value = JSON.parse(JSON.stringify(response.data));
     } else {
       throw new Error(
-        extractErrorMessage(response) || `Failed to load ${configFile.value} configuration`
+        extractErrorMessage(response) ||
+          t('settings.configuration.edit.loadFailed')
       );
     }
   } catch (err: unknown) {
     console.error(`Failed to load ${configFile.value} configuration:`, err);
-    error.value = errorMessage(err, 'Failed to load configuration');
+    error.value = errorMessage(
+      err,
+      t('settings.configuration.edit.loadFailed')
+    );
   } finally {
     loading.value = false;
   }
@@ -393,12 +432,12 @@ const getTopLevelValue = (key: string) => {
 // USwitch, ...) each expecting a different `AcceptableValue`; `unknown`
 // would force a per-binding cast for no real safety win — same pattern as
 // ConfigurationField.vue's `value` prop.
- 
+
 const getNestedValue = (
   sectionKey: string,
   nestedKey: string,
   subKey: string
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
 ): any => {
   const cfg = config.value?.[sectionKey]?.[nestedKey]?.[subKey];
   if (cfg !== undefined) return normalizeValue(cfg);
@@ -465,8 +504,10 @@ const validateConfiguration = async (): Promise<boolean> => {
       const isValid = response.data.valid === true;
       if (!isValid && response.data.errors && response.data.errors.length > 0) {
         useToast().add({
-          title: 'Validation warning',
-          description: `Configuration has issues: ${response.data.errors[0]}`,
+          title: t('settings.configuration.edit.validationWarning'),
+          description: t('settings.configuration.edit.validationIssues', {
+            issue: response.data.errors[0],
+          }),
           color: 'neutral',
         });
       }
@@ -506,18 +547,26 @@ const saveConfiguration = async () => {
       await validateConfiguration();
 
       useToast().add({
-        title: 'Success',
-        description: `${configTitle.value} configuration saved successfully`,
+        title: t('common.success'),
+        description: t('settings.configuration.edit.saved', {
+          name: configTitle.value,
+        }),
         color: 'primary',
       });
     } else {
-      throw new Error(extractErrorMessage(response) || 'Failed to save configuration');
+      throw new Error(
+        extractErrorMessage(response) ||
+          t('settings.configuration.edit.saveFailedGeneric')
+      );
     }
   } catch (err: unknown) {
     console.error('Failed to save configuration:', err);
     useToast().add({
-      title: 'Error',
-      description: `Failed to save ${configTitle.value} configuration: ${errorMessage(err)}`,
+      title: t('common.error'),
+      description: t('settings.configuration.edit.saveFailed', {
+        name: configTitle.value,
+        reason: errorMessage(err),
+      }),
       color: 'error',
     });
   } finally {

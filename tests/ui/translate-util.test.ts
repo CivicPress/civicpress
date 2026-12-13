@@ -95,6 +95,16 @@ describe('messages moved out of the code', () => {
         "'Import failed'",
         "label: 'Home'",
       ],
+      'pages/settings/configuration/[configFile]/edit.vue': [
+        'Save Changes',
+        'Configuration Fields',
+        "label: 'Home'",
+        "title: 'Success'",
+      ],
+      'components/ConfigurationField.vue': [
+        'Unsupported or missing',
+        "'Enter email address'",
+      ],
       'pages/settings/setup.vue': [
         'Setup Wizard',
         'Create from defaults',
@@ -121,6 +131,8 @@ describe('messages moved out of the code', () => {
       'pages/settings/storage/index.vue',
       'pages/settings/configuration/index.vue',
       'pages/settings/setup.vue',
+      'pages/settings/configuration/[configFile]/edit.vue',
+      'components/ConfigurationField.vue',
     ]) {
       const src = readFileSync(
         resolve(__dirname, '../../modules/ui/app', f),

@@ -3091,10 +3091,10 @@ configured microphone and completed). Not yet merged to the device repo's
       the real slots). Found by the browser session as admin.
 - [x] "1 fichiers" on the record page; setup breadcrumb wording — FIXED
       2026-12-13.
-- [ ] **Configuration edit page** (`/settings/configuration/<file>/edit`): ten
-      org fields render "Unsupported or missing field definition" (website,
-      repo_url, email, phone, logo, favicon, banner, description, tagline,
-      mission); every label appears twice; all English.
+- [x] **Configuration edit page**: unset values in a plain-format file were
+      shown as "Unsupported or missing field definition" (ten org fields and the
+      four social ones had no input); labels doubled; English — FIXED
+      2026-12-13.
 - [ ] **Raw YAML page and user edit card header** are English.
 - [ ] **Activity page**: US date format in French; filter row overflows at 800
       px; raw server values ("success", "api_access").

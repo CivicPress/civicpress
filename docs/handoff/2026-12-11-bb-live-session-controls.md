@@ -1577,3 +1577,23 @@ camera names comes from the appliance's device string; logged.
   statut" shows and the dialog opens in French. Changing that record to
   "Proposé" and back is fine if the workflow allows the way back; say what you
   did.
+
+## Build session update 38 — configuration edit page
+
+- **The ten fields that could not be edited** (website, email, phone, logo, …)
+  are text fields now. Cause: this instance's file is in the plain format, where
+  an unset value is empty, and the form took "empty" for "no such field". The
+  four social fields had the same problem (a heading with no input).
+- **Labels appear once** (the heading above each field is gone; "required" is
+  shown on the label).
+- **The page is translated** (title falls back to the file name, buttons,
+  breadcrumb, headings, messages, hints, placeholders). Field names stay as they
+  are in the file ("Website", "City").
+
+Checked here in French as an admin: no "Unsupported", no English page text,
+typing in Website enables "Enregistrer les modifications". I did not save.
+
+- **B15-2** — as `ui-admin`, `/settings/configuration/org-config/edit`: PASS if
+  every field has an input, each label shows once, and the page text is French.
+  Saving a harmless value (for example a tagline) and reloading is welcome; say
+  what you changed.

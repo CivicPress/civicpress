@@ -950,6 +950,33 @@
     "profile": "Profil",
     "profileDescription": "Gérer les paramètres de votre compte",
     "configuration": {
+      "edit": {
+        "save": "Enregistrer les modifications",
+        "reset": "Réinitialiser",
+        "fields": "Champs de configuration",
+        "fieldsDesc": "Modifiez les valeurs de configuration ci-dessous",
+        "loading": "Chargement de la configuration...",
+        "errorTitle": "Erreur de configuration",
+        "manage": "Gérer {name}",
+        "noMetadata": "Aucune métadonnée de configuration disponible",
+        "description": "Gérer la configuration du système",
+        "loadFailed": "Échec du chargement de la configuration",
+        "validationWarning": "Avertissement de validation",
+        "validationIssues": "La configuration présente des problèmes : {issue}",
+        "saved": "Configuration {name} enregistrée",
+        "saveFailedGeneric": "Échec de l’enregistrement de la configuration",
+        "saveFailed": "Échec de l’enregistrement de la configuration {name} : {reason}"
+      },
+      "field": {
+        "unsupported": "Définition de champ manquante ou non prise en charge : {key}",
+        "invalidJson": "JSON invalide — les modifications ne seront pas enregistrées tant qu’il n’est pas corrigé",
+        "enterEmail": "Saisissez une adresse courriel",
+        "enterDescription": "Saisissez une description...",
+        "enter": "Saisissez {label}",
+        "hintUrl": "Incluez https:// pour les liens externes",
+        "hintEmail": "Saisissez une adresse courriel valide",
+        "hintPhone": "Incluez l’indicatif du pays pour l’international"
+      },
       "title": "Configuration",
       "saved": "Enregistré",
       "configurationSaved": "Configuration enregistrée",

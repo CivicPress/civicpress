@@ -950,6 +950,33 @@
     "profile": "Profile",
     "profileDescription": "Manage your account settings",
     "configuration": {
+      "edit": {
+        "save": "Save Changes",
+        "reset": "Reset",
+        "fields": "Configuration Fields",
+        "fieldsDesc": "Edit configuration values below",
+        "loading": "Loading configuration...",
+        "errorTitle": "Configuration Error",
+        "manage": "Manage {name}",
+        "noMetadata": "No configuration metadata available",
+        "description": "Manage system configuration",
+        "loadFailed": "Failed to load configuration",
+        "validationWarning": "Validation warning",
+        "validationIssues": "Configuration has issues: {issue}",
+        "saved": "{name} configuration saved successfully",
+        "saveFailedGeneric": "Failed to save configuration",
+        "saveFailed": "Failed to save {name} configuration: {reason}"
+      },
+      "field": {
+        "unsupported": "Unsupported or missing field definition: {key}",
+        "invalidJson": "Invalid JSON — changes not saved until fixed",
+        "enterEmail": "Enter email address",
+        "enterDescription": "Enter description...",
+        "enter": "Enter {label}",
+        "hintUrl": "Include https:// for external links",
+        "hintEmail": "Enter a valid email address",
+        "hintPhone": "Include country code if international"
+      },
       "title": "Configuration",
       "saved": "Saved",
       "configurationSaved": "Configuration saved",

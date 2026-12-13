@@ -1,21 +1,8 @@
 <template>
-  <div v-if="field" class="border rounded-lg p-6 bg-white dark:bg-gray-800">
-    <div class="flex items-start justify-between mb-4">
-      <div class="flex-1">
-        <h4 class="text-lg font-medium text-gray-900 dark:text-white mb-1">
-          {{ fieldLabel }}
-        </h4>
-        <p
-          v-if="meta.description"
-          class="text-sm text-gray-600 dark:text-gray-400"
-        >
-          {{ meta.description }}
-        </p>
-      </div>
-      <UBadge v-if="meta.required" color="error" variant="soft" size="sm">
-        Required
-      </UBadge>
-    </div>
+  <div
+    v-if="field !== undefined"
+    class="border rounded-lg p-6 bg-white dark:bg-gray-800"
+  >
     <!-- Dynamic form field based on type -->
     <div class="space-y-4">
       <!-- Object / array value (e.g. a credentials block): edit as JSON so it
@@ -24,6 +11,7 @@
         v-if="isObjectValue"
         :label="fieldLabel"
         :description="meta.description"
+        :required="meta.required"
       >
         <UTextarea
           :model-value="jsonText"
@@ -41,6 +29,7 @@
         v-else-if="fieldType === 'string'"
         :label="fieldLabel"
         :description="meta.description"
+        :required="meta.required"
       >
         <UInput
           :model-value="value"
@@ -55,6 +44,7 @@
         v-else-if="fieldType === 'textarea'"
         :label="fieldLabel"
         :description="meta.description"
+        :required="meta.required"
       >
         <UTextarea
           :model-value="value"
@@ -69,6 +59,7 @@
         v-else-if="fieldType === 'number'"
         :label="fieldLabel"
         :description="meta.description"
+        :required="meta.required"
       >
         <UInput
           :model-value="value"
@@ -83,6 +74,7 @@
         v-else-if="fieldType === 'boolean'"
         :label="fieldLabel"
         :description="meta.description"
+        :required="meta.required"
       >
         <UCheckbox :model-value="value" @update:model-value="updateValue" />
       </UFormField>
@@ -92,6 +84,7 @@
         v-else-if="fieldType === 'array'"
         :label="fieldLabel"
         :description="meta.description"
+        :required="meta.required"
       >
         <USelect
           :model-value="value"
@@ -106,6 +99,7 @@
         v-else-if="fieldType === 'url'"
         :label="fieldLabel"
         :description="meta.description"
+        :required="meta.required"
       >
         <UInput
           :model-value="value"
@@ -120,6 +114,7 @@
         v-else-if="fieldType === 'email'"
         :label="fieldLabel"
         :description="meta.description"
+        :required="meta.required"
       >
         <UInput
           :model-value="value"
@@ -134,6 +129,7 @@
         v-else-if="fieldType === 'phone'"
         :label="fieldLabel"
         :description="meta.description"
+        :required="meta.required"
       >
         <UInput
           :model-value="value"
@@ -144,7 +140,12 @@
       </UFormField>
 
       <!-- Default to string input -->
-      <UFormField v-else :label="fieldLabel" :description="meta.description">
+      <UFormField
+        v-else
+        :label="fieldLabel"
+        :description="meta.description"
+        :required="meta.required"
+      >
         <UInput
           :model-value="value"
           :placeholder="getPlaceholder(field)"
@@ -163,7 +164,7 @@
   </div>
   <div v-else class="border rounded-lg p-6 bg-white dark:bg-gray-800">
     <p class="text-sm text-gray-600 dark:text-gray-400">
-      Unsupported or missing field definition: {{ fieldKey }}
+      {{ t('settings.configuration.field.unsupported', { key: fieldKey }) }}
     </p>
   </div>
 </template>
@@ -186,7 +187,8 @@ interface ConfigField {
 
 interface Props {
   fieldKey: string;
-  field: ConfigField;
+  // `null` is an unset value in a plain (legacy) file: an empty text field.
+  field: ConfigField | null;
   // Loose: configs are dynamic YAML; the template binds `value` to many
   // Nuxt UI inputs (UInput, UTextarea, USwitch, USelect, ...) each
   // expecting a different `AcceptableValue` type. `unknown` would force
@@ -196,6 +198,7 @@ interface Props {
 }
 
 const props = defineProps<Props>();
+const { t } = useI18n();
 const emit = defineEmits<{
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- mirrors `value` typing
   update: [key: string, value: any];
@@ -203,8 +206,8 @@ const emit = defineEmits<{
 
 // Computed properties
 const fieldLabel = computed(() => {
-  // Convert snake_case to Title Case
-  return props.fieldKey
+  // Convert snake_case to Title Case (the last part of a dotted key)
+  return (props.fieldKey.split('.').pop() || props.fieldKey)
     .split('_')
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
     .join(' ');
@@ -250,31 +253,33 @@ const updateJson = (text: any) => {
     jsonError.value = '';
     emit('update', props.fieldKey, parsed);
   } catch {
-    jsonError.value = 'Invalid JSON — changes not saved until fixed';
+    jsonError.value = t('settings.configuration.field.invalidJson');
   }
 };
 
 // Helper functions
-const getPlaceholder = (field: ConfigField) => {
-  if (field.placeholder) return field.placeholder;
+const getPlaceholder = (field: ConfigField | null) => {
+  if (field?.placeholder) return field.placeholder;
 
   // Generate placeholder based on field type
   switch (fieldType.value) {
     case 'email':
-      return 'Enter email address';
+      return t('settings.configuration.field.enterEmail');
     case 'url':
       return 'https://example.com';
     case 'phone':
       return '+1 (555) 123-4567';
     case 'textarea':
-      return 'Enter description...';
+      return t('settings.configuration.field.enterDescription');
     default:
-      return `Enter ${fieldLabel.value.toLowerCase()}`;
+      return t('settings.configuration.field.enter', {
+        label: fieldLabel.value.toLowerCase(),
+      });
   }
 };
 
-const getInputType = (field: ConfigField) => {
-  if (field.type && field.type.startsWith('string:')) {
+const getInputType = (field: ConfigField | null) => {
+  if (field?.type && field.type.startsWith('string:')) {
     const subtype = field.type.split(':')[1];
     switch (subtype) {
       case 'email':
@@ -290,8 +295,8 @@ const getInputType = (field: ConfigField) => {
   return 'text';
 };
 
-const getSelectOptions = (field: ConfigField) => {
-  if (field.options && Array.isArray(field.options)) {
+const getSelectOptions = (field: ConfigField | null) => {
+  if (field?.options && Array.isArray(field.options)) {
     return field.options.map((option) => ({
       label: option.label || String(option.value),
       value: option.value,
@@ -300,17 +305,17 @@ const getSelectOptions = (field: ConfigField) => {
   return [];
 };
 
-const getFieldHint = (field: ConfigField) => {
-  if (field.hint) return field.hint;
+const getFieldHint = (field: ConfigField | null) => {
+  if (field?.hint) return field.hint;
 
   // Generate hints based on field type
   switch (fieldType.value) {
     case 'url':
-      return 'Include https:// for external links';
+      return t('settings.configuration.field.hintUrl');
     case 'email':
-      return 'Enter a valid email address';
+      return t('settings.configuration.field.hintEmail');
     case 'phone':
-      return 'Include country code if international';
+      return t('settings.configuration.field.hintPhone');
     default:
       return null;
   }
