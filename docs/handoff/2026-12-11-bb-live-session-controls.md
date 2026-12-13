@@ -1249,3 +1249,17 @@ could not open that panel headlessly, so this one needs your eyes:
 
 Still English: the admin pages (setup, configuration index and its validate /
 export / import toasts) and one error title in the user form.
+
+## Build session update 28 — configuration index page translated
+
+`/settings/configuration` (admin only) is now translated: title, breadcrumb,
+headings, buttons, the validation results and the validate / export / import
+messages. Checked here in French as an admin: headings in French, "Valider la
+configuration" answers "Toutes les configurations sont valides".
+
+Known leftover: the names of the configuration files in the list ("User Roles &
+Permissions", "Workflow & Status Management", …) come from the server, not the
+page, and are still English. Logged.
+
+Still English: the setup page (`/settings/setup`) and one error title in the
+user form.

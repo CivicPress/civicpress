@@ -3008,12 +3008,14 @@ configured microphone and completed). Not yet merged to the device repo's
       role that may only see sessions. Still open: Storage is linked from
       Settings for roles that cannot use it (which permission the config
       endpoint should need is a Decision).
-- [ ] **Remaining hard-coded English** — about thirty moved to the translation
-      files on 2026-12-13 (store toasts, record page, Drafts, geography, media
-      player, verify-email; `translate()` for code outside components). Still
-      literal: admin page headings (setup, configuration, users), configuration
-      toasts, "Show popup" aria-labels, RecordForm lock notice, UserForm "Select
-      Record Statuses".
+- [ ] **Remaining hard-coded English** — moved to the translation files on
+      2026-12-13: store toasts, record page, Drafts, geography, media player,
+      verify-email, user detail page, status-change control, configuration index
+      page (`translate()` for code outside components). Still literal:
+      `/settings/setup`, one error title in UserForm, "Show popup" aria-labels,
+      RecordForm lock notice. Separate: configuration file names and
+      descriptions in the list come from the API in English (`/config/list`), so
+      translating them needs keys on the server side or a name map in the UI.
 - [x] **Record edit page** breadcrumb ("Drafts" for a published record) and
       sideways scroll at 500 px — FIXED 2026-12-13.
 - [ ] **Decision (data integrity): a record read returns an id it cannot be

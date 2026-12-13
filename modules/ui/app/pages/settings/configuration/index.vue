@@ -3,11 +3,12 @@
     <template #header>
       <UDashboardNavbar>
         <template #title>
-          <h1 class="text-2xl font-semibold">Configurations</h1>
+          <h1 class="text-2xl font-semibold">
+            {{ t('settings.configuration.index.title') }}
+          </h1>
         </template>
         <template #description>
-          Manage system settings, roles, workflows, and organization
-          configuration
+          {{ t('settings.configuration.index.description') }}
         </template>
       </UDashboardNavbar>
     </template>
@@ -19,9 +20,11 @@
       <div class="grid gap-6 mt-8">
         <UCard>
           <template #header>
-            <h3 class="text-lg font-semibold">Available Configurations</h3>
+            <h3 class="text-lg font-semibold">
+              {{ t('settings.configuration.index.available') }}
+            </h3>
             <p class="text-sm text-gray-600 dark:text-gray-400">
-              Loaded dynamically from the configuration service
+              {{ t('settings.configuration.index.availableDesc') }}
             </p>
           </template>
 
@@ -29,7 +32,7 @@
             v-if="!ready || loading"
             class="py-8 text-center text-sm text-gray-600 dark:text-gray-400"
           >
-            Loading configurations…
+            {{ t('settings.configuration.index.loading') }}
           </div>
           <div
             v-else-if="error"
@@ -55,13 +58,13 @@
                     <UButton
                       :to="`/settings/configuration/${cfg.file}/edit`"
                       size="sm"
-                      >Edit
+                      >{{ t('settings.configuration.index.edit') }}
                     </UButton>
                     <UButton
                       :to="`/settings/configuration/${cfg.file}/raw`"
                       variant="outline"
                       size="sm"
-                      >Edit Raw
+                      >{{ t('settings.configuration.index.editRaw') }}
                     </UButton>
                   </div>
                 </div>
@@ -73,9 +76,11 @@
         <!-- Configuration Status Section -->
         <UCard>
           <template #header>
-            <h3 class="text-lg font-semibold">Configuration Status</h3>
+            <h3 class="text-lg font-semibold">
+              {{ t('settings.configuration.index.status') }}
+            </h3>
             <p class="text-sm text-gray-600 dark:text-gray-400">
-              System health and configuration validation
+              {{ t('settings.configuration.index.statusDesc') }}
             </p>
           </template>
 
@@ -85,9 +90,11 @@
               <template #header>
                 <div class="flex items-center justify-between">
                   <div>
-                    <h4 class="font-medium">Configuration Validation</h4>
+                    <h4 class="font-medium">
+                      {{ t('settings.configuration.index.validation') }}
+                    </h4>
                     <p class="text-sm text-gray-600 dark:text-gray-400">
-                      Check for configuration errors and warnings
+                      {{ t('settings.configuration.index.validationDesc') }}
                     </p>
                   </div>
                   <UButton
@@ -96,7 +103,7 @@
                     size="sm"
                     :loading="validating"
                   >
-                    Validate Configuration
+                    {{ t('settings.configuration.index.validate') }}
                   </UButton>
                 </div>
               </template>
@@ -126,8 +133,7 @@
               </div>
               <div v-else class="text-sm text-gray-600 dark:text-gray-400">
                 <p>
-                  Click "Validate Configuration" to check for any configuration
-                  issues.
+                  {{ t('settings.configuration.index.validateHint') }}
                 </p>
               </div>
             </UCard>
@@ -137,9 +143,11 @@
               <template #header>
                 <div class="flex items-center justify-between">
                   <div>
-                    <h4 class="font-medium">Configuration Backup</h4>
+                    <h4 class="font-medium">
+                      {{ t('settings.configuration.index.backup') }}
+                    </h4>
                     <p class="text-sm text-gray-600 dark:text-gray-400">
-                      Export and import configuration files
+                      {{ t('settings.configuration.index.backupDesc') }}
                     </p>
                   </div>
                   <div class="flex gap-2">
@@ -148,22 +156,21 @@
                       variant="outline"
                       size="sm"
                     >
-                      Export All
+                      {{ t('settings.configuration.index.exportAll') }}
                     </UButton>
                     <UButton
                       @click="importConfiguration"
                       variant="outline"
                       size="sm"
                     >
-                      Import
+                      {{ t('settings.configuration.index.import') }}
                     </UButton>
                   </div>
                 </div>
               </template>
               <div class="text-sm text-gray-600 dark:text-gray-400">
                 <p>
-                  Export current configuration for backup or import
-                  configuration from another instance.
+                  {{ t('settings.configuration.index.backupHint') }}
                 </p>
               </div>
             </UCard>
@@ -187,6 +194,7 @@ definePageMeta({
 });
 
 const authStore = useAuthStore();
+const { t } = useI18n();
 const ready = computed(() => authStore.isInitialized);
 
 // Permission check via store
@@ -195,19 +203,19 @@ const canManageConfiguration = computed(() =>
 );
 
 // Breadcrumb navigation
-const breadcrumbItems = [
+const breadcrumbItems = computed(() => [
   {
-    label: 'Home',
+    label: t('common.home'),
     to: '/',
   },
   {
-    label: 'Settings',
+    label: t('settings.title'),
     to: '/settings',
   },
   {
-    label: 'Configuration',
+    label: t('settings.configuration.index.breadcrumb'),
   },
-];
+]);
 
 // Dynamic configuration list
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -226,12 +234,13 @@ const fetchConfigurations = async () => {
       configurations.value = response.data || [];
     } else {
       error.value =
-        extractErrorMessage(response) || 'Failed to load configurations';
+        extractErrorMessage(response) ||
+        t('settings.configuration.index.loadFailed');
     }
   } catch (err: unknown) {
     error.value =
       (err instanceof Error ? err.message : '') ||
-      'Failed to load configurations';
+      t('settings.configuration.index.loadFailed');
   } finally {
     loading.value = false;
   }
@@ -263,33 +272,35 @@ const validateConfiguration = async () => {
         status: result?.valid ? 'success' : 'error',
         title: `${type}`,
         message: result?.valid
-          ? 'Valid'
+          ? t('settings.configuration.index.valid')
           : Array.isArray(result?.errors) && result.errors.length
             ? result.errors[0]
-            : 'Invalid configuration',
+            : t('settings.configuration.index.invalid'),
       }));
       validationResults.value = items;
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const allValid = items.every((i: any) => i.status === 'success');
       useToast().add({
-        title: allValid ? 'All configurations valid' : 'Validation completed',
+        title: allValid
+          ? t('settings.configuration.index.allValid')
+          : t('settings.configuration.index.validationDone'),
         description: allValid
-          ? 'No issues found across all configuration files.'
-          : 'Some configurations have issues. See details below.',
+          ? t('settings.configuration.index.allValidDesc')
+          : t('settings.configuration.index.someInvalidDesc'),
         color: allValid ? 'primary' : 'neutral',
       });
     } else {
       validationResults.value = [
         {
           status: 'warning',
-          title: 'Configuration Validation',
-          message: 'Validation endpoint returned an unexpected response.',
+          title: t('settings.configuration.index.validation'),
+          message: t('settings.configuration.index.unexpected'),
         },
       ];
       useToast().add({
-        title: 'Validation error',
-        description: 'Unexpected response from validation endpoint.',
+        title: t('settings.configuration.index.validationError'),
+        description: t('settings.configuration.index.unexpected'),
         color: 'error',
       });
     }
@@ -299,14 +310,13 @@ const validateConfiguration = async () => {
     validationResults.value = [
       {
         status: 'warning',
-        title: 'Configuration Validation',
-        message:
-          'Unable to validate configuration files. API endpoint may not be available yet.',
+        title: t('settings.configuration.index.validation'),
+        message: t('settings.configuration.index.unavailable'),
       },
     ];
     useToast().add({
-      title: 'Validation failed',
-      description: 'Unable to validate configurations. Check server logs.',
+      title: t('settings.configuration.index.validationFailed'),
+      description: t('settings.configuration.index.validationFailedDesc'),
       color: 'error',
     });
   } finally {
@@ -343,7 +353,8 @@ const exportConfiguration = async () => {
 
     if (!response.success || !response.data) {
       throw new Error(
-        extractErrorMessage(response) || 'Configuration export failed'
+        extractErrorMessage(response) ||
+          t('settings.configuration.index.exportFailedDesc')
       );
     }
 
@@ -361,17 +372,19 @@ const exportConfiguration = async () => {
     URL.revokeObjectURL(url);
 
     useToast().add({
-      title: 'Configuration exported',
-      description: `Exported ${Object.keys(response.data.files).length} configuration files.`,
+      title: t('settings.configuration.index.exported'),
+      description: t('settings.configuration.index.exportedDesc', {
+        count: Object.keys(response.data.files).length,
+      }),
       color: 'primary',
     });
   } catch (err: unknown) {
     console.error('Configuration export failed:', err);
     useToast().add({
-      title: 'Export failed',
+      title: t('settings.configuration.index.exportFailed'),
       description:
         (err instanceof Error ? err.message : '') ||
-        'Could not export configuration.',
+        t('settings.configuration.index.exportFailedDesc'),
       color: 'error',
     });
   }
@@ -393,24 +406,29 @@ const applyConfigBundle = async (files: Record<string, string>) => {
 
     if (!response.success || !response.data) {
       throw new Error(
-        extractErrorMessage(response) || 'Configuration import failed'
+        extractErrorMessage(response) ||
+          t('settings.configuration.index.importFailedDesc')
       );
     }
 
     const { applied, skipped, failed } = response.data;
     useToast().add({
-      title: 'Configuration imported',
-      description: `Applied ${applied}, skipped ${skipped}, failed ${failed}.`,
+      title: t('settings.configuration.index.imported'),
+      description: t('settings.configuration.index.importedDesc', {
+        applied,
+        skipped,
+        failed,
+      }),
       color: failed > 0 ? 'warning' : 'primary',
     });
     await fetchConfigurations();
   } catch (err: unknown) {
     console.error('Configuration import failed:', err);
     useToast().add({
-      title: 'Import failed',
+      title: t('settings.configuration.index.importFailed'),
       description:
         (err instanceof Error ? err.message : '') ||
-        'Could not import configuration.',
+        t('settings.configuration.index.importFailedDesc'),
       color: 'error',
     });
   }
@@ -435,15 +453,15 @@ const importConfiguration = async () => {
       // Accept a raw { files } bundle or the export envelope's `data`.
       files = parsed?.files ?? parsed?.data?.files;
       if (!files || typeof files !== 'object') {
-        throw new Error('Not a CivicPress configuration bundle');
+        throw new Error(t('settings.configuration.index.notABundle'));
       }
     } catch (err: unknown) {
       console.error('Configuration import failed:', err);
       useToast().add({
-        title: 'Import failed',
+        title: t('settings.configuration.index.importFailed'),
         description:
           (err instanceof Error ? err.message : '') ||
-          'That file is not a CivicPress configuration bundle.',
+          t('settings.configuration.index.notABundle'),
         color: 'error',
       });
       return;

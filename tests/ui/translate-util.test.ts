@@ -84,6 +84,13 @@ describe('messages moved out of the code', () => {
         'Confirm Change',
         'Failed to change status',
       ],
+      'pages/settings/configuration/index.vue': [
+        'Available Configurations</h3>',
+        'Validate Configuration',
+        "'Export failed'",
+        "'Import failed'",
+        "label: 'Home'",
+      ],
       'stores/auth.ts': ["'Login Failed'"],
       'stores/records.ts': ["'Search Failed'", "'Failed to Load Records'"],
     };
@@ -102,6 +109,7 @@ describe('messages moved out of the code', () => {
       'pages/settings/users/[username]/index.vue',
       'pages/auth/verify-email.vue',
       'pages/settings/storage/index.vue',
+      'pages/settings/configuration/index.vue',
     ]) {
       const src = readFileSync(
         resolve(__dirname, '../../modules/ui/app', f),
