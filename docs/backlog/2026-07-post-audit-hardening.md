@@ -3042,8 +3042,11 @@ configured microphone and completed). Not yet merged to the device repo's
 - [x] **`settings/users/[username]`** redirected silently and was in English —
       FIXED 2026-12-13 (message via `denyAccess`, page translated).
       `settings/configuration/[file]` only forwards to its guarded edit page.
-- [ ] **Unauthenticated compute endpoints** `/geography/validate` and
-      `/geography/presets/:key/apply`: check they are rate-limited.
+- [x] **Unauthenticated compute endpoints** `/geography/validate` and
+      `/geography/presets/:key/apply` — CHECKED 2026-12-13: both sit under the
+      API's global per-address limit (1000 requests per 15 minutes, `RateLimit`
+      headers present on the response). No stricter window of their own; none
+      added.
 - [ ] **Decision: record identity in the UI** — the `<h1>` and breadcrumb show
       the record id, the URL uses the slug for some types and the id for
       sessions, and the id in a slug URL gives 404.

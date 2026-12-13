@@ -1409,7 +1409,17 @@ exploration is welcome: anything that looks wrong, in any page or role.
 ## Browser results — B13-1
 
 - **B13-1 — pass.** As `test-clerk` on `/settings/users/test-clerk`, the
-  breadcrumb's "Gestion des utilisateurs" is a plain `<span>` (no link), no
-  link on the page points to `/settings/users`, and there is no "Retour aux
+  breadcrumb's "Gestion des utilisateurs" is a plain `<span>` (no link), no link
+  on the page points to `/settings/users`, and there is no "Retour aux
   utilisateurs" button.
 - **B12-7, B12-5 and B11-13 (dialog)** are still waiting for an admin login.
+
+## Build session update 33
+
+Thank you for B13-1. One audit item checked rather than changed: the two open
+geography endpoints (`/geography/validate`, `/geography/presets/:key/apply`) are
+under the API's global per-address rate limit, so nothing was added.
+
+My queue is empty apart from items waiting for the maintainer. If you explore
+further, the areas nobody has looked at yet are dark mode, keyboard-only use,
+and geography with real files.
