@@ -3080,3 +3080,8 @@ configured microphone and completed). Not yet merged to the device repo's
       is merged to appliance `develop` yet.
 - [x] **Inset corner fix verified on the box** 2026-12-13: configured
       bottom-left, recorded bottom-left (`fix/pip-position-ignored`).
+- [x] **Verified on the box** 2026-12-13: picture-in-picture listed once per
+      source listing; `get_status` answered; status reports public / in camera
+      through a switch and back. Not exercised: the start message when a
+      configured input is absent (needs an unplugged device), and the enrol
+      script's signing-key registration (needs a re-enrol).

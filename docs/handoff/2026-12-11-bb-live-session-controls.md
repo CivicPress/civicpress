@@ -1453,3 +1453,10 @@ and both cameras, a 20-second recording ("Inset corner check") has the inset in
 the bottom-left corner (seen in a frame of the file; the recorder's own command
 places it there). The box is back on its single camera afterwards. B14-2 and the
 three admin checks are still yours.
+
+## Build session update 36 — three more installed fixes checked on the box
+
+Checked from here, so B14-2 is done too: "Picture-in-Picture" is listed once on
+four source listings in a row; the box answers a status request; and its status
+says "public", then "in camera", then "public" as a recording is switched
+(session "Status visibility check"). Only the three admin checks remain for you.
