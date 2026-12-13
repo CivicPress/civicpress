@@ -76,6 +76,14 @@ describe('messages moved out of the code', () => {
         'Failed to load media<',
       ],
       'components/RecordList.vue': ['Loading more records...'],
+      'components/StatusTransitionControls.vue': [
+        'Confirm Status Change',
+        'Change status',
+        "You don't have permission",
+        'Workflow Validation',
+        'Confirm Change',
+        'Failed to change status',
+      ],
       'stores/auth.ts': ["'Login Failed'"],
       'stores/records.ts': ["'Search Failed'", "'Failed to Load Records'"],
     };
@@ -85,6 +93,26 @@ describe('messages moved out of the code', () => {
         'utf8'
       );
       for (const w of words) expect(src.includes(w), `${f}: ${w}`).toBe(false);
+    }
+  });
+
+  it('every key the status-change control and user page use exists in both languages', () => {
+    for (const f of [
+      'components/StatusTransitionControls.vue',
+      'pages/settings/users/[username]/index.vue',
+      'pages/auth/verify-email.vue',
+      'pages/settings/storage/index.vue',
+    ]) {
+      const src = readFileSync(
+        resolve(__dirname, '../../modules/ui/app', f),
+        'utf8'
+      );
+      const keys = [...src.matchAll(/\bt\(\s*'([\w.]+)'/g)].map((m) => m[1]!);
+      expect(keys.length, f).toBeGreaterThan(3);
+      for (const k of keys) {
+        expect(typeof get(en, k), `${f}: en ${k}`).toBe('string');
+        expect(typeof get(fr, k), `${f}: fr ${k}`).toBe('string');
+      }
     }
   });
 });

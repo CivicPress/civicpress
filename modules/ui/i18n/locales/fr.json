@@ -50,6 +50,24 @@
       "media": "Chargement du média..."
     }
   },
+  "statusChange": {
+    "failed": "Le changement de statut a échoué",
+    "transitionTo": "Passer à {status}",
+    "permissionRequired": "(autorisation requise)",
+    "change": "Changer le statut",
+    "loadingStatuses": "Chargement des statuts...",
+    "noPermission": "Vous n’avez pas l’autorisation de changer le statut du document.",
+    "confirmTitle": "Confirmer le changement de statut",
+    "confirmDescription": "Voulez-vous vraiment changer le statut du document ? La transition sera validée selon le flux de travail.",
+    "changeTo": "Changer le statut pour",
+    "questionMark": " ?",
+    "validationTitle": "Validation du flux de travail :",
+    "validationRules": "Le changement de statut sera validé selon les règles du flux de travail",
+    "validationLogged": "Toutes les transitions sont consignées avec le nom de l’utilisateur",
+    "validationHistory": "Le statut précédent sera conservé dans l’historique",
+    "confirm": "Confirmer le changement",
+    "current": "Actuel"
+  },
   "common": {
     "colon": "\u00a0:",
     "loading": "Chargement...",

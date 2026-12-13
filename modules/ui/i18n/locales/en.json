@@ -50,6 +50,24 @@
       "media": "Loading media..."
     }
   },
+  "statusChange": {
+    "failed": "Failed to change status",
+    "transitionTo": "Transition to {status}",
+    "permissionRequired": "(permission required)",
+    "change": "Change status",
+    "loadingStatuses": "Loading statuses...",
+    "noPermission": "You don't have permission to change record status.",
+    "confirmTitle": "Confirm Status Change",
+    "confirmDescription": "Are you sure you want to change the record status? This will validate the workflow transition.",
+    "changeTo": "Change status to",
+    "questionMark": "?",
+    "validationTitle": "Workflow Validation:",
+    "validationRules": "Status change will be validated against workflow rules",
+    "validationLogged": "All transitions are logged with user attribution",
+    "validationHistory": "Previous status will be preserved in history",
+    "confirm": "Confirm Change",
+    "current": "Current"
+  },
   "common": {
     "colon": ":",
     "loading": "Loading...",

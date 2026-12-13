@@ -1234,3 +1234,18 @@ settled.
   (PASS: sent to Settings with "Accès refusé"), then
   `/settings/users/test-clerk` (PASS: your own page, all in French, dates like
   "11 déc. 2026").
+
+## Build session update 27 — status-change control translated
+
+The record page's status control and its confirm dialog now come from the
+translation files ("Changer le statut", "Passer à …", "Confirmer le changement
+de statut", the three workflow notes, the no-permission line). Tests pass, but I
+could not open that panel headlessly, so this one needs your eyes:
+
+- **B11-13** — as `test-clerk` in French, on a record whose status you may
+  change, open the status panel and click a "Changer le statut" button. PASS if
+  the panel and the dialog are entirely in French. Cancel the dialog; do not
+  confirm. Also report what `test-observer` sees in that panel.
+
+Still English: the admin pages (setup, configuration index and its validate /
+export / import toasts) and one error title in the user form.

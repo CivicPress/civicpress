@@ -3012,8 +3012,8 @@ configured microphone and completed). Not yet merged to the device repo's
       files on 2026-12-13 (store toasts, record page, Drafts, geography, media
       player, verify-email; `translate()` for code outside components). Still
       literal: admin page headings (setup, configuration, users), configuration
-      toasts, status-transition dialog, "Show popup" aria-labels, RecordForm
-      lock notice, UserForm "Select Record Statuses".
+      toasts, "Show popup" aria-labels, RecordForm lock notice, UserForm "Select
+      Record Statuses".
 - [x] **Record edit page** breadcrumb ("Drafts" for a published record) and
       sideways scroll at 500 px — FIXED 2026-12-13.
 - [ ] **Decision (data integrity): a record read returns an id it cannot be
