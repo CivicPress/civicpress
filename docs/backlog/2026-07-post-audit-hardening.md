@@ -3097,8 +3097,9 @@ configured microphone and completed). Not yet merged to the device repo's
       2026-12-13.
 - [x] **Raw YAML page and user edit card header** were English — FIXED
       2026-12-13.
-- [ ] **Activity page**: US date format in French; filter row overflows at 800
-      px; raw server values ("success", "api_access").
+- [x] **Activity page**: US date format in French; filter row overflowed at 800
+      px; raw "success" badge — FIXED 2026-12-13. Action names and messages stay
+      as the server wrote them (audit data).
 - [ ] **BroadcastBox settings, small**: a revoked device still offers Sources
       and rename; rows start with "— ·" with no room; rename's Save is enabled
       before a change; after saving picture-in-picture the row does not show the

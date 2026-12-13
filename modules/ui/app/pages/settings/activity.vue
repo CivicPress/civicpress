@@ -24,7 +24,9 @@
 
       <UCard class="mt-6">
         <template #header>
-          <div class="flex items-center justify-between">
+          <div
+            class="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between"
+          >
             <div>
               <h3 class="font-medium">
                 {{ t('settings.activity.recentEntries') }}
@@ -33,7 +35,10 @@
                 {{ t('settings.activity.latestEvents', { count: limit }) }}
               </p>
             </div>
-            <div class="flex items-center gap-2">
+            <div
+              class="flex flex-wrap items-center gap-2"
+              data-testid="activity-filters"
+            >
               <USelect
                 v-model="filters.source"
                 :items="sourceOptions"
@@ -115,8 +120,9 @@
                     <UBadge
                       :color="item.outcome === 'success' ? 'primary' : 'error'"
                       variant="soft"
-                      >{{ item.outcome }}</UBadge
                     >
+                      {{ outcomeLabel(item.outcome) }}
+                    </UBadge>
                   </td>
                   <td class="py-2 pr-4 truncate max-w-[320px]">
                     {{ item.message || '' }}
@@ -155,7 +161,7 @@
 <script setup lang="ts">
 import SystemFooter from '~/components/SystemFooter.vue';
 import type { ApiResponse } from '~/utils/api-response';
-const { t } = useI18n();
+const { t, locale } = useI18n();
 
 definePageMeta({
   requiresAuth: true,
@@ -225,7 +231,22 @@ const load = async (goTo?: number) => {
   }
 };
 
-const formatTime = (ts: string) => new Date(ts).toLocaleString();
+// In the site language, with seconds (an audit trail wants them).
+const formatTime = (ts: string) => {
+  const date = new Date(ts);
+  return Number.isNaN(date.getTime())
+    ? ts
+    : date.toLocaleString(locale.value, {
+        dateStyle: 'medium',
+        timeStyle: 'medium',
+      });
+};
+// The server sends "success" / "failure" / "warning"; anything else is
+// shown as sent.
+const outcomeLabel = (outcome: string) =>
+  ['success', 'failure', 'warning'].includes(outcome)
+    ? t(`settings.activity.${outcome}`)
+    : outcome;
 const formatActor = (
   a:
     | { username?: string; id?: string | number; role?: string }

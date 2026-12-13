@@ -1681,3 +1681,18 @@ back.
 - **B15-4** — repeat the B15-2 save (a tagline), then open `/api/v1/info`: PASS
   if `data.organization.name` is the plain text "Civic Records". Put the file
   back as before.
+
+## Build session update 41 — activity page
+
+- Times follow the site language ("13 déc. 2026, 03:50:49").
+- The outcome badge is translated ("Succès", "Échec").
+- The filter row sits under the heading and wraps below 1280 px, so nothing is
+  cut off at 800 px (checked here: the filters end inside the card).
+
+Left as they are: the action names ("api_access") and the messages ("Access to
+GET …") are audit data written by the server; they are what an administrator
+searches for, and are logged with the other server-side text.
+
+- **B15-5** — as `ui-admin`, `/settings/activity` in French at 800 px: PASS if
+  the times are French, the badge reads "Succès", and the limit field and
+  "Appliquer" are fully visible.
