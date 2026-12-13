@@ -152,7 +152,34 @@ const onSourcesSaved = (confirmed: {
       pick(d.capabilities?.audioSourceObjects, confirmed.audio) ??
       d.activeSources?.audio,
   };
-  if (confirmed.pip) d.pipConfig = { configured: true, ...confirmed.pip };
+  d.pipConfig = confirmed.pip
+    ? { configured: true, ...confirmed.pip }
+    : { ...d.pipConfig, configured: false };
+};
+// A device that was revoked or retired is history: nothing to point a
+// camera at, nothing to rename.
+const isManageable = (d: BroadcastDevice) =>
+  d.status !== 'revoked' && d.status !== 'decommissioned';
+// What the device is set to record from, for its row. The appliance's own
+// names end with a colon ("Razer Kiyo Pro (usb-…):"); that is not shown.
+const sourceName = (src: CaptureSource | null | undefined) =>
+  (src?.name || src?.identifier || '').replace(/:\s*$/, '');
+const sourcesSummary = (d: BroadcastDevice) => {
+  if (!isManageable(d)) return '';
+  const byId = (id: string | null | undefined) =>
+    d.capabilities?.videoSourceObjects?.find((s) => s.identifier === id) ??
+    (id ? { identifier: id } : null);
+  const pip = d.pipConfig;
+  const video =
+    pip?.configured && pip.mainSource && pip.pipSource
+      ? t('settings.broadcastBox.sources.rowPip', {
+          main: sourceName(byId(pip.mainSource)),
+          inset: sourceName(byId(pip.pipSource)),
+        })
+      : sourceName(d.activeSources?.video);
+  return [video, sourceName(d.activeSources?.audio)]
+    .filter(Boolean)
+    .join(' · ');
 };
 const openSources = (d: BroadcastDevice) => {
   sourcesDeviceId.value = d.id;
@@ -175,9 +202,18 @@ const openEdit = (d: BroadcastDevice) => {
   editError.value = '';
   editOpen.value = true;
 };
+// Nothing to save until the name or the room differs from what is stored.
+const editChanged = computed(() => {
+  const d = devices.value.find((x) => x.id === editId.value);
+  return (
+    !!d &&
+    (editName.value.trim() !== d.name ||
+      editRoom.value.trim() !== (d.roomLocation ?? ''))
+  );
+});
 const submitEdit = async () => {
   const name = editName.value.trim();
-  if (!editId.value || !name || editBusy.value) return;
+  if (!editId.value || !name || editBusy.value || !editChanged.value) return;
   editBusy.value = true;
   editError.value = '';
   try {
@@ -416,9 +452,18 @@ onMounted(refresh);
               <div>
                 <div class="font-medium">{{ d.name }}</div>
                 <div class="text-xs text-gray-500">
-                  {{ d.roomLocation || '—' }} ·
+                  <template v-if="d.roomLocation"
+                    >{{ d.roomLocation }} ·
+                  </template>
                   {{ t('settings.broadcastBox.lastSeen') }}
                   {{ formatDate(d.lastSeenAt) }}
+                </div>
+                <div
+                  v-if="sourcesSummary(d)"
+                  class="text-xs text-gray-500"
+                  data-testid="device-sources"
+                >
+                  {{ sourcesSummary(d) }}
                 </div>
                 <div
                   v-if="live[d.id]"
@@ -467,7 +512,7 @@ onMounted(refresh);
               </div>
               <div class="flex items-center gap-2">
                 <UButton
-                  v-if="canManageDevices"
+                  v-if="canManageDevices && isManageable(d)"
                   size="xs"
                   color="neutral"
                   variant="ghost"
@@ -477,7 +522,7 @@ onMounted(refresh);
                   @click="openEdit(d)"
                 />
                 <UButton
-                  v-if="canManageDevices"
+                  v-if="canManageDevices && isManageable(d)"
                   size="xs"
                   color="neutral"
                   variant="soft"
@@ -699,7 +744,7 @@ onMounted(refresh);
               <UButton
                 color="primary"
                 :loading="editBusy"
-                :disabled="!editName.trim()"
+                :disabled="!editName.trim() || !editChanged"
                 data-testid="edit-device-save"
                 @click="submitEdit"
               >

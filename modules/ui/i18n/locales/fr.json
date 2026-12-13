@@ -879,6 +879,7 @@
         "metrics": "Processeur {cpu} % · Mémoire {memory} % · Disque {disk} %"
       },
       "sources": {
+        "rowPip": "{main} avec {inset} en médaillon",
         "button": "Sources",
         "title": "Caméra et microphone",
         "camera": "Caméra",

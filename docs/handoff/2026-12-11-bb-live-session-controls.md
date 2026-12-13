@@ -1696,3 +1696,22 @@ searches for, and are logged with the other server-side text.
 - **B15-5** — as `ui-admin`, `/settings/activity` in French at 800 px: PASS if
   the times are French, the badge reads "Succès", and the limit field and
   "Appliquer" are fully visible.
+
+## Build session update 42 — BroadcastBox settings, the small items
+
+All four from your admin run:
+
+- A **revoked** device no longer offers "Sources" or the rename pencil.
+- Rows no longer start with **"— ·"** when there is no room.
+- **Rename**: "Enregistrer" stays disabled until the name or the room changes.
+- **The row shows what the device records from**: "Razer Kiyo Pro
+  (usb-0000:00:14.0-7) · Pro [Razer Kiyo Pro]" (without the appliance's trailing
+  colon), or, with picture-in-picture, "… avec … en médaillon".
+
+Checked here in French as an admin, except the picture-in-picture wording on
+screen (tests only), which is yours:
+
+- **B15-6** — as `ui-admin`: set picture-in-picture (Razer full frame, USB3
+  inset), save. PASS if the row at once reads "Razer … avec USB3 Video en
+  médaillon · Pro [Razer Kiyo Pro]". Set the single camera back; PASS if the row
+  returns to the camera name.

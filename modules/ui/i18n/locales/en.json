@@ -879,6 +879,7 @@
         "metrics": "CPU {cpu}% · Memory {memory}% · Disk {disk}%"
       },
       "sources": {
+        "rowPip": "{main} with {inset} as inset",
         "button": "Sources",
         "title": "Camera and microphone",
         "camera": "Camera",

@@ -3100,10 +3100,9 @@ configured microphone and completed). Not yet merged to the device repo's
 - [x] **Activity page**: US date format in French; filter row overflowed at 800
       px; raw "success" badge — FIXED 2026-12-13. Action names and messages stay
       as the server wrote them (audit data).
-- [ ] **BroadcastBox settings, small**: a revoked device still offers Sources
-      and rename; rows start with "— ·" with no room; rename's Save is enabled
-      before a change; after saving picture-in-picture the row does not show the
-      camera.
+- [x] **BroadcastBox settings, small**: revoked device offered Sources and
+      rename; "— ·" with no room; rename's Save enabled before a change; the row
+      did not show the camera — all FIXED 2026-12-13.
 - [ ] **Camera names end with a stray colon** (appliance device string).
 - [ ] Storage folder descriptions are English (from the storage config).
 - [x] **Public `/info` returned `{value, type, …}` objects for the

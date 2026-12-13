@@ -467,6 +467,21 @@ describe('broadcast-box operator page — renaming a device', () => {
     expect(w.text()).not.toContain('Chamber Cam');
   });
 
+  // "Save" was enabled as soon as the dialog opened.
+  it('has nothing to save until the name or the room changes', async () => {
+    const w = mountWithDialogs();
+    await flushPromises();
+    await w.find('[data-testid="open-edit-device"]').trigger('click');
+    await w.find('[data-testid="edit-device-save"]').trigger('click');
+    await flushPromises();
+    expect(patches()).toHaveLength(0);
+
+    await w.find('[data-testid="edit-device-room"]').setValue('Room 2');
+    await w.find('[data-testid="edit-device-save"]').trigger('click');
+    await flushPromises();
+    expect(patches()).toHaveLength(1);
+  });
+
   it('does not save an empty name', async () => {
     const w = mountWithDialogs();
     await flushPromises();
@@ -502,5 +517,86 @@ describe('broadcast-box operator page — renaming a device', () => {
     await flushPromises();
     expect(w.find('[data-testid="open-edit-device"]').exists()).toBe(false);
     hasPerm = () => true;
+  });
+});
+
+describe('broadcast-box operator page — device rows', () => {
+  const withDevices = (list: unknown[]) =>
+    civicApiMock.mockImplementation((url: string) =>
+      url === '/api/v1/broadcast-box/devices'
+        ? Promise.resolve({ success: true, devices: list })
+        : routeApi(url)
+    );
+  const cams = [
+    { identifier: 'cam_a', name: 'Razer Kiyo Pro (usb-0000:00:14.0-7):' },
+    { identifier: 'cam_b', name: 'USB3 Video' },
+  ];
+
+  // A revoked device still offered "Sources" and the rename pencil.
+  it('offers neither sources nor rename on a revoked device', async () => {
+    hasPerm = () => true;
+    withDevices([{ ...devices[0], status: 'revoked' }]);
+    const w = mountPage();
+    await flushPromises();
+    expect(w.find('[data-testid="open-sources"]').exists()).toBe(false);
+    expect(w.find('[data-testid="open-edit-device"]').exists()).toBe(false);
+    expect(w.find('[data-testid="device-sources"]').exists()).toBe(false);
+  });
+
+  // Rows began with "— ·" when the device had no room.
+  it('does not print a placeholder for a missing room', async () => {
+    withDevices([{ ...devices[0] }]);
+    const w = mountPage();
+    await flushPromises();
+    expect(w.text()).not.toContain('— ·');
+
+    withDevices([{ ...devices[0], roomLocation: 'Room 2' }]);
+    const w2 = mountPage();
+    await flushPromises();
+    expect(w2.text()).toContain('Room 2 ·');
+  });
+
+  // The row said nothing about what the device records from.
+  it("shows the camera and microphone, without the appliance's trailing colon", async () => {
+    withDevices([
+      {
+        ...devices[0],
+        capabilities: { videoSourceObjects: cams },
+        activeSources: {
+          video: cams[0],
+          audio: { identifier: 'mic', name: 'Pro [Razer Kiyo Pro]' },
+        },
+      },
+    ]);
+    const w = mountPage();
+    await flushPromises();
+    expect(w.find('[data-testid="device-sources"]').text()).toBe(
+      'Razer Kiyo Pro (usb-0000:00:14.0-7) · Pro [Razer Kiyo Pro]'
+    );
+  });
+
+  it('shows a picture-in-picture layout as its two cameras', async () => {
+    withDevices([
+      {
+        ...devices[0],
+        capabilities: { videoSourceObjects: cams },
+        activeSources: {
+          video: { identifier: 'pip', name: 'Picture-in-Picture' },
+        },
+        pipConfig: {
+          configured: true,
+          mainSource: 'cam_a',
+          pipSource: 'cam_b',
+          position: 'bottom_left',
+          size: 0.25,
+        },
+      },
+    ]);
+    const w = mountPage();
+    await flushPromises();
+    // The test `t` returns the key; the names travel as its parameters.
+    expect(w.find('[data-testid="device-sources"]').text()).toBe(
+      'settings.broadcastBox.sources.rowPip'
+    );
   });
 });
