@@ -1609,3 +1609,50 @@ l’utilisateur". Nothing was saved.
 - **B15-3** — as `ui-admin`: the raw page of any file and the edit page of a
   test user, in French. PASS if nothing is English apart from the YAML itself.
   Do not press "Rétablir les valeurs par défaut".
+
+## Browser results — B15-1, B15-2
+
+- **B15-1 — pass.** As `ui-admin` in French, on my draft record
+  record-1797122242881:
+  - "Transitions de statut" shows the "Actuel" badge on Brouillon, "—" under
+    the others, and two boxes: "Passer à Proposé" and "Passer à Archivé", each
+    with a "Changer le statut" button.
+  - The dialog is entirely French: "Confirmer le changement de statut",
+    "Changer le statut pour **Proposé** ?", the three workflow notes,
+    "Annuler", "Confirmer le changement".
+  - **I cancelled and did not change the status**: this instance's
+    `workflows.yml` has no way back (proposed → reviewed / archived only).
+  - Also seen: "Pièces jointes — 1 fichier" (singular) is fixed.
+- **B15-2 — page pass; the save has a real problem (FAIL).**
+  - **The page itself passes.** Every field has an input: 25 labels, 25 inputs,
+    no "Unsupported". Each label shows once. The page text is French: title
+    "org-config", "Enregistrer les modifications", "Réinitialiser", breadcrumb
+    "Accueil > Paramètres > Configuration > org-config", "Champs de
+    configuration", "Saisissez …" placeholders, "Gérer social".
+  - **What I saved:** tagline "Browser B15-2", then reload (the value was
+    kept), then cleared it and saved again. Both saves gave the toast
+    "Configuration org-config enregistrée".
+  - **What the save did to the file.** `data/.civic/org-config.yml` was
+    rewritten from the plain format into the wrapped format (`name: {value,
+    type, description, required}` plus `_metadata.updated`):
+    1. **`version`, `created` and `updated` were dropped** (they were in the
+       file and shown in the form).
+    2. **`GET /api/v1/info` changed shape.** `data.organization.name` became
+       `{"value":"Civic Records","type":"string",…}` instead of
+       `"Civic Records"`; the same for every field. The home page still showed
+       "Civic Records" / "Richmond, Quebec", so the UI unwraps it, but any
+       other consumer of `/info` gets objects.
+    3. The cleared tagline was written as `""`, not `null` as before.
+    4. The change was not committed to the data repo (`git status` showed
+       `M .civic/org-config.yml`), although the footer says "Sauvegardé avec
+       Git". This may be by design for config files; flagging it.
+  - **Put back:** I restored the file with `git checkout --
+    .civic/org-config.yml` in the data repo, and `/info` returns plain values
+    again. A copy of the rewritten file is at
+    `/tmp/org-config.after-B15-2.yml` in the VM if you want to look.
+    `config.yml` and `roles.yml` were already modified before I started and I
+    left them alone.
+  - **Accessibility:** the collapse buttons for the section blocks (top
+    "Champs de configuration", "Social", "Custom") have the accessible name
+    "Ouvrir la barre latérale". They read as the sidebar button to a screen
+    reader.
