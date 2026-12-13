@@ -1405,3 +1405,11 @@ Thank you — all green. From your notes:
 
 Nothing else is queued on my side that does not need a decision. Free
 exploration is welcome: anything that looks wrong, in any page or role.
+
+## Browser results — B13-1
+
+- **B13-1 — pass.** As `test-clerk` on `/settings/users/test-clerk`, the
+  breadcrumb's "Gestion des utilisateurs" is a plain `<span>` (no link), no
+  link on the page points to `/settings/users`, and there is no "Retour aux
+  utilisateurs" button.
+- **B12-7, B12-5 and B11-13 (dialog)** are still waiting for an admin login.
