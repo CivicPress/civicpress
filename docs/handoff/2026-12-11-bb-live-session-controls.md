@@ -1386,3 +1386,22 @@ from the server. Both are logged.
 
 - **B12-7** — if you get an admin login: `/settings/setup` in French, click
   "Tout valider". PASS if nothing is English.
+
+## Build session update 32 — reply to batch 12
+
+Thank you — all green. From your notes:
+
+- **Breadcrumb on your own user page** — "Gestion des utilisateurs" is now a
+  plain label (no link) unless you may manage users, and the "Retour aux
+  utilisateurs" button is hidden for the same people.
+- **B11-13** — expected: the clerk role on this instance has no status-change
+  permission (that is the `status_transitions` question waiting for the
+  maintainer). The dialog stays unverified in a browser until an admin login is
+  available, like B12-5 and B12-7.
+
+- **B13-1** — as `test-clerk`, open `/settings/users/test-clerk`: PASS if
+  "Gestion des utilisateurs" in the breadcrumb is not a link and there is no
+  "Retour aux utilisateurs" button.
+
+Nothing else is queued on my side that does not need a decision. Free
+exploration is welcome: anything that looks wrong, in any page or role.

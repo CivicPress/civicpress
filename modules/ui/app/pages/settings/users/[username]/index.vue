@@ -26,6 +26,11 @@ const authStore = useAuthStore();
 const { t } = useI18n();
 const { formatDate } = useRecordUtils();
 
+// Permissions
+const isSelf = computed(() => authStore.currentUser?.username === username);
+const canEditUsers = computed(() => authStore.hasPermission('users:manage'));
+const canViewPage = computed(() => isSelf.value || canEditUsers.value);
+
 // Computed properties
 const pageTitle = computed(() => {
   return user.value
@@ -38,16 +43,16 @@ const pageTitle = computed(() => {
 const breadcrumbItems = computed(() => [
   { label: t('common.home'), to: '/' },
   { label: t('settings.title'), to: '/settings' },
-  { label: t('settings.users.title'), to: '/settings/users' },
+  // The user list is for people who manage users; on your own page the
+  // crumb stays as a label but does not link to a page you cannot open.
+  {
+    label: t('settings.users.title'),
+    ...(canEditUsers.value ? { to: '/settings/users' } : {}),
+  },
   {
     label: user.value?.name || user.value?.username || t('settings.users.user'),
   },
 ]);
-
-// Permissions
-const isSelf = computed(() => authStore.currentUser?.username === username);
-const canEditUsers = computed(() => authStore.hasPermission('users:manage'));
-const canViewPage = computed(() => isSelf.value || canEditUsers.value);
 
 // Fetch user data
 const fetchUser = async () => {
@@ -99,6 +104,7 @@ onMounted(() => {
                 to: '/settings/users',
                 color: 'neutral',
                 variant: 'outline',
+                show: canEditUsers,
               },
               {
                 label: t('settings.users.editUserAction'),

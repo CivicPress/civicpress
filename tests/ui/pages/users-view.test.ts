@@ -36,7 +36,11 @@ const stubs = {
     props: ['title'],
     template: '<div>{{ title }}<slot name="right" /></div>',
   },
-  UBreadcrumb: { props: ['items'], template: '<nav />' },
+  UBreadcrumb: {
+    props: ['items'],
+    template:
+      '<nav><a v-for="i in items" :key="i.label" class="crumb" :href="i.to">{{ i.label }}</a></nav>',
+  },
   UCard: { template: '<div><slot name="header" /><slot /></div>' },
   UAlert: {
     props: ['title'],
@@ -88,6 +92,25 @@ describe('user detail page', () => {
     const w = await mountView();
     expect(navigateTo).not.toHaveBeenCalled();
     expect(w.text()).toContain('Jo Bloggs');
+  });
+
+  // On your own page the breadcrumb linked to the user list, which only
+  // user managers can open.
+  it('does not link to the user list for someone who cannot open it', async () => {
+    const w = await mountView();
+    const crumb = w
+      .findAll('.crumb')
+      .find((c) => c.text() === 'settings.users.title')!;
+    expect(crumb.attributes('href')).toBeUndefined();
+  });
+
+  it('links to the user list for a user manager', async () => {
+    canManage = true;
+    const w = await mountView();
+    const crumb = w
+      .findAll('.crumb')
+      .find((c) => c.text() === 'settings.users.title')!;
+    expect(crumb.attributes('href')).toBe('/settings/users');
   });
 
   it('formats dates in the site language and labels a missing one', async () => {
