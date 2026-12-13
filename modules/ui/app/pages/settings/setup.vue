@@ -3,10 +3,12 @@
     <template #header>
       <UDashboardNavbar>
         <template #title>
-          <h1 class="text-2xl font-semibold">Setup Wizard</h1>
+          <h1 class="text-2xl font-semibold">
+            {{ t('settings.setupPage.title') }}
+          </h1>
         </template>
         <template #description>
-          Create missing configuration files from defaults and validate
+          {{ t('settings.setupPage.description') }}
         </template>
       </UDashboardNavbar>
     </template>
@@ -14,9 +16,9 @@
     <template #body>
       <UBreadcrumb
         :items="[
-          { label: 'Home', to: '/' },
-          { label: 'Settings', to: '/settings' },
-          { label: 'Setup' },
+          { label: t('common.home'), to: '/' },
+          { label: t('settings.title'), to: '/settings' },
+          { label: t('settings.setupPage.breadcrumb') },
         ]"
       />
 
@@ -24,9 +26,11 @@
         <template #header>
           <div class="flex items-center justify-between">
             <div>
-              <h3 class="text-base font-medium">Configuration Status</h3>
+              <h3 class="text-base font-medium">
+                {{ t('settings.setupPage.status') }}
+              </h3>
               <p class="text-sm text-gray-600 dark:text-gray-400">
-                Review and create missing files
+                {{ t('settings.setupPage.statusDesc') }}
               </p>
             </div>
             <UButton
@@ -35,7 +39,7 @@
               icon="i-lucide-refresh-cw"
               :loading="loading"
               @click="loadStatus"
-              >Refresh</UButton
+              >{{ t('settings.setupPage.refresh') }}</UButton
             >
           </div>
         </template>
@@ -44,7 +48,7 @@
           v-if="loading"
           class="py-6 text-sm text-gray-600 dark:text-gray-400"
         >
-          Loading…
+          {{ t('common.loading') }}
         </div>
         <div v-else>
           <div class="grid gap-3">
@@ -64,7 +68,7 @@
                   "
                   variant="subtle"
                 >
-                  {{ state }}
+                  {{ stateLabel(state) }}
                 </UBadge>
                 <span class="font-medium">{{ type }}</span>
               </div>
@@ -75,7 +79,7 @@
                   icon="i-lucide-file-plus"
                   @click="createFromDefaults(String(type))"
                   :loading="busy === type"
-                  >Create from defaults
+                  >{{ t('settings.setupPage.createFromDefaults') }}
                 </UButton>
                 <UButton
                   size="xs"
@@ -83,7 +87,7 @@
                   icon="i-lucide-shield-check"
                   @click="validateOne(String(type))"
                   :loading="busy === 'validate:' + type"
-                  >Validate
+                  >{{ t('settings.setupPage.validate') }}
                 </UButton>
               </div>
             </div>
@@ -94,7 +98,7 @@
               icon="i-lucide-shield-check"
               :loading="validatingAll"
               @click="validateAll"
-              >Validate all
+              >{{ t('settings.setupPage.validateAll') }}
             </UButton>
           </div>
         </div>
@@ -124,6 +128,14 @@ definePageMeta({
 });
 
 const { $civicApi } = useNuxtApp();
+const { t, te } = useI18n();
+
+// The file states come from the server as words; show them translated and
+// keep any word this page does not know.
+const stateLabel = (state: string) =>
+  te(`settings.setupPage.states.${state}`)
+    ? t(`settings.setupPage.states.${state}`)
+    : state;
 
 const status = ref<Record<string, 'default' | 'user' | 'missing'>>({});
 const loading = ref(false);
@@ -133,9 +145,9 @@ const validatingAll = ref(false);
 async function loadStatus() {
   loading.value = true;
   try {
-    const res = (await $civicApi(
-      '/api/v1/config/status'
-    )) as ConfigEnvelope<Record<string, 'default' | 'user' | 'missing'>>;
+    const res = (await $civicApi('/api/v1/config/status')) as ConfigEnvelope<
+      Record<string, 'default' | 'user' | 'missing'>
+    >;
     if (res?.success) status.value = res.data || {};
   } catch {
     // intentional: config status fetch failure is non-fatal; status stays empty
@@ -153,16 +165,18 @@ async function createFromDefaults(type: string) {
     )) as ConfigEnvelope;
     if (res?.success) {
       useToast().add({
-        title: `Created ${type} from defaults`,
+        title: t('settings.setupPage.created', { type }),
         color: 'primary',
       });
       await loadStatus();
     } else {
-      throw new Error(res?.error || 'Failed to create from defaults');
+      throw new Error(
+        res?.error || t('settings.setupPage.createFailedGeneric')
+      );
     }
   } catch (e: unknown) {
     useToast().add({
-      title: `Failed to create ${type}`,
+      title: t('settings.setupPage.createFailed', { type }),
       description: errorMessage(e),
       color: 'error',
     });
@@ -180,12 +194,14 @@ async function validateOne(type: string) {
     )) as ConfigEnvelope<{ valid?: boolean }>;
     const valid = res?.data?.valid;
     useToast().add({
-      title: valid ? `Valid: ${type}` : `Invalid: ${type}`,
+      title: valid
+        ? t('settings.setupPage.valid', { type })
+        : t('settings.setupPage.invalid', { type }),
       color: valid ? 'primary' : 'error',
     });
   } catch (e: unknown) {
     useToast().add({
-      title: `Validation failed: ${type}`,
+      title: t('settings.setupPage.validationFailedFor', { type }),
       description: errorMessage(e),
       color: 'error',
     });
@@ -207,19 +223,19 @@ async function validateAll() {
       );
       if (invalid.length === 0) {
         useToast().add({
-          title: 'All configurations are valid',
+          title: t('settings.setupPage.allValid'),
           color: 'primary',
         });
       } else {
         useToast().add({
-          title: `${invalid.length} configuration(s) invalid`,
+          title: t('settings.setupPage.someInvalid', { count: invalid.length }),
           color: 'error',
         });
       }
     }
   } catch (e: unknown) {
     useToast().add({
-      title: 'Validation failed',
+      title: t('settings.setupPage.validationFailed'),
       description: errorMessage(e),
       color: 'error',
     });

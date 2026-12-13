@@ -3008,14 +3008,15 @@ configured microphone and completed). Not yet merged to the device repo's
       role that may only see sessions. Still open: Storage is linked from
       Settings for roles that cannot use it (which permission the config
       endpoint should need is a Decision).
-- [ ] **Remaining hard-coded English** — moved to the translation files on
-      2026-12-13: store toasts, record page, Drafts, geography, media player,
-      verify-email, user detail page, status-change control, configuration index
-      page (`translate()` for code outside components). Still literal:
-      `/settings/setup`, one error title in UserForm, "Show popup" aria-labels,
-      RecordForm lock notice. Separate: configuration file names and
-      descriptions in the list come from the API in English (`/config/list`), so
-      translating them needs keys on the server side or a name map in the UI.
+- [x] **Hard-coded English** from the audit — moved to the translation files on
+      2026-12-13 (store toasts, record page, Drafts, geography, media player,
+      verify-email, user detail, status-change control, configuration index,
+      setup page, record-form lock messages).
+- [ ] **English that is not in this code**: "Show popup" aria-labels on the
+      records filters come from the component library defaults; the
+      configuration file names and descriptions come from `/config/list`.
+      Translating either needs a small design choice (library locale setting;
+      keys or a name map for the config list).
 - [x] **Record edit page** breadcrumb ("Drafts" for a published record) and
       sideways scroll at 500 px — FIXED 2026-12-13.
 - [ ] **Decision (data integrity): a record read returns an id it cannot be

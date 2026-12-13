@@ -644,7 +644,7 @@ const confirmDelete = async () => {
   } catch (error) {
     console.error('Error deleting user:', error);
     toast.add({
-      title: 'Error',
+      title: t('common.error'),
       description: t('settings.users.failedToDeleteUser'),
       color: 'error',
     });

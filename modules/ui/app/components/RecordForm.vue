@@ -167,15 +167,15 @@ const initializeLock = () => {
       },
       onLockLost: () => {
         toast.add({
-          title: 'Lock lost',
-          description: 'Another user has taken control of this record',
+          title: t('messages.lockLost'),
+          description: t('messages.lockLostDesc'),
           color: 'error',
         });
       },
       onLockError: (error) => {
         if (error.message.includes('locked by')) {
           toast.add({
-            title: 'Record locked',
+            title: t('messages.recordLocked'),
             description: error.message,
             color: 'neutral',
           });

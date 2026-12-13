@@ -95,6 +95,12 @@ describe('messages moved out of the code', () => {
         "'Import failed'",
         "label: 'Home'",
       ],
+      'pages/settings/setup.vue': [
+        'Setup Wizard',
+        'Create from defaults',
+        "label: 'Home'",
+        "'Validation failed'",
+      ],
       'stores/auth.ts': ["'Login Failed'"],
       'stores/records.ts': ["'Search Failed'", "'Failed to Load Records'"],
     };
@@ -114,6 +120,7 @@ describe('messages moved out of the code', () => {
       'pages/auth/verify-email.vue',
       'pages/settings/storage/index.vue',
       'pages/settings/configuration/index.vue',
+      'pages/settings/setup.vue',
     ]) {
       const src = readFileSync(
         resolve(__dirname, '../../modules/ui/app', f),

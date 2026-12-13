@@ -20,6 +20,9 @@
     }
   },
   "messages": {
+    "lockLost": "Verrou perdu",
+    "lockLostDesc": "Un autre utilisateur a pris le contrôle de ce document",
+    "recordLocked": "Document verrouillé",
     "editorTab": "Éditeur",
     "noGeographyMatchHelp": "Modifiez ou effacez vos filtres pour voir tous les fichiers géographiques disponibles.",
     "clearAllFilters": "Effacer tous les filtres",
@@ -783,6 +786,31 @@
     "back": "Retour"
   },
   "settings": {
+    "setupPage": {
+      "title": "Assistant de configuration",
+      "description": "Créer les fichiers de configuration manquants à partir des valeurs par défaut et les valider",
+      "breadcrumb": "Installation",
+      "status": "État de la configuration",
+      "statusDesc": "Vérifier et créer les fichiers manquants",
+      "refresh": "Actualiser",
+      "createFromDefaults": "Créer à partir des valeurs par défaut",
+      "validate": "Valider",
+      "validateAll": "Tout valider",
+      "created": "{type} créé à partir des valeurs par défaut",
+      "createFailedGeneric": "La création à partir des valeurs par défaut a échoué",
+      "createFailed": "La création de {type} a échoué",
+      "valid": "Valide : {type}",
+      "invalid": "Invalide : {type}",
+      "validationFailedFor": "Échec de la validation : {type}",
+      "allValid": "Toutes les configurations sont valides",
+      "someInvalid": "Configurations invalides : {count}",
+      "validationFailed": "Échec de la validation",
+      "states": {
+        "missing": "manquant",
+        "default": "par défaut",
+        "user": "personnalisé"
+      }
+    },
     "broadcastBox": {
       "title": "Boîtier de diffusion",
       "navDescription": "Gérer les appareils d'enregistrement et les sessions",

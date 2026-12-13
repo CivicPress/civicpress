@@ -20,6 +20,9 @@
     }
   },
   "messages": {
+    "lockLost": "Lock lost",
+    "lockLostDesc": "Another user has taken control of this record",
+    "recordLocked": "Record locked",
     "editorTab": "Editor",
     "noGeographyMatchHelp": "Try adjusting or clearing your filters to see all available geography files.",
     "clearAllFilters": "Clear all filters",
@@ -783,6 +786,31 @@
     "back": "Back"
   },
   "settings": {
+    "setupPage": {
+      "title": "Setup Wizard",
+      "description": "Create missing configuration files from defaults and validate",
+      "breadcrumb": "Setup",
+      "status": "Configuration Status",
+      "statusDesc": "Review and create missing files",
+      "refresh": "Refresh",
+      "createFromDefaults": "Create from defaults",
+      "validate": "Validate",
+      "validateAll": "Validate all",
+      "created": "Created {type} from defaults",
+      "createFailedGeneric": "Failed to create from defaults",
+      "createFailed": "Failed to create {type}",
+      "valid": "Valid: {type}",
+      "invalid": "Invalid: {type}",
+      "validationFailedFor": "Validation failed: {type}",
+      "allValid": "All configurations are valid",
+      "someInvalid": "Invalid configurations: {count}",
+      "validationFailed": "Validation failed",
+      "states": {
+        "missing": "missing",
+        "default": "default",
+        "user": "customized"
+      }
+    },
     "broadcastBox": {
       "title": "Broadcast Box",
       "navDescription": "Manage recording devices and sessions",
