@@ -1073,3 +1073,24 @@ Batch 10 (800 px is fine):
 - **B10-3** — signed out, in a fresh window: choose "Opt out" (Refuser), then
   reload and open two more pages. PASS if the notice does not return. Then the
   same with "Accept" in another fresh window.
+
+## Browser — platform-wide UI audit (not batch-specific)
+
+At the user's request I audited the whole UI, not only Broadcast Box, under
+four roles (guest, public, observer, clerk) in French, plus code-side checks.
+The full report is in `docs/audits/2026-12-12-ui-audit.md`. Highlights:
+
+- Permission failures are shown as empty data. Storage renders for every
+  signed-in role and shows "0 fichiers" after a 403. For the observer, Broadcast
+  Box fails completely because the devices request is refused.
+- `/geography/create` and `/geography/[id]/edit` have no guard, so a guest can
+  fill in the whole form. The API does refuse the write.
+- About 70 hard-coded English strings: every middleware toast, store toasts,
+  the editor tabs, the geography empty state, "Tags:" and `/auth` ("Login").
+- The raw record page still shows "8/10/2024, 6:00:00 AM" in French. The B9
+  date fix missed it.
+- The cookie banner covers the Language submenu while it shows (the opt-out
+  memory is fixed in c2b2c232).
+
+Admin-only pages are still unchecked in the browser: there is no admin test
+login.
