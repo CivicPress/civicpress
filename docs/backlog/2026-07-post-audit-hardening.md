@@ -3095,7 +3095,8 @@ configured microphone and completed). Not yet merged to the device repo's
       shown as "Unsupported or missing field definition" (ten org fields and the
       four social ones had no input); labels doubled; English — FIXED
       2026-12-13.
-- [ ] **Raw YAML page and user edit card header** are English.
+- [x] **Raw YAML page and user edit card header** were English — FIXED
+      2026-12-13.
 - [ ] **Activity page**: US date format in French; filter row overflows at 800
       px; raw server values ("success", "api_access").
 - [ ] **BroadcastBox settings, small**: a revoked device still offers Sources

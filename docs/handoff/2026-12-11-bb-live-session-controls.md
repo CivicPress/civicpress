@@ -1597,3 +1597,15 @@ typing in Website enables "Enregistrer les modifications". I did not save.
   every field has an input, each label shows once, and the page text is French.
   Saving a harmless value (for example a tagline) and reloading is welcome; say
   what you changed.
+
+## Build session update 39 — raw YAML page and user edit header
+
+Both are translated. Checked here in French as an admin:
+`/settings/configuration/roles/raw` reads "Modifier le YAML brut - roles", badge
+"Enregistré", and "Valider" answers "La configuration est valide — roles a passé
+la validation."; `/settings/users/test-clerk/edit` has the card header "Modifier
+l’utilisateur". Nothing was saved.
+
+- **B15-3** — as `ui-admin`: the raw page of any file and the edit page of a
+  test user, in French. PASS if nothing is English apart from the YAML itself.
+  Do not press "Rétablir les valeurs par défaut".

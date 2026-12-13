@@ -4,11 +4,13 @@
       <UDashboardNavbar>
         <template #title>
           <h1 class="text-2xl font-semibold">
-            Edit Raw YAML - {{ configFile }}
+            {{
+              t('settings.configuration.rawPage.title', { file: configFile })
+            }}
           </h1>
         </template>
         <template #description>
-          Directly edit the YAML content for this configuration file
+          {{ t('settings.configuration.rawPage.description') }}
         </template>
         <template #right>
           <div class="flex gap-2">
@@ -17,21 +19,21 @@
               variant="outline"
               @click="resetToDefaults"
               :loading="resetting"
-              >Reset to Defaults
+              >{{ t('settings.configuration.rawPage.resetDefaults') }}
             </UButton>
             <UButton
               color="neutral"
               variant="outline"
               @click="validate"
               :loading="validating"
-              >Validate
+              >{{ t('settings.configuration.rawPage.validate') }}
             </UButton>
             <UButton
               color="primary"
               @click="save"
               :loading="saving"
               :disabled="!hasChanges"
-              >Save</UButton
+              >{{ t('common.save') }}</UButton
             >
           </div>
         </template>
@@ -48,9 +50,12 @@
           <template #header>
             <div class="flex items-center justify-between">
               <div>
-                <h3 class="font-medium">YAML Content</h3>
+                <h3 class="font-medium">
+                  {{ t('settings.configuration.rawPage.content') }}
+                </h3>
                 <p class="text-sm text-gray-600 dark:text-gray-400">
-                  Path: {{ filePath }}
+                  {{ t('settings.configuration.rawPage.path')
+                  }}{{ t('common.colon') }} {{ filePath }}
                 </p>
               </div>
               <UBadge :color="statusColor" variant="soft">{{
@@ -89,12 +94,14 @@ definePageMeta({
 const route = useRoute();
 const configFile = computed(() => route.params.configFile as string);
 
-const breadcrumbItems = [
-  { label: 'Home', to: '/' },
-  { label: 'Settings', to: '/settings' },
-  { label: 'Configuration', to: '/settings/configuration' },
-  { label: 'Raw' },
-];
+const { t } = useI18n();
+
+const breadcrumbItems = computed(() => [
+  { label: t('common.home'), to: '/' },
+  { label: t('settings.title'), to: '/settings' },
+  { label: t('settings.configuration.title'), to: '/settings/configuration' },
+  { label: t('settings.configuration.rawPage.breadcrumb') },
+]);
 
 const yaml = ref('');
 const original = ref('');
@@ -108,7 +115,9 @@ const validation = ref<{ valid: boolean; errors: string[] } | null>(null);
 const hasChanges = computed(() => yaml.value !== original.value);
 
 const statusLabel = computed(() =>
-  hasChanges.value ? 'Unsaved changes' : 'Saved'
+  hasChanges.value
+    ? t('settings.configuration.rawPage.unsaved')
+    : t('settings.configuration.rawPage.saved')
 );
 const statusColor = computed(
   () =>
@@ -140,10 +149,13 @@ const load = async () => {
       yaml.value = res.data;
       original.value = res.data;
     } else {
-      throw new Error('Unexpected response');
+      throw new Error(t('settings.configuration.rawPage.unexpected'));
     }
   } catch (e: unknown) {
-    error.value = errorMessage(e, 'Failed to load raw YAML');
+    error.value = errorMessage(
+      e,
+      t('settings.configuration.rawPage.loadFailed')
+    );
   } finally {
     loading.value = false;
   }
@@ -161,12 +173,15 @@ const save = async () => {
     });
     original.value = yaml.value;
     useToast().add({
-      title: 'Saved',
-      description: 'Configuration saved',
+      title: t('settings.configuration.rawPage.saved'),
+      description: t('settings.configuration.rawPage.savedDesc'),
       color: 'primary',
     });
   } catch (e: unknown) {
-    error.value = errorMessage(e, 'Failed to save YAML');
+    error.value = errorMessage(
+      e,
+      t('settings.configuration.rawPage.saveFailed')
+    );
   } finally {
     saving.value = false;
   }
@@ -181,7 +196,10 @@ const resetToDefaults = async () => {
     });
     await load();
   } catch (e: unknown) {
-    error.value = errorMessage(e, 'Failed to reset to defaults');
+    error.value = errorMessage(
+      e,
+      t('settings.configuration.rawPage.resetFailed')
+    );
   } finally {
     resetting.value = false;
   }
@@ -205,24 +223,31 @@ const validate = async () => {
     if (validation.value) {
       const isValid = !!validation.value.valid;
       useToast().add({
-        title: isValid ? 'Configuration is valid' : 'Validation failed',
+        title: isValid
+          ? t('settings.configuration.rawPage.valid')
+          : t('settings.configuration.rawPage.validationFailed'),
         description: isValid
-          ? `${configFile.value} passed validation.`
+          ? t('settings.configuration.rawPage.passed', {
+              file: configFile.value,
+            })
           : Array.isArray(validation.value.errors) &&
               validation.value.errors.length
             ? String(validation.value.errors[0])
-            : 'There are validation issues in the configuration.',
+            : t('settings.configuration.rawPage.issues'),
         color: isValid ? 'primary' : 'neutral',
       });
     } else {
       useToast().add({
-        title: 'Validation error',
-        description: 'Unexpected response from validation endpoint.',
+        title: t('settings.configuration.rawPage.validationError'),
+        description: t('settings.configuration.rawPage.unexpected'),
         color: 'error',
       });
     }
   } catch (e: unknown) {
-    error.value = errorMessage(e, 'Failed to validate configuration');
+    error.value = errorMessage(
+      e,
+      t('settings.configuration.rawPage.validateFailed')
+    );
     // Extract validation errors from response if available. The api-error
     // body sits under `.data.data.errors` (api-side `data` wraps validation
     // result, ofetch's `.data` wraps the response body).
@@ -231,14 +256,14 @@ const validate = async () => {
     if (apiData?.errors && Array.isArray(apiData.errors)) {
       validation.value = apiData as { valid: boolean; errors: string[] };
       useToast().add({
-        title: 'Validation failed',
+        title: t('settings.configuration.rawPage.validationFailed'),
         description: String(apiData.errors[0] || error.value),
         color: 'error',
       });
     } else {
       useToast().add({
-        title: 'Validation failed',
-        description: error.value || 'Unknown error',
+        title: t('settings.configuration.rawPage.validationFailed'),
+        description: error.value || t('common.error'),
         color: 'error',
       });
     }

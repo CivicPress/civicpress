@@ -950,6 +950,28 @@
     "profile": "Profil",
     "profileDescription": "Gérer les paramètres de votre compte",
     "configuration": {
+      "rawPage": {
+        "title": "Modifier le YAML brut - {file}",
+        "description": "Modifier directement le contenu YAML de ce fichier de configuration",
+        "resetDefaults": "Rétablir les valeurs par défaut",
+        "validate": "Valider",
+        "content": "Contenu YAML",
+        "path": "Chemin",
+        "breadcrumb": "YAML brut",
+        "unsaved": "Modifications non enregistrées",
+        "saved": "Enregistré",
+        "savedDesc": "Configuration enregistrée",
+        "unexpected": "Réponse inattendue du serveur.",
+        "loadFailed": "Échec du chargement du YAML brut",
+        "saveFailed": "Échec de l’enregistrement du YAML",
+        "resetFailed": "Échec du rétablissement des valeurs par défaut",
+        "valid": "La configuration est valide",
+        "validationFailed": "Échec de la validation",
+        "passed": "{file} a passé la validation.",
+        "issues": "La configuration présente des problèmes de validation.",
+        "validationError": "Erreur de validation",
+        "validateFailed": "Échec de la validation de la configuration"
+      },
       "edit": {
         "save": "Enregistrer les modifications",
         "reset": "Réinitialiser",
@@ -1057,6 +1079,8 @@
     "notificationsNav": "Notifications",
     "notificationsDescription": "Envoyer un courriel de test pour vérifier la configuration",
     "users": {
+      "editUserHeading": "Modifier l’utilisateur",
+      "editUserHeadingDesc": "Mettre à jour les informations et les autorisations de l’utilisateur",
       "viewUser": "Voir l’utilisateur",
       "viewUserTitle": "Voir {name}",
       "editUserAction": "Modifier l’utilisateur",

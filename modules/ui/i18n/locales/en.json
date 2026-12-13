@@ -950,6 +950,28 @@
     "profile": "Profile",
     "profileDescription": "Manage your account settings",
     "configuration": {
+      "rawPage": {
+        "title": "Edit Raw YAML - {file}",
+        "description": "Directly edit the YAML content for this configuration file",
+        "resetDefaults": "Reset to Defaults",
+        "validate": "Validate",
+        "content": "YAML Content",
+        "path": "Path",
+        "breadcrumb": "Raw",
+        "unsaved": "Unsaved changes",
+        "saved": "Saved",
+        "savedDesc": "Configuration saved",
+        "unexpected": "Unexpected response from the server.",
+        "loadFailed": "Failed to load raw YAML",
+        "saveFailed": "Failed to save YAML",
+        "resetFailed": "Failed to reset to defaults",
+        "valid": "Configuration is valid",
+        "validationFailed": "Validation failed",
+        "passed": "{file} passed validation.",
+        "issues": "There are validation issues in the configuration.",
+        "validationError": "Validation error",
+        "validateFailed": "Failed to validate configuration"
+      },
       "edit": {
         "save": "Save Changes",
         "reset": "Reset",
@@ -1057,6 +1079,8 @@
     "notificationsNav": "Notifications",
     "notificationsDescription": "Send test email to verify configuration",
     "users": {
+      "editUserHeading": "Edit User",
+      "editUserHeadingDesc": "Update user information and permissions",
       "viewUser": "View User",
       "viewUserTitle": "View {name}",
       "editUserAction": "Edit User",

@@ -105,6 +105,16 @@ describe('messages moved out of the code', () => {
         'Unsupported or missing',
         "'Enter email address'",
       ],
+      'pages/settings/configuration/[configFile]/raw.vue': [
+        'Edit Raw YAML',
+        'Reset to Defaults',
+        "label: 'Home'",
+        "'Validation failed'",
+      ],
+      'pages/settings/users/[username]/edit.vue': [
+        '>Edit User<',
+        'Update user information',
+      ],
       'pages/settings/setup.vue': [
         'Setup Wizard',
         'Create from defaults',
@@ -133,6 +143,8 @@ describe('messages moved out of the code', () => {
       'pages/settings/setup.vue',
       'pages/settings/configuration/[configFile]/edit.vue',
       'components/ConfigurationField.vue',
+      'pages/settings/configuration/[configFile]/raw.vue',
+      'pages/settings/users/[username]/edit.vue',
     ]) {
       const src = readFileSync(
         resolve(__dirname, '../../modules/ui/app', f),
