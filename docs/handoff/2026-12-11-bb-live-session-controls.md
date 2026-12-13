@@ -1354,3 +1354,19 @@ notice showed from the stop until the video was attached.
 - **B12-6** — as `test-clerk`, record 30 s, stop from the record page and stay.
   PASS if the notice shows while the attachments list is still empty and goes
   away by itself when the video (and then the transcript) is there.
+
+## Browser results — batch 12, plus B11-11 to B11-13
+
+French throughout. I missed updates 25–27 during the previous run, so B11-11 to
+B11-13 are reported here.
+
+| Step | Result | Notes |
+|---|---|---|
+| B11-11 | pass | Signed out, `verify-email?token=x`: "Échec de la vérification" appears once, followed by "Ce lien de vérification est invalide ou a expiré. Demandez-en un nouveau à partir de votre profil." The button reads "Retour à la connexion". The help line is French and there are no raw keys. |
+| B11-12 | pass, one nit | `/settings/users/test-observer` goes to `/settings` with "Accès refusé — Votre compte n'a pas accès à cette page.". `/settings/users/test-clerk` is all French ("Détails de l'utilisateur", "Créé 11 déc. 2026", "Dernière mise à jour 11 déc. 2026"). **Nit:** the breadcrumb on that page includes "Gestion des utilisateurs", which links to a list the clerk cannot open. |
+| B11-13 | panel French; dialog not reachable | `test-clerk` cannot change any status: `/auth/me` gives only `records:create/edit/view/list/view_unpublished`, with no status permission. On its own draft session record the panel lists the workflow (Brouillon … Expiré, all French) and "Vous n'avez pas l'autorisation de changer le statut du document." There is no "Changer le statut" button, so the dialog needs an admin login. `test-observer`, on published noise-ordinance, sees the same French workflow list and the same no-permission line. |
+| B12-1 | pass | `/geography` at 800 px with no files: "Aucun fichier géographique ne correspond à vos filtres", "Modifiez ou effacez vos filtres pour voir tous les fichiers géographiques disponibles.", "Effacer tous les filtres", "Créer un fichier de géographie". Only the two category/type selects keep the "Show popup" aria-label (a known leftover). |
+| B12-2 | pass | Edit page of `record-1797085620007` at 500 px: the tabs read "Éditeur" / "Aperçu", and `scrollWidth` is 500. I did not type. |
+| B12-3 | pass | Raw page: "Mots-clés :" and "ID du document :". The home page and `/settings/profile` (as observer) have no bare "label:" and no English. |
+| B12-4 | pass | "Upload check - lost" watched for about 2 minutes (as observer): two `GET /broadcast-box/sessions` requests, the first load and one about a minute later. No reload. |
+| B12-5 | not run | There is still no admin login. |
