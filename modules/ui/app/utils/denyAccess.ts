@@ -21,22 +21,12 @@ const FALLBACK: Record<DenyReason, { title: string; description: string }> = {
 };
 
 export function denyAccess(reason: DenyReason, redirectTo: string) {
-  let { title, description } = FALLBACK[reason];
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const i18n = (useNuxtApp() as any).$i18n;
-    if (i18n?.t) {
-      const tr = (key: string, fallback: string) => {
-        const out = i18n.t(key);
-        return typeof out === 'string' && out && out !== key ? out : fallback;
-      };
-      title = tr(`guards.${reason}.title`, title);
-      description = tr(`guards.${reason}.description`, description);
-    }
-  } catch {
-    // No app context (tests, very early navigation): English is better
-    // than no message.
-  }
+  const fallback = FALLBACK[reason];
+  const title = translate(`guards.${reason}.title`, fallback.title);
+  const description = translate(
+    `guards.${reason}.description`,
+    fallback.description
+  );
   useToast().add({ title, description, color: 'error' });
   return navigateTo(redirectTo);
 }

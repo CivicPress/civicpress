@@ -95,11 +95,11 @@ describe('RecordHeaderInfo', () => {
 
   it('renders tags when present and nothing when absent', () => {
     const withTags = mountHeader({ metadata: { tags: ['noise', 'zoning'] } });
-    expect(withTags.wrapper.text()).toContain('Tags:');
+    expect(withTags.wrapper.text()).toContain('common.tags');
     expect(withTags.wrapper.text()).toContain('noise');
     expect(withTags.wrapper.text()).toContain('zoning');
 
     const noTags = mountHeader({ metadata: {} });
-    expect(noTags.wrapper.text()).not.toContain('Tags:');
+    expect(noTags.wrapper.text()).not.toContain('common.tags');
   });
 });

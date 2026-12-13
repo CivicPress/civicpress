@@ -3008,10 +3008,12 @@ configured microphone and completed). Not yet merged to the device repo's
       role that may only see sessions. Still open: Storage is linked from
       Settings for roles that cannot use it (which permission the config
       endpoint should need is a Decision).
-- [ ] **Remaining hard-coded English** (about 60 strings): store toasts, editor
-      tabs, geography empty state and placeholders, media player, record loading
-      / not-found text, status-transition dialog, admin page headings,
-      configuration toasts, verify-email help line.
+- [ ] **Remaining hard-coded English** — about thirty moved to the translation
+      files on 2026-12-13 (store toasts, record page, Drafts, geography, media
+      player, verify-email; `translate()` for code outside components). Still
+      literal: admin page headings (setup, configuration, users), configuration
+      toasts, status-transition dialog, "Show popup" aria-labels, RecordForm
+      lock notice, UserForm "Select Record Statuses".
 - [ ] **Record edit page** loads the record twice (the second, by id, 404s),
       shows a "Drafts" breadcrumb for a published record, and scrolls sideways
       at 500 px.

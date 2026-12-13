@@ -115,8 +115,7 @@
       <!-- Help Text -->
       <div class="text-center">
         <p class="text-xs text-gray-500 dark:text-gray-400">
-          Having trouble? Contact support or check your email for the latest
-          verification link.
+          {{ t('messages.verifyEmailHelp') }}
         </p>
       </div>
     </div>
@@ -176,7 +175,9 @@ const verifyEmail = async () => {
     console.error('Email verification failed:', error);
     verificationResult.value = {
       success: false,
-      message: (error instanceof Error ? error.message : '') || t('auth.emailVerificationFailed'),
+      message:
+        (error instanceof Error ? error.message : '') ||
+        t('auth.emailVerificationFailed'),
     };
   } finally {
     loading.value = false;
@@ -200,8 +201,8 @@ const requestNewToken = async () => {
   } catch (error: unknown) {
     console.error('Failed to request new token:', error);
     toast.add({
-      title: 'Request Failed',
-      description: 'Failed to request new verification email',
+      title: t('messages.requestFailed'),
+      description: t('messages.verifyEmailResendFailed'),
       color: 'error',
     });
   } finally {

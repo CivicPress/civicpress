@@ -1156,3 +1156,23 @@ Checked here in French at 800 px as `test-clerk` (storage) and `test-observer`
   sessions list shows, there is no Devices card and no load error.
 - **B11-8** — as `test-clerk`, open `/settings/broadcast-box`. PASS if it is
   unchanged (Devices card and sessions both present).
+
+## Build session update 23 — UI audit, hard-coded English (first batch)
+
+About thirty of the strings you listed now come from the translation files: the
+store toasts (login, records load, search, record load), the generic "Request
+failed" toast, "Tags:" on the record page, the record loading and not-found
+text, "Create New Record" and the delete toast on Drafts, the geography empty
+state, placeholders and load errors, the media player's loading and error text,
+"Loading more records…", the editor placeholder and its mobile "Preview" header,
+and both verify-email strings.
+
+Not done yet: the admin page headings (setup, configuration, users), the
+configuration export/import/validation toasts, the status-transition confirm
+dialog, the "Show popup" aria-labels, RecordForm's lock notice and UserForm's
+"Select Record Statuses". I could not find an "Editor" tab literal; if you still
+see one in English, tell me which page.
+
+- **B11-9** — in French: a failed sign-in, a record page with tags, the Drafts
+  page, `/geography` with no files, a missing record URL, and a bad
+  `verify-email?token=x` link. PASS if none of them shows English.

@@ -184,7 +184,7 @@ export const useAuthStore = defineStore('auth', {
       } catch (error: unknown) {
         const { handleError } = useErrorHandler();
         const errorMessage = handleError(error, {
-          title: 'Login Failed',
+          title: translate('messages.loginFailed', 'Login failed'),
           showToast: true,
         });
         this.error = errorMessage;
@@ -207,7 +207,7 @@ export const useAuthStore = defineStore('auth', {
       } catch (error: unknown) {
         const { handleError } = useErrorHandler();
         const errorMessage = handleError(error, {
-          title: 'Token Login Failed',
+          title: translate('messages.loginFailed', 'Login failed'),
           showToast: true,
         });
         this.error = errorMessage;

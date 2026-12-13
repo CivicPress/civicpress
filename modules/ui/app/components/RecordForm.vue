@@ -679,7 +679,7 @@ defineExpose({
               :disabled="saving || isLocked"
               :collaborative-mode="collaborativeMode"
               :record-id="form.id"
-              placeholder="Start writing your record content..."
+              :placeholder="t('messages.editorPlaceholder')"
               class="h-full"
               @blur="handleEditorBlur"
             />
@@ -711,7 +711,7 @@ defineExpose({
           <div
             class="lg:hidden flex items-center justify-between px-4 py-2 border-b border-gray-200 dark:border-gray-800"
           >
-            <span class="text-sm font-medium">Preview</span>
+            <span class="text-sm font-medium">{{ t('common.preview') }}</span>
             <UButton
               icon="i-lucide-x"
               variant="ghost"

@@ -3,10 +3,7 @@ import { keymap } from '@tiptap/pm/keymap';
 import { baseKeymap } from '@tiptap/pm/commands';
 import { dropCursor } from '@tiptap/pm/dropcursor';
 import { gapCursor } from '@tiptap/pm/gapcursor';
-import {
-  goToNextCell,
-  tableEditing,
-} from '@tiptap/pm/tables';
+import { goToNextCell, tableEditing } from '@tiptap/pm/tables';
 import type { MarkSpec, NodeSpec } from '@tiptap/pm/model';
 import { editorSchema } from '@civicpress/editor-schema';
 
@@ -51,13 +48,10 @@ import { editorSchema } from '@civicpress/editor-schema';
 type SpecRecord = Record<string, unknown>;
 
 /** Build TipTap's `addAttributes()` return value from a ProseMirror attrs spec. */
-function attributesFromSpec(spec: SpecRecord): Record<
-  string,
-  { default: unknown }
-> {
-  const attrs = spec.attrs as
-    | Record<string, { default?: unknown }>
-    | undefined;
+function attributesFromSpec(
+  spec: SpecRecord
+): Record<string, { default: unknown }> {
+  const attrs = spec.attrs as Record<string, { default?: unknown }> | undefined;
   if (!attrs) return {};
   const out: Record<string, { default: unknown }> = {};
   for (const [attrName, def] of Object.entries(attrs)) {

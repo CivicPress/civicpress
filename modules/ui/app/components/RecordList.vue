@@ -417,9 +417,9 @@ const handlePageSizeChange = (value: any) => {
           name="i-lucide-loader-2"
           class="w-4 h-4 animate-spin text-gray-500"
         />
-        <span class="text-sm text-gray-600 dark:text-gray-400"
-          >Loading more records...</span
-        >
+        <span class="text-sm text-gray-600 dark:text-gray-400">{{
+          t('messages.loadingMoreRecords')
+        }}</span>
       </div>
     </div>
 

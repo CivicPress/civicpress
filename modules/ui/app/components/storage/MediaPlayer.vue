@@ -21,7 +21,7 @@
             name="i-lucide-loader-2"
             class="w-8 h-8 text-gray-400 animate-spin mr-3"
           />
-          <span class="text-gray-500">Loading video...</span>
+          <span class="text-gray-500">{{ t('messages.loading.video') }}</span>
         </div>
       </div>
       <div v-else-if="error" class="error-container">
@@ -60,7 +60,7 @@
             name="i-lucide-loader-2"
             class="w-8 h-8 text-gray-400 animate-spin mr-3"
           />
-          <span class="text-gray-500">Loading audio...</span>
+          <span class="text-gray-500">{{ t('messages.loading.audio') }}</span>
         </div>
       </div>
       <div v-else-if="error" class="error-container">
@@ -93,7 +93,7 @@
             name="i-lucide-loader-2"
             class="w-8 h-8 text-gray-400 animate-spin mr-3"
           />
-          <span class="text-gray-500">Loading PDF...</span>
+          <span class="text-gray-500">{{ t('messages.loading.pdf') }}</span>
         </div>
       </div>
       <div v-else-if="error" class="error-container">
@@ -126,7 +126,7 @@
             name="i-lucide-loader-2"
             class="w-8 h-8 text-gray-400 animate-spin mr-3"
           />
-          <span class="text-gray-500">Loading image...</span>
+          <span class="text-gray-500">{{ t('messages.loading.image') }}</span>
         </div>
       </div>
       <div v-else-if="error" class="error-container">
@@ -167,14 +167,14 @@
           name="i-lucide-loader-2"
           class="w-8 h-8 text-blue-500 animate-spin mr-3"
         />
-        <span class="text-gray-600">Loading media...</span>
+        <span class="text-gray-600">{{ t('messages.loading.media') }}</span>
       </div>
     </div>
 
     <!-- Error State -->
     <div v-if="error" class="error-state mt-4">
       <UAlert color="error" variant="soft">
-        <template #title>Failed to load media</template>
+        <template #title>{{ t('messages.mediaLoadFailed') }}</template>
         <template #description>
           {{ error }}
           <UButton
@@ -193,6 +193,7 @@
 </template>
 
 <script setup lang="ts">
+const { t } = useI18n();
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue';
 import { useAuthStore } from '@/stores/auth';
 
@@ -252,7 +253,7 @@ const onMediaLoaded = () => {
 
 const onMediaError = (_e: Event) => {
   loading.value = false;
-  error.value = 'Failed to load media file';
+  error.value = t('messages.mediaFileLoadFailed');
 };
 
 const loadImage = async () => {

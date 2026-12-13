@@ -126,7 +126,7 @@ const transcriptStatus = computed(
             name="i-lucide-loader-2"
             class="w-8 h-8 animate-spin text-gray-400 mx-auto mb-4"
           />
-          <p class="text-gray-600">Loading record...</p>
+          <p class="text-gray-600">{{ t('records.raw.loading') }}</p>
         </div>
       </div>
 
@@ -197,9 +197,11 @@ const transcriptStatus = computed(
             name="i-lucide-file-x"
             class="w-12 h-12 text-gray-400 mx-auto mb-4"
           />
-          <h3 class="text-lg font-medium mb-2">Record Not Found</h3>
+          <h3 class="text-lg font-medium mb-2">
+            {{ t('messages.recordNotFound') }}
+          </h3>
           <p class="text-gray-600 dark:text-gray-400 mb-4">
-            The record you're looking for doesn't exist or has been removed.
+            {{ t('messages.recordNotFoundHelp') }}
           </p>
           <UButton color="primary" variant="soft" @click="goBack">
             Back to Records

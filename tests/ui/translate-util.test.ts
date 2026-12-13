@@ -1,0 +1,90 @@
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { translate } from '../../modules/ui/app/utils/translate';
+import en from '../../modules/ui/i18n/locales/en.json';
+import fr from '../../modules/ui/i18n/locales/fr.json';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+afterEach(() => vi.unstubAllGlobals());
+
+// Stores, guards and plugins cannot call useI18n(); their messages were
+// hard-coded English.
+describe('translate (outside components)', () => {
+  it('uses the app translator when there is one', () => {
+    vi.stubGlobal('useNuxtApp', () => ({
+      $i18n: { t: (k: string) => (k === 'a.b' ? 'Bonjour' : k) },
+    }));
+    expect(translate('a.b', 'Hello')).toBe('Bonjour');
+  });
+
+  it('falls back to English for a missing key, never the raw key', () => {
+    vi.stubGlobal('useNuxtApp', () => ({ $i18n: { t: (k: string) => k } }));
+    expect(translate('no.such.key', 'Hello')).toBe('Hello');
+  });
+
+  it('falls back when there is no app context', () => {
+    vi.stubGlobal('useNuxtApp', () => {
+      throw new Error('no nuxt');
+    });
+    expect(translate('a.b', 'Hello')).toBe('Hello');
+  });
+});
+
+describe('messages moved out of the code', () => {
+  const get = (o: any, path: string) =>
+    path.split('.').reduce((a, k) => a?.[k], o);
+
+  it('every translate() key in stores, guards and plugins exists in both languages', () => {
+    const files = [
+      'stores/auth.ts',
+      'stores/records.ts',
+      'plugins/01-civicApi.ts',
+      'composables/useGeographyForm.ts',
+      'utils/denyAccess.ts',
+    ];
+    const keys = new Set<string>();
+    for (const f of files) {
+      const src = readFileSync(
+        resolve(__dirname, '../../modules/ui/app', f),
+        'utf8'
+      );
+      for (const m of src.matchAll(/translate\(\s*'([\w.]+)'/g))
+        keys.add(m[1]!);
+    }
+    expect(keys.size).toBeGreaterThan(5);
+    for (const k of keys) {
+      expect(typeof get(en, k), `en ${k}`).toBe('string');
+      expect(typeof get(fr, k), `fr ${k}`).toBe('string');
+    }
+  });
+
+  it('the pages the audit named no longer carry these English literals', () => {
+    const banned: Record<string, string[]> = {
+      'pages/records/[type]/[id]/index.vue': [
+        'Loading record...',
+        'Record Not Found',
+      ],
+      'pages/records/[type]/[id]/_components/RecordHeaderInfo.vue': ['Tags:'],
+      'pages/records/drafts.vue': ['Create New Record', "'Delete failed'"],
+      'pages/geography/index.vue': [
+        'No geography files match',
+        'Filter by category',
+      ],
+      'pages/auth/verify-email.vue': ['Having trouble?', "'Request Failed'"],
+      'components/storage/MediaPlayer.vue': [
+        'Loading video...',
+        'Failed to load media<',
+      ],
+      'components/RecordList.vue': ['Loading more records...'],
+      'stores/auth.ts': ["'Login Failed'"],
+      'stores/records.ts': ["'Search Failed'", "'Failed to Load Records'"],
+    };
+    for (const [f, words] of Object.entries(banned)) {
+      const src = readFileSync(
+        resolve(__dirname, '../../modules/ui/app', f),
+        'utf8'
+      );
+      for (const w of words) expect(src.includes(w), `${f}: ${w}`).toBe(false);
+    }
+  });
+});

@@ -19,6 +19,36 @@
       "description": "Your account does not have access to this page."
     }
   },
+  "messages": {
+    "loginFailed": "Login failed",
+    "recordsLoadFailed": "Failed to load records",
+    "searchFailed": "Search failed",
+    "recordLoadFailed": "Failed to load the record",
+    "requestFailed": "Request failed",
+    "loadFailed": "Load failed",
+    "deleteFailed": "Delete failed",
+    "draftDeleteFailed": "Failed to delete draft",
+    "recordNotFound": "Record not found",
+    "recordNotFoundHelp": "The record you're looking for doesn't exist or has been removed.",
+    "filterByCategory": "Filter by category...",
+    "filterByType": "Filter by type...",
+    "noGeographyMatch": "No geography files match your filters",
+    "geographyLoadFailed": "Failed to load geography files",
+    "geographyFileLoadFailed": "Failed to load geography file",
+    "verifyEmailHelp": "Having trouble? Contact support or check your email for the latest verification link.",
+    "verifyEmailResendFailed": "Failed to request a new verification email",
+    "loadingMoreRecords": "Loading more records...",
+    "editorPlaceholder": "Start writing your record content...",
+    "mediaLoadFailed": "Failed to load media",
+    "mediaFileLoadFailed": "Failed to load media file",
+    "loading": {
+      "video": "Loading video...",
+      "audio": "Loading audio...",
+      "pdf": "Loading PDF...",
+      "image": "Loading image...",
+      "media": "Loading media..."
+    }
+  },
   "common": {
     "colon": ":",
     "loading": "Loading...",

@@ -84,7 +84,7 @@
               <USelectMenu
                 v-model="selectedCategory"
                 :items="categoryOptions"
-                placeholder="Filter by category..."
+                :placeholder="t('messages.filterByCategory')"
                 value-key="value"
                 option-attribute="label"
                 class="w-full sm:w-48"
@@ -93,7 +93,7 @@
               <USelectMenu
                 v-model="selectedType"
                 :items="typeOptions"
-                placeholder="Filter by type..."
+                :placeholder="t('messages.filterByType')"
                 value-key="value"
                 option-attribute="label"
                 class="w-full sm:w-48"
@@ -114,7 +114,7 @@
               <h3
                 class="text-xl font-semibold text-gray-900 dark:text-gray-100"
               >
-                No geography files match your filters
+                {{ t('messages.noGeographyMatch') }}
               </h3>
               <p class="mt-2 text-sm text-gray-600 dark:text-gray-400">
                 Try adjusting or clearing your filters to see all available
@@ -328,7 +328,7 @@ const loadGeographyFiles = async () => {
       totalPages.value = Math.ceil(totalFiles.value / 12);
     } else {
       throw new Error(
-        extractErrorMessage(response) || 'Failed to load geography files'
+        extractErrorMessage(response) || t('messages.geographyLoadFailed')
       );
     }
   } catch (err) {

@@ -71,7 +71,9 @@ const authStore = useAuthStore();
       v-if="record.metadata?.tags && record.metadata.tags.length > 0"
       class="flex flex-wrap items-center gap-2 text-sm text-gray-600 dark:text-gray-400"
     >
-      <span class="font-medium">Tags:</span>
+      <span class="font-medium"
+        >{{ t('common.tags') }}{{ t('common.colon') }}</span
+      >
       <div class="flex flex-wrap gap-2">
         <UBadge
           v-for="tag in record.metadata.tags"

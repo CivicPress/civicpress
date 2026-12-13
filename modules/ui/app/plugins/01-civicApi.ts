@@ -180,7 +180,7 @@ export default defineNuxtPlugin(async (_nuxtApp) => {
         default:
           // Generic error handling
           handleError(apiError, {
-            title: 'Request Failed',
+            title: translate('messages.requestFailed', 'Request failed'),
             showToast: true,
           });
       }
