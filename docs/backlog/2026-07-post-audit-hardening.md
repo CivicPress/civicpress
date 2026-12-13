@@ -3105,3 +3105,14 @@ configured microphone and completed). Not yet merged to the device repo's
       camera.
 - [ ] **Camera names end with a stray colon** (appliance device string).
 - [ ] Storage folder descriptions are English (from the storage config).
+- [x] **Public `/info` returned `{value, type, …}` objects for the
+      organization** whenever `org-config.yml` was in the form editor's format
+      (the shipped default, or after any save through the settings form) — FIXED
+      2026-12-13: `CentralConfigManager.getOrgConfig` unwraps.
+- [ ] **Decision: what a form save does to a plain config file.**
+      `saveConfiguration` rewrites it into the wrapped format, drops `version` /
+      `created` / `updated`, synthesizes a description equal to the key, writes
+      a cleared field as `""` instead of null, and leaves the change uncommitted
+      in the data repo. Options: keep a plain file plain; or convert once using
+      the shipped default's metadata and keep the three header fields under
+      `_metadata`.

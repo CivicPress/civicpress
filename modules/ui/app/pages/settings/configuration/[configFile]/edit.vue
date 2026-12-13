@@ -36,7 +36,7 @@
         <!-- Dynamic Configuration Form -->
         <UDashboardPanel>
           <template #header>
-            <UDashboardNavbar>
+            <UDashboardNavbar :toggle="false">
               <template #title>
                 <div class="flex items-center gap-3">
                   <UIcon
@@ -93,7 +93,7 @@
                   <div v-if="isNestedObject(field)" class="space-y-6">
                     <UDashboardPanel>
                       <template #header>
-                        <UDashboardNavbar>
+                        <UDashboardNavbar :toggle="false">
                           <template #title>
                             <div class="flex items-center gap-3">
                               <UIcon

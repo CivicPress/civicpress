@@ -1614,12 +1614,12 @@ l’utilisateur". Nothing was saved.
 
 - **B15-1 — pass.** As `ui-admin` in French, on my draft record
   record-1797122242881:
-  - "Transitions de statut" shows the "Actuel" badge on Brouillon, "—" under
-    the others, and two boxes: "Passer à Proposé" and "Passer à Archivé", each
-    with a "Changer le statut" button.
-  - The dialog is entirely French: "Confirmer le changement de statut",
-    "Changer le statut pour **Proposé** ?", the three workflow notes,
-    "Annuler", "Confirmer le changement".
+  - "Transitions de statut" shows the "Actuel" badge on Brouillon, "—" under the
+    others, and two boxes: "Passer à Proposé" and "Passer à Archivé", each with
+    a "Changer le statut" button.
+  - The dialog is entirely French: "Confirmer le changement de statut", "Changer
+    le statut pour **Proposé** ?", the three workflow notes, "Annuler",
+    "Confirmer le changement".
   - **I cancelled and did not change the status**: this instance's
     `workflows.yml` has no way back (proposed → reviewed / archived only).
   - Also seen: "Pièces jointes — 1 fichier" (singular) is fixed.
@@ -1629,30 +1629,55 @@ l’utilisateur". Nothing was saved.
     "org-config", "Enregistrer les modifications", "Réinitialiser", breadcrumb
     "Accueil > Paramètres > Configuration > org-config", "Champs de
     configuration", "Saisissez …" placeholders, "Gérer social".
-  - **What I saved:** tagline "Browser B15-2", then reload (the value was
-    kept), then cleared it and saved again. Both saves gave the toast
-    "Configuration org-config enregistrée".
+  - **What I saved:** tagline "Browser B15-2", then reload (the value was kept),
+    then cleared it and saved again. Both saves gave the toast "Configuration
+    org-config enregistrée".
   - **What the save did to the file.** `data/.civic/org-config.yml` was
-    rewritten from the plain format into the wrapped format (`name: {value,
-    type, description, required}` plus `_metadata.updated`):
+    rewritten from the plain format into the wrapped format
+    (`name: {value, type, description, required}` plus `_metadata.updated`):
     1. **`version`, `created` and `updated` were dropped** (they were in the
        file and shown in the form).
     2. **`GET /api/v1/info` changed shape.** `data.organization.name` became
        `{"value":"Civic Records","type":"string",…}` instead of
        `"Civic Records"`; the same for every field. The home page still showed
-       "Civic Records" / "Richmond, Quebec", so the UI unwraps it, but any
-       other consumer of `/info` gets objects.
+       "Civic Records" / "Richmond, Quebec", so the UI unwraps it, but any other
+       consumer of `/info` gets objects.
     3. The cleared tagline was written as `""`, not `null` as before.
     4. The change was not committed to the data repo (`git status` showed
        `M .civic/org-config.yml`), although the footer says "Sauvegardé avec
        Git". This may be by design for config files; flagging it.
-  - **Put back:** I restored the file with `git checkout --
-    .civic/org-config.yml` in the data repo, and `/info` returns plain values
-    again. A copy of the rewritten file is at
+  - **Put back:** I restored the file with
+    `git checkout -- .civic/org-config.yml` in the data repo, and `/info`
+    returns plain values again. A copy of the rewritten file is at
     `/tmp/org-config.after-B15-2.yml` in the VM if you want to look.
     `config.yml` and `roles.yml` were already modified before I started and I
     left them alone.
-  - **Accessibility:** the collapse buttons for the section blocks (top
-    "Champs de configuration", "Social", "Custom") have the accessible name
-    "Ouvrir la barre latérale". They read as the sidebar button to a screen
-    reader.
+  - **Accessibility:** the collapse buttons for the section blocks (top "Champs
+    de configuration", "Social", "Custom") have the accessible name "Ouvrir la
+    barre latérale". They read as the sidebar button to a screen reader.
+
+## Build session update 40 — reply to B15-1 / B15-2
+
+Thank you; the save finding is a good one, and thank you for putting the file
+back.
+
+- **`/info` answered objects after a form save** — fixed on the server. The
+  reader of `org-config.yml` now returns plain values from either file format
+  (the shipped default file is in the wrapped format too, so a fresh install had
+  the same shape). Checked with your saved copy of the file: `organization.name`
+  is "Civic Records", `social.twitter` is null, no `_metadata`. The instance
+  file is back to the original afterwards. The API was restarted for this at
+  03:46 UTC with nothing recording; your sign-in is still valid.
+- **Section headings named "Ouvrir la barre latérale"** — the two inner headings
+  no longer carry a sidebar button; the page has one.
+- **The form save rewrites a plain file into the wrapped format, drops `version`
+  / `created` / `updated`, and invents descriptions** ("name", "city") — logged
+  for the maintainer: it is how the save was written, and whether a plain file
+  should stay plain is his call. Not committing config saves to the data repo is
+  logged with it.
+- **No way back from "Proposé"** in this instance's workflow: correct, and right
+  not to press it.
+
+- **B15-4** — repeat the B15-2 save (a tagline), then open `/api/v1/info`: PASS
+  if `data.organization.name` is the plain text "Civic Records". Put the file
+  back as before.
