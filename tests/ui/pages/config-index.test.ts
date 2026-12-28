@@ -79,7 +79,7 @@ describe('configuration index page', () => {
     expect((URL as any).createObjectURL).toHaveBeenCalledTimes(1);
     expect(toastAdd).toHaveBeenCalledWith(
       expect.objectContaining({
-        title: 'Configuration exported',
+        title: 'settings.configuration.index.exported',
         color: 'primary',
       })
     );
@@ -95,7 +95,10 @@ describe('configuration index page', () => {
 
     expect((URL as any).createObjectURL).not.toHaveBeenCalled();
     expect(toastAdd).toHaveBeenCalledWith(
-      expect.objectContaining({ title: 'Export failed', color: 'error' })
+      expect.objectContaining({
+        title: 'settings.configuration.index.exportFailed',
+        color: 'error',
+      })
     );
   });
 
@@ -126,8 +129,8 @@ describe('configuration index page', () => {
     });
     expect(toastAdd).toHaveBeenCalledWith(
       expect.objectContaining({
-        title: 'Configuration imported',
-        description: 'Applied 2, skipped 1, failed 0.',
+        title: 'settings.configuration.index.imported',
+        description: 'settings.configuration.index.importedDesc',
         color: 'primary',
       })
     );
@@ -164,7 +167,10 @@ describe('configuration index page', () => {
     await flushPromises();
 
     expect(toastAdd).toHaveBeenCalledWith(
-      expect.objectContaining({ title: 'Import failed', color: 'error' })
+      expect.objectContaining({
+        title: 'settings.configuration.index.importFailed',
+        color: 'error',
+      })
     );
   });
 });

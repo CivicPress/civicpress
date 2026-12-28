@@ -78,6 +78,22 @@ describe('API hardening (FA-API-006)', () => {
       expect(limited.headers['ratelimit']).toBeDefined();
     });
 
+    it('does not count the session reads every page load makes', async () => {
+      // The window above is already spent, and stays spent for sign-in…
+      const app = context.api.getApp();
+      for (let i = 0; i < 5; i++) {
+        for (const path of ['csrf-token', 'providers', 'me']) {
+          const res = await request(app).get(`/api/v1/auth/${path}`);
+          expect(res.status, `${path} #${i}`).not.toBe(429);
+        }
+      }
+      // …a burst of page loads neither reopened it nor was blocked by it.
+      const login = await request(app)
+        .post('/api/v1/auth/login')
+        .send({ username: 'nobody', password: 'wrong-password' });
+      expect(login.status).toBe(429);
+    });
+
     it('non-auth routes stay under the generous global ceiling', async () => {
       const response = await request(context.api.getApp()).get(
         '/api/v1/health'

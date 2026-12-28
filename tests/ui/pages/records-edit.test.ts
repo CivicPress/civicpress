@@ -172,6 +172,23 @@ describe('records edit page', () => {
     expect(tos).not.toContain('/records/bylaw/bylaw-001');
   });
 
+  // Opening a published record for editing returns its body as
+  // `markdownBody` too; that alone used to file it under "Drafts".
+  it('keeps a published record out of the Drafts breadcrumb even when the API sends markdownBody', async () => {
+    const published = draftRecord();
+    published.data.isDraft = false;
+    published.data.status = 'published';
+    civicApiMock.mockResolvedValue(published);
+    const wrapper = mount(Edit, mountOptions);
+    await flushPromises();
+    const vm = wrapper.vm as any;
+
+    expect(vm.hasSavedChanges).toBe(false);
+    const tos = vm.breadcrumbItems.map((i: any) => i.to);
+    expect(tos).not.toContain('/records/drafts');
+    expect(tos).toContain('/records/bylaw');
+  });
+
   it('builds published-record breadcrumbs with the type and record links', async () => {
     const wrapper = mount(Edit, mountOptions);
     await flushPromises();

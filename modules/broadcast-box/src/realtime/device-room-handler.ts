@@ -550,6 +550,32 @@ export class DeviceRoomHandler implements RoomTypeHandler {
       } as any,
       eventContext
     );
+
+    // The report says which session (if any) the device is recording. Use it
+    // to catch a recording the device has lost — otherwise the session would
+    // sit at `recording` forever. Only when the report carries a session
+    // section at all: a report without one says nothing either way.
+    const reported = (payload?.eventData ?? payload)?.session;
+    if (this.config.sessionController && reported) {
+      try {
+        await this.config.sessionController.reconcileWithDeviceReport(
+          deviceAuth.deviceId,
+          {
+            sessionId: reported.session_id ?? null,
+            visibility: reported.visibility ?? null,
+            uploadsPending: pendingUploads(
+              (payload?.eventData ?? payload)?.upload
+            ),
+          }
+        );
+      } catch (error) {
+        this.config.logger.warn('Session reconciliation failed', {
+          operation: 'broadcast-box:device-room:reconcile-sessions',
+          deviceId: deviceAuth.deviceId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
   }
 
   /**
@@ -689,4 +715,21 @@ export function createDeviceRoomHandler(
   config: DeviceRoomHandlerConfig
 ): DeviceRoomHandler {
   return new DeviceRoomHandler(config);
+}
+
+/**
+ * Recordings the device still has to deliver, from its status report's
+ * `upload` block; null when the device does not report one.
+ */
+export function pendingUploads(upload: unknown): number | null {
+  if (!upload || typeof upload !== 'object') return null;
+  const { queue_size: queued, active_uploads: active } = upload as {
+    queue_size?: unknown;
+    active_uploads?: unknown;
+  };
+  if (typeof queued !== 'number' && typeof active !== 'number') return null;
+  return (
+    (typeof queued === 'number' ? queued : 0) +
+    (typeof active === 'number' ? active : 0)
+  );
 }

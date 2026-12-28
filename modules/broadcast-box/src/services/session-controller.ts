@@ -13,6 +13,8 @@ import type {
   BroadcastSession,
   SessionStatus,
   SessionMetadata,
+  SessionVisibility,
+  SourceFallback,
   StartSessionRequest,
 } from '../types/index.js';
 import type { DeviceManager } from './device-manager.js';
@@ -21,9 +23,80 @@ import type { RoomManager } from '@civicpress/realtime';
 import type { ProtocolHandler } from '../websocket/protocol.js';
 import type { DeviceCommandService } from './device-command-service.js';
 
+/**
+ * The device did not confirm a visibility change. The stored state was NOT
+ * changed; the caller must tell the operator the switch did not happen.
+ */
+export class VisibilityNotConfirmedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'VisibilityNotConfirmedError';
+  }
+}
+
+/**
+ * The device says it is not recording this session (it restarted, crashed or
+ * otherwise lost it). The session has been marked `failed`; retrying the
+ * operation cannot succeed.
+ */
+export class SessionLostOnDeviceError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SessionLostOnDeviceError';
+  }
+}
+
+/**
+ * How long a device must keep reporting that it is not recording a session
+ * CivicPress holds as `recording` before that session is declared interrupted.
+ * Devices report every 30 s, so this takes two consecutive reports: one stale
+ * report (built just before `start_session` landed, delivered just after) can
+ * never end a healthy recording's row.
+ */
+export const DEVICE_LOSS_GRACE_MS = 25_000;
+
+/**
+ * Read `config_applied.source_fallbacks` from a start acknowledgment: the
+ * inputs a device is recording from in place of configured ones that are not
+ * connected. Anything malformed is dropped — this only ever adds a warning.
+ */
+export function parseSourceFallbacks(ackPayload: unknown): SourceFallback[] {
+  const list = (ackPayload as any)?.config_applied?.source_fallbacks;
+  if (!Array.isArray(list)) return [];
+  const out: SourceFallback[] = [];
+  for (const entry of list) {
+    const kind = entry?.kind;
+    if (kind !== 'video' && kind !== 'audio') continue;
+    if (typeof entry.configured !== 'string' || !entry.configured) continue;
+    out.push({
+      kind,
+      configured: entry.configured,
+      using: typeof entry.using === 'string' ? entry.using : null,
+    });
+  }
+  return out;
+}
+
+/**
+ * How long a stopped session's recording may be absent — the device no
+ * longer holds the session and reports nothing queued or uploading — before
+ * the operator is told it has not arrived. Longer than the loss grace: the
+ * device finishes and hashes the file before it queues the upload.
+ */
+export const UPLOAD_MISSING_GRACE_MS = 60_000;
+
+const INTERRUPTED_ON_DEVICE =
+  'Recording interrupted: the device is no longer recording this session';
+
 export class SessionController {
   private sessionModel: BroadcastSessionModel;
   private deviceEventModel: DeviceEventModel;
+  /** Session id → when the device was first seen NOT recording it. */
+  private missingOnDeviceSince = new Map<string, number>();
+  /** sessionId → when the device first reported a different visibility. */
+  private visibilityDisagreesSince = new Map<string, number>();
+  /** sessionId → when the device first had nothing left to send for it. */
+  private uploadAbsentSince = new Map<string, number>();
 
   constructor(
     private deviceManager: DeviceManager,
@@ -160,7 +233,9 @@ export class SessionController {
     const session = await this.startSession({
       deviceId: request.deviceId,
       civicpressSessionId: record.id,
-      metadata: {},
+      // Kept on the session too, so lists of sessions can show a name
+      // instead of the record id without reading every record.
+      metadata: { title },
     });
     return { session, civicpressSessionId: record.id };
   }
@@ -280,6 +355,9 @@ export class SessionController {
       },
     };
 
+    // Inputs the device said it is recording from INSTEAD of the configured
+    // ones (the configured camera or microphone is not connected).
+    let sourceFallbacks: SourceFallback[] = [];
     try {
       if (this.deviceCommandService) {
         // executeCommand does NOT throw on a failed send — on disconnect /
@@ -298,6 +376,7 @@ export class SessionController {
             result?.error || 'Device did not acknowledge start_session'
           );
         }
+        sourceFallbacks = parseSourceFallbacks(result.ack?.payload);
       } else {
         // Legacy path (no command service injected): best-effort delivery.
         const command = this.protocol.createCommand(
@@ -333,7 +412,23 @@ export class SessionController {
     const updated = await this.sessionModel.update(created.id, {
       status: 'recording',
       startedAt: new Date(),
+      ...(sourceFallbacks.length
+        ? { metadata: { ...created.metadata, sourceFallbacks } }
+        : {}),
     });
+    if (sourceFallbacks.length) {
+      await this.deviceEventModel.create({
+        id: uuidv4(),
+        deviceId: request.deviceId,
+        eventType: 'session.source_fallback',
+        eventData: { sessionId: created.id, sourceFallbacks },
+      });
+      coreWarn('Session is recording from a different input than configured', {
+        operation: 'broadcast-box:session:source-fallback',
+        sessionId: created.id,
+        sourceFallbacks,
+      });
+    }
 
     // Update device state
     this.connectionTracker.updateDeviceState(request.deviceId, {
@@ -400,8 +495,27 @@ export class SessionController {
       sessionId: session.id,
     });
 
-    // Send stop_session to the device.
-    await this.deliverToDevice(session.deviceId, command);
+    // Send stop_session to the device. With a command service the send is
+    // acknowledged, which is the only way to learn the one answer that changes
+    // what happens next: "I have no such session". That recording is gone —
+    // there is nothing to encode or upload, so the session must not be parked
+    // in `stopping` for ever waiting for an upload that will never come.
+    // Every other outcome (acknowledged, timed out, device unreachable) is
+    // treated as before: the stop is recorded and the upload decides the rest.
+    if (this.deviceCommandService) {
+      const result = await this.deviceCommandService.executeCommand({
+        deviceId: session.deviceId,
+        action: 'stop_session',
+        payload: { sessionId: session.id },
+        source: { type: 'api' },
+      });
+      if (!result?.success && result?.errorCode === 'ERR_SESSION_NOT_ACTIVE') {
+        await this.markInterruptedOnDevice(session);
+        return (await this.sessionModel.getById(sessionId)) ?? session;
+      }
+    } else {
+      await this.deliverToDevice(session.deviceId, command);
+    }
 
     // Truthful FSM (audit broadcast-box-009): the device is still encoding +
     // uploading, so the session is `stopping`, NOT `complete`. It moves to
@@ -437,6 +551,280 @@ export class SessionController {
     });
 
     return updated;
+  }
+
+  /**
+   * Switch a RECORDING session between public and in-camera (closed session).
+   *
+   * Fail-closed, like start (FA-BB-008): the row's `metadata.visibility` moves
+   * only after the device ACKS `set_visibility`. An operator who is told
+   * "in camera" while the device is still recording publicly is the worst
+   * outcome this control can have, so an unconfirmed change throws
+   * (`VisibilityNotConfirmedError`) and leaves the stored state untouched.
+   * There is deliberately no best-effort fallback when the command service is
+   * absent.
+   */
+  async setSessionVisibility(
+    sessionId: string,
+    visibility: SessionVisibility,
+    userId?: number
+  ): Promise<BroadcastSession> {
+    const session = await this.sessionModel.getById(sessionId);
+    if (!session) {
+      throw new Error(`Session not found: ${sessionId}`);
+    }
+    if (session.status !== 'recording') {
+      throw new Error(
+        `Session ${sessionId} is not recording. Current status: ${session.status}`
+      );
+    }
+    if (!this.deviceCommandService) {
+      throw new VisibilityNotConfirmedError(
+        'Device command service not available — cannot confirm the change'
+      );
+    }
+
+    const result = await this.deviceCommandService.executeCommand({
+      deviceId: session.deviceId,
+      action: 'set_visibility',
+      payload: { visibility },
+      source: userId !== undefined ? { type: 'user', userId } : { type: 'api' },
+    });
+    if (!result?.success) {
+      // The device answered, and its answer is that it has no such session.
+      // That is not "try again" — the recording is gone. Say so, and stop
+      // showing a recording that is not happening.
+      if (result?.errorCode === 'ERR_SESSION_NOT_ACTIVE') {
+        await this.markInterruptedOnDevice(session);
+        throw new SessionLostOnDeviceError(INTERRUPTED_ON_DEVICE);
+      }
+      throw new VisibilityNotConfirmedError(
+        result?.error || 'Device did not acknowledge set_visibility'
+      );
+    }
+
+    const at = new Date().toISOString();
+    const previous = session.metadata?.visibility;
+    // A switch the device has just confirmed supersedes any earlier
+    // disagreement between its reports and our record.
+    this.visibilityDisagreesSince.delete(sessionId);
+    const { visibilityMismatch: _superseded, ...keptMetadata } =
+      session.metadata ?? {};
+    const updated = await this.sessionModel.update(sessionId, {
+      metadata: {
+        ...keptMetadata,
+        visibility: {
+          current: visibility,
+          changedAt: at,
+          transitions: [...(previous?.transitions ?? []), { visibility, at }],
+        },
+      },
+    });
+
+    await this.deviceEventModel.create({
+      id: uuidv4(),
+      deviceId: session.deviceId,
+      eventType: 'session.visibility_changed',
+      eventData: { sessionId: session.id, visibility, userId },
+    });
+
+    coreInfo('Session visibility changed', {
+      operation: 'broadcast-box:session:visibility-changed',
+      sessionId: session.id,
+      deviceId: session.deviceId,
+      visibility,
+    });
+
+    return updated;
+  }
+
+  /**
+   * Compare what a device says it is recording (from its periodic status
+   * report) with the sessions CivicPress holds as `recording` for it, and mark
+   * as failed any the device has kept disowning for DEVICE_LOSS_GRACE_MS.
+   *
+   * Deliberately one-directional and slow to act: it only ever ends the ROW of
+   * a session the device itself reports it is not recording — it never sends
+   * the device a command — and never on a single report.
+   *
+   * @param deviceId the device's database id or its UUID.
+   * @param report   `sessionId`: the session the device says is active, if any.
+   * @returns the sessions marked interrupted by this call.
+   */
+  async reconcileWithDeviceReport(
+    deviceId: string,
+    report: {
+      sessionId?: string | null;
+      visibility?: string | null;
+      /** Recordings the device still has queued or is uploading. */
+      uploadsPending?: number | null;
+    },
+    now: number = Date.now()
+  ): Promise<BroadcastSession[]> {
+    const device =
+      (await this.deviceManager.getDevice(deviceId)) ??
+      (await this.deviceManager.getDeviceByUuid?.(deviceId)) ??
+      null;
+    const recording = await this.sessionModel.list({
+      deviceId: device?.id ?? deviceId,
+      status: 'recording',
+    });
+
+    const interrupted: BroadcastSession[] = [];
+    for (const session of recording) {
+      if (report.sessionId === session.id) {
+        this.missingOnDeviceSince.delete(session.id);
+        await this.reconcileVisibility(session, report.visibility, now);
+        continue;
+      }
+      const firstSeen = this.missingOnDeviceSince.get(session.id);
+      if (firstSeen === undefined) {
+        this.missingOnDeviceSince.set(session.id, now);
+        continue;
+      }
+      if (now - firstSeen < DEVICE_LOSS_GRACE_MS) continue;
+
+      await this.markInterruptedOnDevice(session);
+      interrupted.push(session);
+    }
+
+    await this.reconcileStoppedSessions(device?.id ?? deviceId, report, now);
+    return interrupted;
+  }
+
+  /**
+   * A stopped session waits at `stopping` for the device to deliver its
+   * recording. If the device no longer holds the session and has nothing
+   * queued or uploading, that recording is not on its way (the device
+   * restarted, or its upload failed for good) and the page would say
+   * "finishing" for ever. Flag it — `metadata.uploadMissing` — so the
+   * operator is told; the session is NOT failed, because the file may still
+   * be on the device and a late upload must still be accepted. Appliances
+   * that do not report their upload queue are left alone.
+   */
+  private async reconcileStoppedSessions(
+    deviceId: string,
+    report: { sessionId?: string | null; uploadsPending?: number | null },
+    now: number
+  ): Promise<void> {
+    if (typeof report.uploadsPending !== 'number') return;
+    const stopping = await this.sessionModel.list({
+      deviceId,
+      status: 'stopping',
+    });
+    for (const session of stopping) {
+      const onItsWay =
+        report.sessionId === session.id || report.uploadsPending > 0;
+      const flagged = session.metadata?.uploadMissing;
+      if (onItsWay) {
+        this.uploadAbsentSince.delete(session.id);
+        if (flagged) {
+          const { uploadMissing: _cleared, ...metadata } =
+            session.metadata ?? {};
+          await this.sessionModel.update(session.id, { metadata });
+        }
+        continue;
+      }
+      if (flagged) continue;
+      const firstSeen = this.uploadAbsentSince.get(session.id);
+      if (firstSeen === undefined) {
+        this.uploadAbsentSince.set(session.id, now);
+        continue;
+      }
+      if (now - firstSeen < UPLOAD_MISSING_GRACE_MS) continue;
+
+      this.uploadAbsentSince.delete(session.id);
+      await this.sessionModel.update(session.id, {
+        metadata: {
+          ...session.metadata,
+          uploadMissing: { since: new Date(firstSeen).toISOString() },
+        },
+      });
+      await this.deviceEventModel.create({
+        id: uuidv4(),
+        deviceId: session.deviceId,
+        eventType: 'session.upload_missing',
+        eventData: { sessionId: session.id },
+      });
+      coreWarn('Stopped session: the device has no recording left to send', {
+        operation: 'broadcast-box:session:upload-missing',
+        sessionId: session.id,
+      });
+    }
+  }
+
+  /**
+   * Compare what the device says about public / in camera with our record.
+   *
+   * Our record moves only on a device ack, so the two should always agree;
+   * if they do not (an appliance restart mid-session, a switch made by other
+   * means), the operator is looking at the wrong state. The device is what
+   * records, so we flag the disagreement rather than "correct" either side.
+   * Older appliances do not report visibility: then there is nothing to say.
+   */
+  private async reconcileVisibility(
+    session: BroadcastSession,
+    reported: string | null | undefined,
+    now: number
+  ): Promise<void> {
+    if (reported !== 'public' && reported !== 'in_camera') return;
+    const recorded = session.metadata?.visibility?.current ?? 'public';
+    const flagged = session.metadata?.visibilityMismatch;
+
+    if (reported === recorded) {
+      this.visibilityDisagreesSince.delete(session.id);
+      if (flagged) {
+        const { visibilityMismatch: _cleared, ...metadata } =
+          session.metadata ?? {};
+        await this.sessionModel.update(session.id, { metadata });
+      }
+      return;
+    }
+
+    if (flagged?.deviceReports === reported) return;
+    const firstSeen = this.visibilityDisagreesSince.get(session.id);
+    if (firstSeen === undefined) {
+      this.visibilityDisagreesSince.set(session.id, now);
+      return;
+    }
+    if (now - firstSeen < DEVICE_LOSS_GRACE_MS) return;
+
+    await this.sessionModel.update(session.id, {
+      metadata: {
+        ...session.metadata,
+        visibilityMismatch: {
+          deviceReports: reported,
+          since: new Date(firstSeen).toISOString(),
+        },
+      },
+    });
+    await this.deviceEventModel.create({
+      id: uuidv4(),
+      deviceId: session.deviceId,
+      eventType: 'session.visibility_mismatch',
+      eventData: { sessionId: session.id, recorded, deviceReports: reported },
+    });
+    coreWarn('Device reports a different visibility than recorded', {
+      operation: 'broadcast-box:session:visibility-mismatch',
+      sessionId: session.id,
+      recorded,
+      deviceReports: reported,
+    });
+  }
+
+  /** Mark a session the device has lost as failed, and record why. */
+  private async markInterruptedOnDevice(
+    session: BroadcastSession
+  ): Promise<void> {
+    this.missingOnDeviceSince.delete(session.id);
+    this.visibilityDisagreesSince.delete(session.id);
+    await this.handleSessionFailed(session.id, INTERRUPTED_ON_DEVICE);
+    await this.deviceEventModel.create({
+      id: uuidv4(),
+      deviceId: session.deviceId,
+      eventType: 'session.interrupted',
+      eventData: { sessionId: session.id },
+    });
   }
 
   /**
@@ -701,11 +1089,11 @@ export class SessionController {
     if (action === 'publish_public') {
       patch.all_public = true;
     }
-    const merged = await this.recordManager.mergeCapture(
-      recordId,
-      patch,
-      { id: 1, username: 'system', role: 'admin' } as any
-    );
+    const merged = await this.recordManager.mergeCapture(recordId, patch, {
+      id: 1,
+      username: 'system',
+      role: 'admin',
+    } as any);
 
     coreInfo('Redaction override applied', {
       operation: 'broadcast-box:redaction:override',

@@ -156,14 +156,14 @@
                   <div class="grid grid-cols-2 gap-2 mt-1 text-xs">
                     <div>
                       <span class="text-gray-500"
-                        >{{ t('geography.min') }}:</span
+                        >{{ t('geography.min') }}{{ t('common.colon') }}</span
                       >
                       {{ geographyFile.bounds.minLon.toFixed(6) }},
                       {{ geographyFile.bounds.minLat.toFixed(6) }}
                     </div>
                     <div>
                       <span class="text-gray-500"
-                        >{{ t('geography.max') }}:</span
+                        >{{ t('geography.max') }}{{ t('common.colon') }}</span
                       >
                       {{ geographyFile.bounds.maxLon.toFixed(6) }},
                       {{ geographyFile.bounds.maxLat.toFixed(6) }}
@@ -205,19 +205,22 @@
                   <div class="mt-1 space-y-1">
                     <div v-if="geographyFile.metadata.source" class="text-xs">
                       <span class="text-gray-500"
-                        >{{ t('geography.source') }}:</span
+                        >{{ t('geography.source')
+                        }}{{ t('common.colon') }}</span
                       >
                       {{ geographyFile.metadata.source }}
                     </div>
                     <div v-if="geographyFile.metadata.version" class="text-xs">
                       <span class="text-gray-500"
-                        >{{ t('geography.version') }}:</span
+                        >{{ t('geography.version')
+                        }}{{ t('common.colon') }}</span
                       >
                       {{ geographyFile.metadata.version }}
                     </div>
                     <div v-if="geographyFile.metadata.accuracy" class="text-xs">
                       <span class="text-gray-500"
-                        >{{ t('geography.accuracy') }}:</span
+                        >{{ t('geography.accuracy')
+                        }}{{ t('common.colon') }}</span
                       >
                       {{ geographyFile.metadata.accuracy }}
                     </div>
@@ -388,7 +391,7 @@ const breadcrumbItems = computed(() => [
 ]);
 
 const canEditGeography = computed(() => {
-  return authStore.user?.role === 'admin' || authStore.user?.role === 'editor';
+  return authStore.hasPermission('geography:manage');
 });
 
 const parsedGeoJsonData = computed(() => {
@@ -425,7 +428,8 @@ const loadGeographyFile = async () => {
       // Parse content for statistics
       await parseContent();
     } else {
-      error.value = extractErrorMessage(response) || t('geography.failedToLoad');
+      error.value =
+        extractErrorMessage(response) || t('geography.failedToLoad');
     }
   } catch (err) {
     console.error('Error loading geography file:', err);

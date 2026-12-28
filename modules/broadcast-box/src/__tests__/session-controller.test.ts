@@ -3,12 +3,51 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { SessionController } from '../services/session-controller.js';
+import {
+  SessionController,
+  parseSourceFallbacks,
+} from '../services/session-controller.js';
 import type { Logger, RecordManager } from '@civicpress/core';
 import type { DeviceManager } from '../services/device-manager.js';
 import type { DeviceConnectionTracker } from '../services/device-connection-tracker.js';
 import type { RoomManager } from '@civicpress/realtime';
 import type { ProtocolHandler } from '../websocket/protocol.js';
+
+describe('parseSourceFallbacks', () => {
+  const ack = (source_fallbacks: unknown) => ({
+    config_applied: { source_fallbacks },
+  });
+
+  it('reads what the device reported', () => {
+    expect(
+      parseSourceFallbacks(
+        ack([{ kind: 'video', configured: 'cam1', using: 'cam0' }])
+      )
+    ).toEqual([{ kind: 'video', configured: 'cam1', using: 'cam0' }]);
+  });
+
+  it('keeps an entry whose replacement is not named', () => {
+    expect(
+      parseSourceFallbacks(ack([{ kind: 'audio', configured: 'usb_mic' }]))
+    ).toEqual([{ kind: 'audio', configured: 'usb_mic', using: null }]);
+  });
+
+  it('drops anything malformed and never throws', () => {
+    expect(parseSourceFallbacks(undefined)).toEqual([]);
+    expect(parseSourceFallbacks({})).toEqual([]);
+    expect(parseSourceFallbacks(ack('usb_mic'))).toEqual([]);
+    expect(
+      parseSourceFallbacks(
+        ack([
+          null,
+          { kind: 'smell', configured: 'x' },
+          { kind: 'audio' },
+          { kind: 'audio', configured: '' },
+        ])
+      )
+    ).toEqual([]);
+  });
+});
 
 describe('SessionController', () => {
   let sessionController: SessionController;
@@ -358,7 +397,9 @@ describe('SessionController', () => {
         mockLogger,
         { executeCommand } as any
       );
-      (controller as any).sessionModel = (sessionController as any).sessionModel;
+      (controller as any).sessionModel = (
+        sessionController as any
+      ).sessionModel;
       (controller as any).deviceEventModel = (
         sessionController as any
       ).deviceEventModel;
@@ -410,6 +451,64 @@ describe('SessionController', () => {
       expect(result.status).toBe('recording');
     });
 
+    it('records it when the device says it is using another input than configured', async () => {
+      const executeCommand = vi.fn().mockResolvedValue({
+        success: true,
+        ack: {
+          payload: {
+            status: 'started',
+            config_applied: {
+              audio_source: 'hdmi_audio',
+              source_fallbacks: [
+                { kind: 'audio', configured: 'usb_mic', using: 'hdmi_audio' },
+              ],
+            },
+          },
+        },
+      });
+      const controller = buildController(executeCommand);
+      primeHappyDevice();
+      const events = (sessionController as any).deviceEventModel;
+      events.create.mockClear();
+
+      const result = await controller.startSession({
+        deviceId: 'device-id',
+        civicpressSessionId: 'session-id',
+        metadata: {},
+      });
+
+      // It still records — whether to refuse instead is not decided here.
+      expect(result.status).toBe('recording');
+      expect(result.metadata.sourceFallbacks).toEqual([
+        { kind: 'audio', configured: 'usb_mic', using: 'hdmi_audio' },
+      ]);
+      expect(events.create).toHaveBeenCalledWith(
+        expect.objectContaining({ eventType: 'session.source_fallback' })
+      );
+    });
+
+    it('adds nothing to a session that uses its configured inputs', async () => {
+      const executeCommand = vi.fn().mockResolvedValue({
+        success: true,
+        ack: { payload: { config_applied: { audio_source: 'usb_mic' } } },
+      });
+      const controller = buildController(executeCommand);
+      primeHappyDevice();
+      const events = (sessionController as any).deviceEventModel;
+      events.create.mockClear();
+
+      const result = await controller.startSession({
+        deviceId: 'device-id',
+        civicpressSessionId: 'session-id',
+        metadata: {},
+      });
+
+      expect(result.metadata).toBeUndefined();
+      expect(events.create).not.toHaveBeenCalledWith(
+        expect.objectContaining({ eventType: 'session.source_fallback' })
+      );
+    });
+
     it('marks the session failed and rethrows when the device never acks', async () => {
       const executeCommand = vi
         .fn()
@@ -458,6 +557,28 @@ describe('SessionController', () => {
         state: { status: 'idle' },
       });
     };
+
+    it('keeps the title on the session, so lists can name it', async () => {
+      primeConnectedIdleDevice();
+      mockRecordManager.createRecord = vi
+        .fn()
+        .mockResolvedValue({ id: 'record-1', type: 'session' });
+      const startSession = vi
+        .spyOn(sessionController, 'startSession')
+        .mockResolvedValue({ id: 'bsid' } as any);
+
+      await sessionController.quickStartSession({
+        deviceId: 'device-id',
+        title: '  Council, 12 December  ',
+      });
+
+      expect(startSession).toHaveBeenCalledWith({
+        deviceId: 'device-id',
+        civicpressSessionId: 'record-1',
+        metadata: { title: 'Council, 12 December' },
+      });
+      startSession.mockRestore();
+    });
 
     it('rejects a meetingId that resolves to no record (maps to 404)', async () => {
       primeConnectedIdleDevice();
@@ -833,8 +954,8 @@ describe('SessionController', () => {
 
       await sessionController.linkFileToSession('bs-1', 'storage-uuid-1');
 
-      const written = await mockRecordManager.mergeCapture.mock.results[0]
-        .value;
+      const written =
+        await mockRecordManager.mergeCapture.mock.results[0].value;
       expect(written.av_file).toBe('storage-uuid-1');
       expect(written.redaction_status).toBe('pending');
       // segments + timing from the manifest survive the finalize write.
@@ -882,8 +1003,8 @@ describe('SessionController', () => {
         segments: [{ start: 0, end: 30, visibility: 'public' }],
       });
 
-      const written = await mockRecordManager.mergeCapture.mock.results[0]
-        .value;
+      const written =
+        await mockRecordManager.mergeCapture.mock.results[0].value;
       expect(written.av_file).toBe('av-uuid-9'); // not clobbered
       expect(written.device).toBe('bb-001');
       expect(written.segments).toEqual([
@@ -907,8 +1028,8 @@ describe('SessionController', () => {
       const overlay = mockRecordManager.mergeCapture.mock.calls[0][1];
       expect(overlay.av_file).toBeUndefined();
       // …so the merged capture keeps the finalize-bound file.
-      const written = await mockRecordManager.mergeCapture.mock.results[0]
-        .value;
+      const written =
+        await mockRecordManager.mergeCapture.mock.results[0].value;
       expect(written.av_file).toBe('av-uuid-9'); // manifest could not repoint it
     });
 
@@ -988,6 +1109,651 @@ describe('SessionController', () => {
       await expect(
         sessionController.overrideRedaction('missing', 'retry', 'x')
       ).rejects.toThrow(/Session record not found/);
+    });
+  });
+  describe('setSessionVisibility — device-confirmed (fail-closed)', () => {
+    const buildController = (executeCommand?: any) => {
+      const controller = new SessionController(
+        mockDeviceManager,
+        mockConnectionTracker,
+        mockRoomManager,
+        mockProtocol,
+        mockRecordManager,
+        (sessionController as any).db,
+        mockLogger,
+        executeCommand ? ({ executeCommand } as any) : undefined
+      );
+      (controller as any).sessionModel = (
+        sessionController as any
+      ).sessionModel;
+      (controller as any).deviceEventModel = (
+        sessionController as any
+      ).deviceEventModel;
+      return controller;
+    };
+
+    const primeSession = (overrides: Record<string, unknown> = {}) => {
+      const sm = (sessionController as any).sessionModel;
+      const row = {
+        id: 'bsid',
+        deviceId: 'device-id',
+        status: 'recording',
+        metadata: { quality: 'high' },
+        ...overrides,
+      };
+      sm.getById.mockResolvedValue(row);
+      sm.update.mockImplementation(async (_id: string, patch: any) => ({
+        ...row,
+        ...patch,
+      }));
+      return sm;
+    };
+
+    it('stores the new visibility only after the device acks', async () => {
+      const executeCommand = vi.fn().mockResolvedValue({ success: true });
+      const sm = primeSession();
+
+      const result = await buildController(executeCommand).setSessionVisibility(
+        'bsid',
+        'in_camera',
+        7
+      );
+
+      expect(executeCommand).toHaveBeenCalledWith({
+        deviceId: 'device-id',
+        action: 'set_visibility',
+        payload: { visibility: 'in_camera' },
+        source: { type: 'user', userId: 7 },
+      });
+      expect(result.metadata.visibility?.current).toBe('in_camera');
+      expect(result.metadata.visibility?.transitions).toEqual([
+        { visibility: 'in_camera', at: result.metadata.visibility?.changedAt },
+      ]);
+      // Unrelated metadata survives the write.
+      expect(result.metadata.quality).toBe('high');
+      expect(sm.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('a confirmed switch drops an earlier disagreement flag', async () => {
+      const executeCommand = vi.fn().mockResolvedValue({ success: true });
+      primeSession({
+        metadata: {
+          quality: 'high',
+          visibilityMismatch: { deviceReports: 'public', since: 'x' },
+        },
+      });
+
+      const result = await buildController(executeCommand).setSessionVisibility(
+        'bsid',
+        'in_camera',
+        7
+      );
+
+      expect(result.metadata.visibilityMismatch).toBeUndefined();
+      expect(result.metadata.visibility?.current).toBe('in_camera');
+      expect(result.metadata.quality).toBe('high');
+    });
+
+    it('appends to the transition history on each confirmed change', async () => {
+      const executeCommand = vi.fn().mockResolvedValue({ success: true });
+      primeSession({
+        metadata: {
+          visibility: {
+            current: 'in_camera',
+            changedAt: '2026-01-01T00:00:00.000Z',
+            transitions: [
+              { visibility: 'in_camera', at: '2026-01-01T00:00:00.000Z' },
+            ],
+          },
+        },
+      });
+
+      const result = await buildController(executeCommand).setSessionVisibility(
+        'bsid',
+        'public'
+      );
+
+      expect(result.metadata.visibility?.current).toBe('public');
+      expect(
+        result.metadata.visibility?.transitions.map((x) => x.visibility)
+      ).toEqual(['in_camera', 'public']);
+    });
+
+    it('leaves the stored state untouched when the device does not ack', async () => {
+      const executeCommand = vi
+        .fn()
+        .mockResolvedValue({ success: false, error: 'Device not connected' });
+      const sm = primeSession();
+
+      await expect(
+        buildController(executeCommand).setSessionVisibility(
+          'bsid',
+          'in_camera'
+        )
+      ).rejects.toMatchObject({
+        name: 'VisibilityNotConfirmedError',
+        message: 'Device not connected',
+      });
+      expect(sm.update).not.toHaveBeenCalled();
+    });
+
+    it('refuses (no best-effort send) when there is no command service to confirm with', async () => {
+      const sm = primeSession();
+
+      await expect(
+        buildController().setSessionVisibility('bsid', 'in_camera')
+      ).rejects.toMatchObject({ name: 'VisibilityNotConfirmedError' });
+      expect(sm.update).not.toHaveBeenCalled();
+      expect(mockProtocol.createCommand).not.toHaveBeenCalled();
+    });
+
+    it('rejects a session that is not recording, without contacting the device', async () => {
+      const executeCommand = vi.fn();
+      primeSession({ status: 'stopping' });
+
+      await expect(
+        buildController(executeCommand).setSessionVisibility(
+          'bsid',
+          'in_camera'
+        )
+      ).rejects.toThrow('is not recording');
+      expect(executeCommand).not.toHaveBeenCalled();
+    });
+
+    it('rejects an unknown session', async () => {
+      const executeCommand = vi.fn();
+      (sessionController as any).sessionModel.getById.mockResolvedValue(null);
+
+      await expect(
+        buildController(executeCommand).setSessionVisibility('nope', 'public')
+      ).rejects.toThrow('Session not found');
+      expect(executeCommand).not.toHaveBeenCalled();
+    });
+  });
+  describe('a recording the device has lost', () => {
+    const buildController = (executeCommand?: any) => {
+      const controller = new SessionController(
+        mockDeviceManager,
+        mockConnectionTracker,
+        mockRoomManager,
+        mockProtocol,
+        mockRecordManager,
+        (sessionController as any).db,
+        mockLogger,
+        executeCommand ? ({ executeCommand } as any) : undefined
+      );
+      (controller as any).sessionModel = (
+        sessionController as any
+      ).sessionModel;
+      (controller as any).deviceEventModel = (
+        sessionController as any
+      ).deviceEventModel;
+      return controller;
+    };
+    const live = {
+      id: 'bsid',
+      deviceId: 'device-id',
+      status: 'recording',
+      metadata: {},
+    };
+    const prime = () => {
+      const sm = (sessionController as any).sessionModel;
+      mockDeviceManager.getDevice.mockResolvedValue({ id: 'device-id' });
+      sm.list.mockResolvedValue([live]);
+      sm.getById.mockResolvedValue(live);
+      sm.update.mockImplementation(async (_id: string, patch: any) => ({
+        ...live,
+        ...patch,
+      }));
+      return sm;
+    };
+    const T0 = 1_000_000;
+
+    describe('reconcileWithDeviceReport', () => {
+      it('leaves a session alone while the device reports recording it', async () => {
+        const sm = prime();
+        const controller = buildController();
+        for (const t of [T0, T0 + 30_000, T0 + 60_000]) {
+          expect(
+            await controller.reconcileWithDeviceReport(
+              'device-id',
+              { sessionId: 'bsid' },
+              t
+            )
+          ).toEqual([]);
+        }
+        expect(sm.update).not.toHaveBeenCalled();
+        // Only this device's recording sessions are ever considered.
+        expect(sm.list).toHaveBeenCalledWith({
+          deviceId: 'device-id',
+          status: 'recording',
+        });
+      });
+
+      it('never acts on a single report that disowns the session', async () => {
+        const sm = prime();
+        const result = await buildController().reconcileWithDeviceReport(
+          'device-id',
+          { sessionId: null },
+          T0
+        );
+        expect(result).toEqual([]);
+        expect(sm.update).not.toHaveBeenCalled();
+      });
+
+      it('marks the session failed once the device has disowned it past the grace period', async () => {
+        const sm = prime();
+        const controller = buildController();
+        await controller.reconcileWithDeviceReport(
+          'device-id',
+          { sessionId: null },
+          T0
+        );
+        const result = await controller.reconcileWithDeviceReport(
+          'device-id',
+          { sessionId: null },
+          T0 + 30_000
+        );
+
+        expect(result.map((x) => x.id)).toEqual(['bsid']);
+        expect(sm.update).toHaveBeenCalledWith(
+          'bsid',
+          expect.objectContaining({ status: 'failed' })
+        );
+        expect(mockConnectionTracker.updateDeviceState).toHaveBeenCalledWith(
+          'device-id',
+          { status: 'idle', activeSessionId: undefined }
+        );
+      });
+
+      it('does not act inside the grace period, however many reports arrive', async () => {
+        const sm = prime();
+        const controller = buildController();
+        for (const t of [T0, T0 + 5_000, T0 + 24_999]) {
+          await controller.reconcileWithDeviceReport(
+            'device-id',
+            { sessionId: null },
+            t
+          );
+        }
+        expect(sm.update).not.toHaveBeenCalled();
+      });
+
+      it('forgives a stale report: a later matching report resets the clock', async () => {
+        const sm = prime();
+        const controller = buildController();
+        // Built just before start_session landed, delivered just after.
+        await controller.reconcileWithDeviceReport(
+          'device-id',
+          { sessionId: null },
+          T0
+        );
+        await controller.reconcileWithDeviceReport(
+          'device-id',
+          { sessionId: 'bsid' },
+          T0 + 30_000
+        );
+        // A much later single miss is again just one report.
+        await controller.reconcileWithDeviceReport(
+          'device-id',
+          { sessionId: null },
+          T0 + 600_000
+        );
+        expect(sm.update).not.toHaveBeenCalled();
+      });
+
+      it('treats the device recording a DIFFERENT session as having lost this one', async () => {
+        const sm = prime();
+        const controller = buildController();
+        await controller.reconcileWithDeviceReport(
+          'device-id',
+          { sessionId: 'other' },
+          T0
+        );
+        await controller.reconcileWithDeviceReport(
+          'device-id',
+          { sessionId: 'other' },
+          T0 + 30_000
+        );
+        expect(sm.update).toHaveBeenCalledWith(
+          'bsid',
+          expect.objectContaining({ status: 'failed' })
+        );
+      });
+
+      it('resolves a device given by its UUID to its database id', async () => {
+        const sm = prime();
+        mockDeviceManager.getDevice.mockResolvedValue(null);
+        mockDeviceManager.getDeviceByUuid = vi
+          .fn()
+          .mockResolvedValue({ id: 'device-id' });
+        await buildController().reconcileWithDeviceReport(
+          'the-uuid',
+          { sessionId: 'bsid' },
+          T0
+        );
+        expect(sm.list).toHaveBeenCalledWith({
+          deviceId: 'device-id',
+          status: 'recording',
+        });
+      });
+    });
+
+    describe('a stopped session whose recording is not on its way', () => {
+      const stopped = (metadata: any = {}) => ({
+        id: 'bsid',
+        deviceId: 'device-id',
+        status: 'stopping',
+        metadata,
+      });
+      const primeStopped = (session: any) => {
+        const sm = prime();
+        sm.list.mockImplementation(async (filter: any) =>
+          filter.status === 'stopping' ? [session] : []
+        );
+        return sm;
+      };
+      const report = (controller: any, r: any, at: number) =>
+        controller.reconcileWithDeviceReport('device-id', r, at);
+      const idle = { sessionId: null, uploadsPending: 0 };
+
+      it('is left alone while the device still holds the session', async () => {
+        const sm = primeStopped(stopped());
+        const controller = buildController();
+        for (const t of [T0, T0 + 60_000, T0 + 600_000]) {
+          await report(controller, { sessionId: 'bsid', uploadsPending: 0 }, t);
+        }
+        expect(sm.update).not.toHaveBeenCalled();
+      });
+
+      it('is left alone while an upload is queued or running, however long', async () => {
+        const sm = primeStopped(stopped());
+        const controller = buildController();
+        for (const t of [T0, T0 + 60_000, T0 + 3_600_000]) {
+          await report(controller, { sessionId: null, uploadsPending: 1 }, t);
+        }
+        expect(sm.update).not.toHaveBeenCalled();
+      });
+
+      it('is not flagged inside the grace period', async () => {
+        const sm = primeStopped(stopped());
+        const controller = buildController();
+        for (const t of [T0, T0 + 30_000, T0 + 59_999]) {
+          await report(controller, idle, t);
+        }
+        expect(sm.update).not.toHaveBeenCalled();
+      });
+
+      it('is flagged, not failed, once the device has had nothing to send past the grace', async () => {
+        const sm = primeStopped(stopped({ quality: 'high' }));
+        const events = (sessionController as any).deviceEventModel;
+        events.create.mockClear();
+        const controller = buildController();
+        await report(controller, idle, T0);
+        await report(controller, idle, T0 + 60_000);
+
+        expect(sm.update).toHaveBeenCalledTimes(1);
+        const [id, patch] = sm.update.mock.calls[0];
+        expect(id).toBe('bsid');
+        expect(patch.metadata).toEqual({
+          quality: 'high',
+          uploadMissing: { since: new Date(T0).toISOString() },
+        });
+        // The recording may still be on the device: never failed from here.
+        expect(patch.status).toBeUndefined();
+        expect(events.create).toHaveBeenCalledWith(
+          expect.objectContaining({
+            eventType: 'session.upload_missing',
+            eventData: { sessionId: 'bsid' },
+          })
+        );
+      });
+
+      it('is flagged once, not again on every later report', async () => {
+        const sm = primeStopped(stopped({ uploadMissing: { since: 'x' } }));
+        const controller = buildController();
+        for (const t of [T0, T0 + 60_000, T0 + 120_000]) {
+          await report(controller, idle, t);
+        }
+        expect(sm.update).not.toHaveBeenCalled();
+      });
+
+      it('loses the flag if the device starts sending after all', async () => {
+        const sm = primeStopped(
+          stopped({ quality: 'high', uploadMissing: { since: 'x' } })
+        );
+        await report(
+          buildController(),
+          { sessionId: null, uploadsPending: 1 },
+          T0
+        );
+        expect(sm.update).toHaveBeenCalledTimes(1);
+        expect(sm.update.mock.calls[0][1].metadata).toEqual({
+          quality: 'high',
+        });
+      });
+
+      it('a report with something pending resets the clock', async () => {
+        const sm = primeStopped(stopped());
+        const controller = buildController();
+        await report(controller, idle, T0);
+        await report(
+          controller,
+          { sessionId: null, uploadsPending: 1 },
+          T0 + 30_000
+        );
+        await report(controller, idle, T0 + 61_000);
+        expect(sm.update).not.toHaveBeenCalled();
+      });
+
+      it('says nothing for an appliance that does not report its upload queue', async () => {
+        const sm = primeStopped(stopped());
+        const controller = buildController();
+        for (const t of [T0, T0 + 60_000, T0 + 600_000]) {
+          await report(controller, { sessionId: null }, t);
+        }
+        expect(sm.update).not.toHaveBeenCalled();
+        expect(sm.list).not.toHaveBeenCalledWith(
+          expect.objectContaining({ status: 'stopping' })
+        );
+      });
+    });
+
+    describe('the device reports public / in camera', () => {
+      const primeWith = (metadata: any) => {
+        const sm = prime();
+        const session = { ...live, metadata };
+        sm.list.mockResolvedValue([session]);
+        sm.getById.mockResolvedValue(session);
+        return sm;
+      };
+      const report = (controller: any, visibility: any, at: number) =>
+        controller.reconcileWithDeviceReport(
+          'device-id',
+          { sessionId: 'bsid', visibility },
+          at
+        );
+      const inCamera = {
+        visibility: { current: 'in_camera', changedAt: 'x', transitions: [] },
+      };
+
+      it('says nothing while the device agrees with the record', async () => {
+        const sm = primeWith(inCamera);
+        const controller = buildController();
+        for (const t of [T0, T0 + 30_000, T0 + 60_000]) {
+          await report(controller, 'in_camera', t);
+        }
+        expect(sm.update).not.toHaveBeenCalled();
+      });
+
+      it('treats a session with no recorded switch as public', async () => {
+        const sm = primeWith({});
+        const controller = buildController();
+        await report(controller, 'public', T0);
+        await report(controller, 'public', T0 + 30_000);
+        expect(sm.update).not.toHaveBeenCalled();
+      });
+
+      it('does not flag one disagreeing report (it may have crossed a switch)', async () => {
+        const sm = primeWith(inCamera);
+        await report(buildController(), 'public', T0);
+        expect(sm.update).not.toHaveBeenCalled();
+      });
+
+      it('flags it when the device keeps reporting public while we show in camera', async () => {
+        const sm = primeWith(inCamera);
+        const events = (sessionController as any).deviceEventModel;
+        events.create.mockClear();
+        const controller = buildController();
+        await report(controller, 'public', T0);
+        await report(controller, 'public', T0 + 30_000);
+
+        expect(sm.update).toHaveBeenCalledTimes(1);
+        const [, patch] = sm.update.mock.calls[0];
+        expect(patch.metadata.visibilityMismatch).toEqual({
+          deviceReports: 'public',
+          since: new Date(T0).toISOString(),
+        });
+        // Our own record is not rewritten: the operator is told, not overruled.
+        expect(patch.metadata.visibility.current).toBe('in_camera');
+        expect(patch.status).toBeUndefined();
+        expect(events.create).toHaveBeenCalledWith(
+          expect.objectContaining({
+            eventType: 'session.visibility_mismatch',
+            eventData: {
+              sessionId: 'bsid',
+              recorded: 'in_camera',
+              deviceReports: 'public',
+            },
+          })
+        );
+      });
+
+      it('flags the other direction too: device in camera, record public', async () => {
+        const sm = primeWith({});
+        const controller = buildController();
+        await report(controller, 'in_camera', T0);
+        await report(controller, 'in_camera', T0 + 30_000);
+        expect(
+          sm.update.mock.calls[0][1].metadata.visibilityMismatch.deviceReports
+        ).toBe('in_camera');
+      });
+
+      it('a matching report in between resets the clock', async () => {
+        const sm = primeWith(inCamera);
+        const controller = buildController();
+        await report(controller, 'public', T0);
+        await report(controller, 'in_camera', T0 + 30_000);
+        await report(controller, 'public', T0 + 60_000);
+        expect(sm.update).not.toHaveBeenCalled();
+      });
+
+      it('does not write the same flag again on every report', async () => {
+        const sm = primeWith({
+          ...inCamera,
+          visibilityMismatch: { deviceReports: 'public', since: 'x' },
+        });
+        const controller = buildController();
+        for (const t of [T0, T0 + 30_000, T0 + 60_000]) {
+          await report(controller, 'public', t);
+        }
+        expect(sm.update).not.toHaveBeenCalled();
+      });
+
+      it('clears the flag as soon as the device agrees again', async () => {
+        const sm = primeWith({
+          ...inCamera,
+          visibilityMismatch: { deviceReports: 'public', since: 'x' },
+        });
+        await report(buildController(), 'in_camera', T0);
+        expect(sm.update).toHaveBeenCalledTimes(1);
+        const [, patch] = sm.update.mock.calls[0];
+        expect(patch.metadata.visibilityMismatch).toBeUndefined();
+        expect(patch.metadata.visibility.current).toBe('in_camera');
+      });
+
+      it('ignores appliances that do not report visibility, and junk values', async () => {
+        const sm = primeWith(inCamera);
+        const controller = buildController();
+        for (const v of [undefined, null, 'secret', undefined]) {
+          await report(controller, v, T0 + 100_000);
+        }
+        await report(controller, undefined, T0 + 200_000);
+        expect(sm.update).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('stopSession', () => {
+      it('fails the session instead of parking it in stopping when the device has no such session', async () => {
+        const sm = prime();
+        const executeCommand = vi.fn().mockResolvedValue({
+          success: false,
+          error: 'Failed to stop session (no active session)',
+          errorCode: 'ERR_SESSION_NOT_ACTIVE',
+        });
+
+        await buildController(executeCommand).stopSession('bsid');
+
+        expect(executeCommand).toHaveBeenCalledWith(
+          expect.objectContaining({
+            deviceId: 'device-id',
+            action: 'stop_session',
+            payload: { sessionId: 'bsid' },
+          })
+        );
+        const statuses = sm.update.mock.calls.map((c: any[]) => c[1].status);
+        expect(statuses).toContain('failed');
+        expect(statuses).not.toContain('stopping');
+      });
+
+      it.each([
+        ['acknowledged', { success: true }],
+        ['timed out', { success: false, errorCode: 'TIMEOUT' }],
+        [
+          'device unreachable',
+          { success: false, errorCode: 'DEVICE_NOT_CONNECTED' },
+        ],
+      ])('records the stop as before when it is %s', async (_n, answer) => {
+        const sm = prime();
+        await buildController(vi.fn().mockResolvedValue(answer)).stopSession(
+          'bsid'
+        );
+        const statuses = sm.update.mock.calls.map((c: any[]) => c[1].status);
+        expect(statuses).toEqual(['stopping']);
+      });
+    });
+
+    describe('setSessionVisibility', () => {
+      it('ends the session and says so when the device answers that it has none', async () => {
+        const sm = prime();
+        const executeCommand = vi.fn().mockResolvedValue({
+          success: false,
+          error: 'no active session',
+          errorCode: 'ERR_SESSION_NOT_ACTIVE',
+        });
+
+        await expect(
+          buildController(executeCommand).setSessionVisibility('bsid', 'public')
+        ).rejects.toMatchObject({ name: 'SessionLostOnDeviceError' });
+        expect(sm.update).toHaveBeenCalledWith(
+          'bsid',
+          expect.objectContaining({ status: 'failed' })
+        );
+      });
+
+      it('keeps the session recording on any other failure (a retry may work)', async () => {
+        const sm = prime();
+        const executeCommand = vi.fn().mockResolvedValue({
+          success: false,
+          error: 'Command timeout',
+          errorCode: 'TIMEOUT',
+        });
+
+        await expect(
+          buildController(executeCommand).setSessionVisibility('bsid', 'public')
+        ).rejects.toMatchObject({ name: 'VisibilityNotConfirmedError' });
+        expect(sm.update).not.toHaveBeenCalled();
+      });
     });
   });
 });

@@ -2477,9 +2477,11 @@ about either.
 
       **Outcome.** `getAllowedTransitions` falls back to the `record_drafts` row.
 
-- [ ] **"Change status to …" answers 500 when there is nothing to publish.** The
-      editor's generic status items go through `POST /records/:id/publish`,
-      which requires a draft. For a record with no draft it throws a plain
+- [x] **"Change status to …" answers 500 when there is nothing to publish. FIXED
+      2026-12-12** — `publishDraft` now answers `404 DRAFT_NOT_FOUND` (test in
+      `tests/api/shipped-review-chain.test.ts`). Original note: The editor's
+      generic status items go through `POST /records/:id/publish`, which
+      requires a draft. For a record with no draft it throws a plain
       `Error('Draft not found')`, which surfaces as `500 INTERNAL_ERROR`
       ("Failed to publish record") rather than a 4xx. Return-to-draft and
       archive do not have this problem: they use `POST /records/:id/status`.
@@ -2530,8 +2532,15 @@ about either.
 
 ### Test hygiene — found 2026-10-02
 
-- [ ] **Tests that boot without a hermetic instance context write into the
-      repository's own `.system-data`.** During a suite run the repo's
+- [x] **Tests that boot without a hermetic instance context write into the
+      repository's own `.system-data`. FIXED 2026-12-12** in the test setup, not
+      in product code: `tests/fixtures/ambient-instance-guard.ts` (a vitest
+      setup file) swaps the repository's ambient context for a throwaway
+      instance before each test, in both copies of core. Measured: eleven
+      `tests/core` files grew `activity.log` / `notification-audit.jsonl`
+      before; the full suite (243 files) now leaves `.system-data` untouched.
+      The "fail loudly" variant below was not built — it would need every bare
+      test rewritten first. Original note: During a suite run the repo's
       `.system-data/notification-audit.jsonl` grows (mtime moves), and until
       2026-10-02 the same was true of `activity.log`: core tests that call
       `new CivicPress({ dataDir })` without `createTestInstance` /
@@ -2668,3 +2677,447 @@ Recorded so they are not re-investigated:
   that return it are behind `config:manage` plus `system:admin`, and
   configuration export excludes it.
 - Notification audit rows carry no recipient and no template data.
+
+## BroadcastBox — found during the 2026-12-11 hardware test
+
+Found while running the appliance end to end from a phone (start → in camera →
+stop → redacted video + transcript) and during a Chrome pass on the new live
+session controls. "Device" paths are in the BroadcastBox hardware repo.
+Narrative and reproduction detail:
+`docs/handoff/2026-12-11-bb-live-session-controls.md`.
+
+### Landed on `feat/bb-live-session-controls` (not yet merged)
+
+- [x] **Live session controls on the session record page** — public ↔ in camera,
+      device-confirmed (`POST /broadcast-box/sessions/:id/visibility`);
+      `LiveSessionPanel.vue`.
+- [x] **A recording the device has lost is noticed** — status-report
+      reconciliation (`SessionController.reconcileWithDeviceReport`), 409
+      `SESSION_LOST_ON_DEVICE`, "Recording interrupted" on the page. Verified on
+      the appliance (failed 67 s after its service was restarted mid-recording).
+- [x] **A page reload signed the user out** — duplicate `Authorization` header
+      (`app/utils/http-headers.ts`, `plugins/01-civicApi.ts`). Every full load
+      by a signed-in user, on any page.
+- [x] **Bearer token logged to the browser console** on auth restore
+      (`stores/auth.ts`).
+
+### Open — reliability of an unattended appliance (do these first)
+
+- [ ] **Device tokens expire and nothing renews them** (`TOKEN_EXPIRY_HOURS` in
+      `modules/broadcast-box/src/services/device-auth.ts`; the server has
+      `refreshToken`, nothing calls it and nothing on the device asks for a new
+      token). An appliance left alone for longer than the lifetime goes
+      `AUTH_FAILED` → dormant and needs a manual re-enrol
+      (`POST /devices/:id/enroll` + `configure_device.py --enroll`). Hit for
+      real twice: the test appliance had been offline since September, and again
+      on 2026-12-28 after fifteen days away. PARTLY DONE 2026-12-28 — the
+      lifetime is 90 days instead of 7 (maintainer's decision: 90 days plus
+      renewal), so an absence has to be three months long before it locks a box
+      out. Renewal itself is still open.
+- [ ] **`sources.set` accepts an audio source the device cannot open, then
+      records from a fallback without saying so** (device
+      `command_handler.py:1767`, "Using fallback audio source"). The ack says
+      `configured`. A meeting can be recorded from the wrong microphone with no
+      warning anywhere. Should refuse, or report the source actually used.
+      PARTLY DONE 2026-12-12 — the "report the source actually used" half: the
+      device says so in its start acknowledgment
+      (`config_applied.source_fallbacks`, device repo branch
+      `feat/report-source-fallback`, pushed, not installed), the server records
+      it (`metadata.sourceFallbacks`, a `session.source_fallback` event) and the
+      session page shows a red "Recording from a different microphone / camera"
+      warning. Server and page are on this branch. Whether to refuse instead
+      stays open (see the Decision item).
+- [x] **Capture devices are enumerated only at device startup** — FIXED and
+      installed on the test appliance 2026-12-12 (device repo
+      `fix/capture-device-cache`): a camera or microphone plugged in later is
+      now seen.
+- [x] **`stop` on a session the device has already lost leaves it `stopping` for
+      ever.** FIXED `a11bc072` (acknowledged stop; verified on the appliance).
+      Was: Reconciliation only covers `recording`; extend it (or fail the
+      session when the device nacks `stop_session`).
+- [x] **The device does not report its current visibility.** Built 2026-12-12,
+      in two halves. Server and page (this branch, live on the test instance):
+      when two status reports in a row say something else than the recorded
+      state, the session gets `metadata.visibilityMismatch`, a
+      `session.visibility_mismatch` device event is logged, and the session page
+      shows a red "The device and this page disagree" warning. Neither side is
+      overwritten; a confirmed switch or an agreeing report clears it. Appliance
+      (device repo branch `feat/status-reports-visibility`, pushed, **not
+      installed on the test appliance yet**): the status report's session block
+      carries `visibility`. Until that is installed the check has nothing to
+      compare and stays silent (verified with a real recording).
+- [ ] **A partial recording on the device is orphaned when its service restarts
+      mid-session** — the file stays in `storage/<session>/`, is never uploaded,
+      and nothing reports it. Looked into on 2026-12-12; not built, because the
+      honest fix is a retention design, not a patch. What the code does today
+      (device repo): (1) the upload queue is in memory only (`upload_queue.py`),
+      so a restart also drops uploads that were queued or in flight, not just a
+      recording in progress; (2) nothing records which sessions were delivered —
+      there is no ledger or marker; (3) `StorageService.delete_session` is never
+      called, so **every recording stays on the appliance's disk for ever, raw
+      and unredacted, in-camera parts included** (27 session folders, about 0.6
+      GB, on the test appliance; a real one fills up, and holds closed-session
+      audio with no expiry); (4) the public / in-camera switch times live in
+      memory (`upload_coordinator.py`), so after a restart the device no longer
+      knows which parts of a partial file were in camera — **a leftover file
+      must never be uploaded automatically**. Needs the maintainer's decisions:
+      how long the appliance keeps a delivered recording, whether switch times
+      are written to disk as they happen, and what an operator is shown for an
+      undelivered one.
+- [ ] **AUTH_FAILED exits the device process and systemd restarts it every ~30
+      s** (unit ships `Restart=on-failure`). Needs the maintainer's call: stay
+      alive but quiet, or exit with a code the unit does not restart.
+
+### Open — operator experience
+
+- [ ] **No scheduled recordings.** The API has start-now only; the device's
+      scheduled/offline recording is a stub. Wants scoping (a meeting model
+      exists as a spec:
+      `docs/specs/2026-06-26-broadcast-box-meeting-model-design.md`).
+- [x] **Device setup controls in CivicPress** — all landed: source picker
+      (Settings → Broadcast Box → Sources, `DeviceSourcesDialog.vue`), online
+      state + health per device, renaming a device, and (2026-12-12)
+      picture-in-picture: choosing "Picture-in-picture (two cameras)" as the
+      camera asks for the full-frame camera, the inset camera, its corner and
+      its size; the layout is sent first and the camera switched only once the
+      appliance accepted it. Offered only when two cameras are connected.
+      Verified on the appliance from a 390 px browser, and by recording with it.
+- [ ] **Picture-in-picture always records the inset top-right** (device repo).
+      The layout stores the corner as `position`; the recording path read
+      `pip_position` and fell back to the default. Seen on the appliance:
+      bottom-right configured and acknowledged, top-right in the file. FIXED on
+      device repo branch `fix/pip-position-ignored` (pushed, **not installed**)
+      — until it is, the corner chosen in CivicPress has no effect.
+- [x] **The appliance reports "Picture-in-Picture" more than once in its
+      capabilities** — the status report appended it to a cached camera list on
+      every report (and a single camera then counted as two). FIXED on device
+      repo branch `fix/status-lists-pip-once` (pushed, not installed).
+      CivicPress already shows it once.
+- [ ] **Live preview in CivicPress** — the WebRTC relay through the device room
+      exists; there is no viewer. Until then the appliance's own config UI is
+      the only preview.
+- [~] **A device's name does not reach CivicPress** — renaming it in the
+  Rename-in-CivicPress LANDED (the practical fix). Still true that a name typed
+  into the appliance's own UI goes nowhere. Was: appliance's config UI changes
+  only the device.
+- [x] **Session manifests arrive UNVERIFIED after
+      `configure_device.py --enroll`** — the script built its enrollment service
+      without the device's signing key, so no public key was registered. FIXED
+      on device repo branch `fix/enroll-script-registers-signing-key` (pushed,
+      not installed). The test appliance was enrolled with the old script, so it
+      has no key on record and its manifests stay unverified until it is
+      enrolled again with the fixed script — the maintainer's call, since that
+      issues a new device token.
+
+### Appliance fixes in the device repo
+
+Branches `fix/capture-device-cache` and `fix/config-ui-enrolled-status` are
+pushed and were installed on the test appliance on 2026-12-12 (verified:
+reconnects, sources listed once, panel reports enrolled, a recording used the
+configured microphone and completed). Not yet merged to the device repo's
+`develop`.
+
+- [x] **A microphone plugged in after startup is never seen** — root cause of
+      the wrong-microphone recording: the video and audio device lists shared
+      one cache timestamp, so the audio list was enumerated once at startup.
+      Fixed on `fix/capture-device-cache` (separate timestamps, re-check before
+      any fallback, fallback from a configured source logged as a warning).
+      Installed 2026-12-12.
+- [x] **`/api/status` says `enrolled: false` on an enrolled device** — fixed on
+      `fix/config-ui-enrolled-status` (holding credentials counts). Installed
+      2026-12-12.
+- [ ] **Decision:** when the configured source is truly absent, should a
+      recording refuse to start instead of using another input? Today it records
+      from the first input found (now with a warning in the log).
+- [x] **`list_sources` returns "Picture-in-Picture" once more on every call**
+      (three times after three calls) — it appended to a cached list. FIXED on
+      `fix/capture-device-cache`; installed 2026-12-12.
+- [x] **`get_status` is an allowed command in the API but the device answers
+      "Unknown command type"** — the device now answers it with its current
+      status (device repo branch `feat/get-status-command`, pushed, not
+      installed).
+- [ ] **Device token refresh needs a design before code**: the server can rotate
+      (`refreshToken`, revokes the old token) but no route exposes it and the
+      device never asks. Rotation can lock a device out if the reply is lost
+      after the old token is revoked, and automatic re-enrolment is deliberately
+      disabled (one-time codes). Proposal to discuss: an authenticated HTTP
+      refresh the device calls when under 48 h remain, with the old token
+      honoured for a short overlap instead of revoked at once.
+
+### Open — the appliance's local config UI (device repo)
+
+- [ ] **`POST /api/config/apply` is a stub** (known: a unit test pins it
+      deliberately, `test_is_still_a_stub_that_only_promises_a_restart`)
+      (`web/api/routes.py:283`, "For now, just return success") — the UI's
+      apply/restart button reports success and does nothing. Implement or remove
+      the button.
+- [x] **`/api/status` reports `enrolled: false` on an enrolled, connected
+      device** — fixed and installed, see "Appliance fixes in the device repo".
+- [ ] **The config UI closes itself 15 minutes after the service starts, with no
+      setting.** A change adding `AP_MODE_TIMEOUT_MINUTES` (default unchanged)
+      exists on a local device-repo branch, `feat/ap-mode-timeout-setting`,
+      committed locally, not pushed — needs the maintainer's decision before it
+      goes anywhere.
+
+### Open — CivicPress UI and deployment
+
+- [x] **Dev proxy strips `/api`** — FIXED `fce89ad3`
+      (`modules/ui/dev-proxy.ts`). Was: (`modules/ui/nuxt.config.ts`,
+      `nitro.devProxy['/api']`): with the documented `CIVIC_API_CLIENT_BASE=''`
+      the proxied request reaches the API as `/v1/...` and login 404s, unless
+      `API_BASE_URL` ends in `/api`. The config comment says the path passes
+      through; it does not.
+- [x] **A clerk cannot record on an instance made by `civic init`, old or new.**
+      FIXED 2026-12-12. The earlier note here ("the shipped defaults are right")
+      was wrong: the built-in fallback roles grant the clerk the four
+      `broadcast-box:*` recording permissions, but `core/src/defaults/roles.yml`
+      — the file `civic init` actually writes — never did. Added there. For
+      instances that already exist, `civic doctor` now has a "Recording
+      permissions" line that names what the clerk role lacks and where to add it
+      (`cli/src/utils/role-status.ts`); verified against a copy of the test
+      instance with its original roles file. Existing roles files are not
+      rewritten: that stays the administrator's edit.
+- [x] **Sidebar user menu shows "Guest" while signed in as admin** — FIXED
+      `e75c27b0`: the account had no display name; falls back to the username.
+- [x] **Home page "Sign in" button does nothing** — FIXED `52d14a1c`. Real
+      cause: the layout opened the (hidden, modal) phone drawer on desktop, so
+      the first click on ANY page was swallowed.
+- [x] **Page loads spent the sign-in attempt limit** — found while testing;
+      FIXED `f161bc34`. The strict /auth window counted the `me`, `csrf-token`
+      and `providers` GETs; ~10 page loads locked an address out of signing in.
+- [x] **The login page says only "Login failed" when the server answers 429**
+      FIXED `19215b99`. — it should show "Too many authentication attempts — try
+      again later".
+- [x] FIXED `fe389457` (server already refused, cleanly). **"Start session"
+      stays enabled while the only device is already recording** — what a second
+      start does on a busy device is unchecked.
+- [x] FIXED `4b3230b9`. **A record the user may not see says "Failed to load
+      record"** — reads like a fault, not "you do not have access".
+- [x] **BroadcastBox storage ignores `storage.yml`** — FIXED 2026-12-12; the
+      real cause was not `backend.path`. The storage service is registered with
+      default settings and applies `storage.yml` only when something initializes
+      it. Storage routes and the transcription worker do; the BroadcastBox mount
+      did not. On an instance without transcription, a recording uploaded before
+      any storage route had been called was written under the default
+      `.system-data/storage`, and could not be found once the configured
+      location took over. It happened on the test instance: the first recording
+      of 2026-12-11 is in the wrong folder. The mount now applies the file first
+      (`modules/api/src/broadcast-box-bootstrap.ts`;
+      `tests/broadcast-box/storage-config-on-mount.test.ts` fails without it).
+      Also: `backend.path` really is a leftover (only `providers.<active>.path`
+      is used) — the API log and `civic doctor` ("Storage location") now say so
+      when the two differ, and a file with only the old `backend:` section gets
+      a local provider at that path instead of failing to start.
+- [x] **Production build of the UI on this branch** — checked 2026-12-12 in a
+      separate working copy (`nuxt build`: no errors; the built app serves and
+      loads its scripts). Only the usual chunk-size warning.
+- [x] **A stopped session whose recording never arrives said "Finishing the
+      recording" for ever** — FIXED 2026-12-12. When the device no longer holds
+      a `stopping` session and reports nothing queued or uploading for a minute,
+      the session gets `metadata.uploadMissing`, a `session.upload_missing`
+      device event is logged and the session page says "The recording has not
+      arrived". The session is not failed: the file may still be on the device
+      and a late upload is still accepted. Reproduced on the appliance (service
+      restarted as a recording was stopped: flagged after about 100 s; a normal
+      stop is not flagged; a new recording can still be started). Appliances
+      that do not report their upload queue are left alone.
+- [x] **Settings → Broadcast Box, found by the browser pass of 2026-12-12** —
+      all FIXED the same day: session rows overflowed a phone screen; status
+      chips and dates ignored the site language; a device's "last seen" only
+      moved when it connected (now with every status report); sessions were
+      listed by record id (new sessions keep their title in `metadata.title`).
+- [ ] **Escape does not close the phone drawer after its language submenu was
+      used** — focus is left on the user-menu button inside the drawer; the
+      first Escape closes the menu, the second does nothing. Tapping outside
+      closes it. Minor, keyboard only. NOT REPRODUCED 2026-12-12 in headless
+      Chromium at 500 px (open drawer, user menu, Language, choose Français:
+      first Escape closes the menu, second closes the drawer). Seen only in
+      Chrome on the Mac so far; needs exact steps before anything is changed.
+- [x] **BLOCKER — a recording that never goes in camera is never published.
+      VERIFIED 2026-12-12 on the test appliance** (fix installed with the
+      maintainer's approval): a 30-second recording with no visibility switch
+      arrived with one public segment, was published and transcribed within
+      minutes. The device-repo branch still has to be merged. Original note:
+      (found by the browser pass, 2026-12-12). The appliance sent an empty
+      segment list for a fully public recording; the server reads an empty list
+      as "visibility unknown" and holds it (correctly — fail closed). Only
+      sessions with at least one switch were published. FIXED in the device
+      repo, branch `fix/all-public-manifest-attests` (one public segment
+      covering the recording; still empty when the device did not see the
+      session start). Server unchanged. Open until installed on a device and a
+      never-switched recording is seen to publish.
+- [ ] **No way in the interface to release a held recording** — the API has
+      `POST /broadcast-box/sessions/records/:id/redaction` (`retry`,
+      `publish_public`, needs `storage:manage`), but nothing in the interface
+      calls it, so a recording "waiting for review" stays there. Needs a
+      Decision on who may attest and where the button lives.
+- [x] **Record pages ignored the site language for dates and "Record ID"**, and
+      the finishing line contradicted the "has not arrived" notice — FIXED
+      2026-12-12.
+- [x] **The API process ran out of memory after about three hours and died.
+      FIXED 2026-12-12.** Cause, from a heap sample of the running process:
+      `RecordSchemaValidator.validate` compiled the record schema on EVERY
+      validation, from a fresh deep copy, and Ajv keeps every schema object it
+      compiles. Every record read (`getRecord` → `parseFromMarkdown` →
+      `validate`) therefore leaked a compiled schema; the workers that re-read
+      held session records every ten seconds only made it fast. It affects any
+      long-running server, not just this instance. The suite could not see it:
+      under test the validator built a new Ajv per call. Now each distinct
+      schema is compiled once (bounded at 200). Measured on the test instance
+      over 150 s idle: 298 → 389 MB before, 44 → 45 MB after. Still open,
+      separately: nothing restarts the API if it dies (a deployment question).
+      Original note: (test instance, 2026-12-12 02:20 → 05:28 UTC; heap at the 4
+      GB limit, "Ineffective mark-compacts near heap limit"). Nothing restarted
+      it, so the instance was down for nine hours unnoticed. Not diagnosed. What
+      was unusual in that run: about ten session records held at "visibility
+      unknown", which the redaction and transcription workers re-examine every
+      cycle (the log has ~14,000 "holding" lines), so a leak per held record per
+      cycle is the first thing to rule out. Needs a heap profile before a fix; a
+      process supervisor for the API is a separate, deployment question.
+- [x] **An open session record page did not show the video and transcript when
+      processing finished** (browser pass, 2026-12-12) — FIXED: the page
+      re-reads the record quietly while the public video or the transcript is
+      outstanding (`useSessionProcessingRefresh`).
+- [ ] **Decision: session record page layout** — the recording is only inside
+      the collapsed "File Attachments" panel, and "Additional information" shows
+      the raw `capture` block (device id, file ids, segments) as JSON to anyone
+      who can read the record. Not a leak: the raw file id answers 401 / 403 to
+      signed-out and public users (checked 2026-12-12). Should a session show
+      its player up front, and should the capture block be hidden from
+      non-staff?
+- [ ] **A public variant can be fetched by its file id without signing in, even
+      while its session record is still a draft** (checked 2026-12-12:
+      `GET /storage/files/<public variant id>` → 200 signed out). The id is
+      unguessable and only shown to people who can read the record, so exposure
+      is narrow; whether the file should follow the record's visibility is a
+      Decision.
+- [x] **The cookie notice returned on every page load after "Opt out"** (browser
+      pass, 2026-12-12) — FIXED: a refusal is remembered in local storage
+      (`useCookieConsent`). Nothing reads the answer yet: no code behaves
+      differently after an opt-out, which is worth a look when analytics or any
+      optional cookie is added.
+
+### From the platform-wide UI audit (`docs/audits/2026-12-12-ui-audit.md`)
+
+- [x] **Route-guard messages were hard-coded English and some named the wrong
+      task** — FIXED: one translated message for all guards (`denyAccess`).
+- [x] **`/geography/create` and `/geography/[id]/edit` had no guard** — FIXED
+      (`require-geography-manage`); the create / edit buttons now check
+      `geography:manage`, the permission the API enforces, instead of a
+      permission and a role that do not exist.
+- [x] **Raw record page used the browser's date format** — FIXED.
+- [x] **`/auth` showed a lone English "Login" button** — FIXED: redirects.
+- [x] **A refused request was shown as empty data** — FIXED: `/settings/storage`
+      says "no access" after a 403 (and "could not be loaded" otherwise) instead
+      of "0 files"; `/settings/broadcast-box` no longer requests devices for a
+      role that may only see sessions. Still open: Storage is linked from
+      Settings for roles that cannot use it (which permission the config
+      endpoint should need is a Decision).
+- [x] **Hard-coded English** from the audit — moved to the translation files on
+      2026-12-13 (store toasts, record page, Drafts, geography, media player,
+      verify-email, user detail, status-change control, configuration index,
+      setup page, record-form lock messages).
+- [ ] **English that is not in this code**: "Show popup" aria-labels on the
+      records filters come from the component library defaults; the
+      configuration file names and descriptions come from `/config/list`.
+      Translating either needs a small design choice (library locale setting;
+      keys or a name map for the config list).
+- [x] **Record edit page** breadcrumb ("Drafts" for a published record) and
+      sideways scroll at 500 px — FIXED 2026-12-13.
+- [ ] **Decision (data integrity): a record read returns an id it cannot be
+      fetched by.** The indexer keys a file-imported record by its slug
+      (`entry.slug || file name`, `indexing-service.ts` `syncToDatabase`), while
+      `RecordManager.getRecord` returns the id parsed from the file's
+      frontmatter. For the six sample records these differ (`noise-ordinance` vs
+      `record-1723248000000`): list and read disagree,
+      `GET /records/<returned id>` is 404, and the edit form saves its draft
+      under the returned id, which the API treats as a _new_ draft ("Title and
+      type are required for new drafts" on an empty body) rather than an edit of
+      the published record. Records created through the API or the appliance are
+      unaffected. Options: (a) the read returns the id it was looked up by; (b)
+      the indexer keys by the frontmatter id and slugs become an alias; either
+      way existing rows or files need a one-time reconciliation. Until decided,
+      editing imported records in the UI is unsafe.
+- [x] **Verify-email** repeated its failure message and offered "back to
+      profile" when signed out — FIXED 2026-12-13.
+- [ ] **Decision: reset-password shows the form for a bad token.** Checking on
+      load needs an endpoint that tells an anonymous caller whether a reset
+      token is valid (a small oracle, and one more thing to rate-limit). Today
+      the answer comes only on submit.
+- [x] **`settings/users/[username]`** redirected silently and was in English —
+      FIXED 2026-12-13 (message via `denyAccess`, page translated).
+      `settings/configuration/[file]` only forwards to its guarded edit page.
+- [x] **Unauthenticated compute endpoints** `/geography/validate` and
+      `/geography/presets/:key/apply` — CHECKED 2026-12-13: both sit under the
+      API's global per-address limit (1000 requests per 15 minutes, `RateLimit`
+      headers present on the response). No stricter window of their own; none
+      added.
+- [ ] **Decision: record identity in the UI** — the `<h1>` and breadcrumb show
+      the record id, the URL uses the slug for some types and the id for
+      sessions, and the id in a slug URL gives 404.
+- [ ] **Decision: lists** — items are not links (no new-tab, no middle click);
+      previews show raw Markdown; the home page and the record page show
+      different dates for the same record.
+- [ ] **Decision: hide Drafts** from roles that cannot create records.
+- [ ] **Decision: cookie notice position** — it sits over the Language submenu
+      until answered.
+- [x] **The live panel polled every 5 s for a session whose upload was flagged
+      missing** — FIXED 2026-12-13: once a minute in that state.
+- [x] **Bare ":" after translated labels** (no French space) in 31 places —
+      FIXED 2026-12-13 (`common.colon`).
+- [x] **Session record showed "No attachments" for a few seconds after the
+      recording completed** — FIXED 2026-12-13: the page says the recording
+      (then the transcript) is being prepared while it waits.
+- [ ] **Unexplained sign-out** seen once by the browser session (a fresh page
+      load's token check answered 401 for a ten-minute-old token). The API had
+      not restarted; a second sign-in does not end the first. It coincided with
+      a UI dev-server restart. Watch for a repeat.
+- [ ] **Decision: two meanings of "draft"** — session records carry a "Draft"
+      status badge while the Drafts page (unpublished edits) is empty for the
+      same user.
+- [x] **Six appliance branches installed on the test box** 2026-12-13, with the
+      maintainer's approval: `fix/pip-position-ignored`,
+      `feat/report-source-fallback`, `fix/status-lists-pip-once`,
+      `feat/get-status-command`, `feat/status-reports-visibility`,
+      `fix/enroll-script-registers-signing-key`. The combined tree (those six
+      plus the three installed earlier, on `develop`) is the appliance branch
+      `integration/box-2026-12-13`; 950 unit tests pass on it. None of the nine
+      is merged to appliance `develop` yet.
+- [x] **Inset corner fix verified on the box** 2026-12-13: configured
+      bottom-left, recorded bottom-left (`fix/pip-position-ignored`).
+- [x] **Verified on the box** 2026-12-13: picture-in-picture listed once per
+      source listing; `get_status` answered; status reports public / in camera
+      through a switch and back. Not exercised: the start message when a
+      configured input is absent (needs an unplugged device), and the enrol
+      script's signing-key registration (needs a re-enrol).
+- [x] **🔴 Nobody could change a record's status from the record page** — the
+      buttons sat in a `default` slot the timeline component does not have, and
+      the test stub had one. FIXED 2026-12-13 (`wrapper` slot; stub now mirrors
+      the real slots). Found by the browser session as admin.
+- [x] "1 fichiers" on the record page; setup breadcrumb wording — FIXED
+      2026-12-13.
+- [x] **Configuration edit page**: unset values in a plain-format file were
+      shown as "Unsupported or missing field definition" (ten org fields and the
+      four social ones had no input); labels doubled; English — FIXED
+      2026-12-13.
+- [x] **Raw YAML page and user edit card header** were English — FIXED
+      2026-12-13.
+- [x] **Activity page**: US date format in French; filter row overflowed at 800
+      px; raw "success" badge — FIXED 2026-12-13. Action names and messages stay
+      as the server wrote them (audit data).
+- [x] **BroadcastBox settings, small**: revoked device offered Sources and
+      rename; "— ·" with no room; rename's Save enabled before a change; the row
+      did not show the camera — all FIXED 2026-12-13.
+- [ ] **Camera names end with a stray colon** (appliance device string).
+- [ ] Storage folder descriptions are English (from the storage config).
+- [x] **Public `/info` returned `{value, type, …}` objects for the
+      organization** whenever `org-config.yml` was in the form editor's format
+      (the shipped default, or after any save through the settings form) — FIXED
+      2026-12-13: `CentralConfigManager.getOrgConfig` unwraps.
+- [ ] **Decision: what a form save does to a plain config file.**
+      `saveConfiguration` rewrites it into the wrapped format, drops `version` /
+      `created` / `updated`, synthesizes a description equal to the key, writes
+      a cleared field as `""` instead of null, and leaves the change uncommitted
+      in the data repo. Options: keep a plain file plain; or convert once using
+      the shipped default's metadata and keep the three header fields under
+      `_metadata`.

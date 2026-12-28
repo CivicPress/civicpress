@@ -1,3 +1,5 @@
+import { devProxyApiTarget } from './dev-proxy';
+
 // https://nuxt.com/docs/api/configuration/nuxt-config
 export default defineNuxtConfig({
   // SPA mode — the deliberate long-term posture: NO live SSR (the server never
@@ -93,10 +95,10 @@ export default defineNuxtConfig({
   nitro: {
     devProxy: {
       '/api': {
-        target: process.env.API_BASE_URL || 'http://localhost:3000',
+        // The proxy strips the `/api` prefix, so the target must restore it
+        // (see devProxyApiTarget).
+        target: devProxyApiTarget(process.env.API_BASE_URL),
         changeOrigin: true,
-        // In Nuxt 4, we don't need rewrite if we want to keep the path as-is
-        // The path is passed through by default
       },
     },
     // Note: Production preview server port is controlled via PORT env var

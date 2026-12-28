@@ -132,6 +132,8 @@ export class StorageConfigManager {
 
         // Merge with defaults to ensure all required fields exist
         const mergedConfig = this.mergeWithDefaults(loadedConfig);
+        const conflict = this.describeLocalPathConflict(mergedConfig);
+        if (conflict) this.logger.warn(conflict);
 
         this.logger.info('Storage configuration loaded from:', this.configPath);
         return mergedConfig;
@@ -359,19 +361,53 @@ export class StorageConfigManager {
    * Merge configuration with defaults
    */
   private mergeWithDefaults(config: Partial<StorageConfig>): StorageConfig {
+    const backend = { ...this.defaultConfig.backend, ...config.backend };
+    // A file from before multi-provider support has only `backend:`. Nothing
+    // reads `backend` any more, so such a file used to fail to start
+    // ("Active provider 'local' not found"). Carry its local path over.
+    const legacyOnly = !config.providers && backend.type === 'local';
     return {
       // Legacy backend (for backward compatibility)
-      backend: { ...this.defaultConfig.backend, ...config.backend },
+      backend,
 
       // New multi-provider configuration
-      providers: config.providers || undefined,
-      active_provider: config.active_provider || undefined,
+      providers: legacyOnly
+        ? { local: { type: 'local', enabled: true, path: backend.path } }
+        : config.providers || undefined,
+      active_provider:
+        config.active_provider || (legacyOnly ? 'local' : undefined),
       global: config.global || undefined,
 
       // Existing fields
       folders: { ...this.defaultConfig.folders, ...config.folders },
       metadata: { ...this.defaultConfig.metadata, ...config.metadata },
     };
+  }
+
+  /**
+   * `backend.path` sits at the top of storage.yml and looks like the setting
+   * to change, but files are stored under `providers.local.path`. When the
+   * two name different places, say which one is in use — otherwise an edit to
+   * `backend.path` silently does nothing. Returns null when there is nothing
+   * to say (not local, or they agree).
+   */
+  describeLocalPathConflict(config: StorageConfig): string | null {
+    const active = config.active_provider || 'local';
+    const local = config.providers?.[active];
+    if (!local || local.type !== 'local') return null;
+    if (config.backend?.type !== 'local' || !config.backend.path) return null;
+
+    const base = path.dirname(this.configPath);
+    const resolve = (p: string) =>
+      path.isAbsolute(p) ? path.normalize(p) : path.resolve(base, p);
+    const used = resolve(local.path || 'storage');
+    const legacy = resolve(config.backend.path);
+    if (used === legacy) return null;
+    return (
+      `storage.yml: files are stored under providers.${active}.path (${used}); ` +
+      `backend.path (${legacy}) is a leftover setting and is not used. ` +
+      `Change providers.${active}.path to move storage, and make backend.path match.`
+    );
   }
 
   /**

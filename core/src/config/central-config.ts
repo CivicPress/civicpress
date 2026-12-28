@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import yaml from 'yaml';
+import { unwrapConfigValues } from './config-values.js';
 import {
   Logger,
   LoggerOptions,
@@ -466,7 +467,15 @@ export class CentralConfigManager {
     if (fs.existsSync(orgConfigPath)) {
       try {
         const configContent = fs.readFileSync(orgConfigPath, 'utf8');
-        return yaml.parse(configContent) as OrgConfig;
+        // The file is either plain (`name: Civic Records`) or in the form
+        // editor's format (`name: { value, type, ... }` plus a `_metadata`
+        // header) — the shipped default and anything saved through the
+        // settings form are the latter. Callers want the values.
+        const parsed = unwrapConfigValues<Record<string, unknown>>(
+          yaml.parse(configContent)
+        );
+        if (parsed && typeof parsed === 'object') delete parsed._metadata;
+        return parsed as OrgConfig;
       } catch (error) {
         this.logger.warn(`Warning: Could not parse ${orgConfigPath}:`, error);
         throw new Error(

@@ -56,8 +56,12 @@
           <h3 class="mt-4 text-lg font-medium text-gray-900 dark:text-white">
             {{ t('auth.verificationFailed') }}
           </h3>
-          <p class="mt-2 text-sm text-gray-600 dark:text-gray-400">
-            {{ verificationResult.message }}
+          <p
+            v-if="failureDetail"
+            class="mt-2 text-sm text-gray-600 dark:text-gray-400"
+            data-testid="verify-failure-detail"
+          >
+            {{ failureDetail }}
           </p>
 
           <!-- Common error scenarios -->
@@ -75,13 +79,14 @@
             </UButton>
 
             <UButton
-              to="/settings/profile"
+              :to="backLink.to"
               color="neutral"
               variant="outline"
               size="sm"
               class="w-full"
+              data-testid="verify-back"
             >
-              {{ t('auth.backToProfile') }}
+              {{ backLink.label }}
             </UButton>
           </div>
         </div>
@@ -100,13 +105,14 @@
           </p>
           <div class="mt-6">
             <UButton
-              to="/settings/profile"
+              :to="backLink.to"
               color="neutral"
               variant="outline"
               size="sm"
               class="w-full"
+              data-testid="verify-back"
             >
-              {{ t('auth.backToProfile') }}
+              {{ backLink.label }}
             </UButton>
           </div>
         </div>
@@ -115,8 +121,7 @@
       <!-- Help Text -->
       <div class="text-center">
         <p class="text-xs text-gray-500 dark:text-gray-400">
-          Having trouble? Contact support or check your email for the latest
-          verification link.
+          {{ t('messages.verifyEmailHelp') }}
         </p>
       </div>
     </div>
@@ -143,6 +148,25 @@ const loading = ref(false);
 const requestingNewToken = ref(false);
 const verificationResult = ref<SecurityResponse | null>(null);
 const token = ref<string | null>(null);
+
+// The failure heading already says "verification failed"; the detail line is
+// shown only when the server said something more than that.
+const failureDetail = computed(() => {
+  const message = (verificationResult.value?.message || '').trim();
+  const heading = t('auth.verificationFailed').trim();
+  const same = (a: string, b: string) =>
+    a.replace(/[.!\s]+$/, '').toLowerCase() ===
+    b.replace(/[.!\s]+$/, '').toLowerCase();
+  return message && !same(message, heading) ? message : '';
+});
+
+// A signed-out visitor has no profile to go back to.
+const authStore = useAuthStore();
+const backLink = computed(() =>
+  authStore.isLoggedIn
+    ? { to: '/settings/profile', label: t('auth.backToProfile') }
+    : { to: '/auth/login', label: t('auth.backToLogin') }
+);
 
 // Extract token from query parameters
 onMounted(() => {
@@ -176,7 +200,8 @@ const verifyEmail = async () => {
     console.error('Email verification failed:', error);
     verificationResult.value = {
       success: false,
-      message: (error instanceof Error ? error.message : '') || t('auth.emailVerificationFailed'),
+      // Say what to do about it; the heading already says it failed.
+      message: t('messages.verifyEmailLinkBad'),
     };
   } finally {
     loading.value = false;
@@ -200,8 +225,8 @@ const requestNewToken = async () => {
   } catch (error: unknown) {
     console.error('Failed to request new token:', error);
     toast.add({
-      title: 'Request Failed',
-      description: 'Failed to request new verification email',
+      title: t('messages.requestFailed'),
+      description: t('messages.verifyEmailResendFailed'),
       color: 'error',
     });
   } finally {

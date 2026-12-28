@@ -4,7 +4,7 @@
  * Token-level revocation for device bearer tokens. Device-STATUS checks
  * (revoked/suspended) already cut off a whole device, but until now a single
  * leaked token could not be killed: refresh minted a new token while the old
- * one stayed valid for up to 7 days. Revoked `jti`s are persisted here and
+ * one stayed valid until it expired. Revoked `jti`s are persisted here and
  * checked on every validation; rows expire with the token itself so the
  * table stays small.
  */

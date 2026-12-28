@@ -70,13 +70,9 @@ onMounted(() => {
 });
 
 onMounted(async () => {
-  // Open sidebar by default on desktop screens, keep closed on mobile
-  if (import.meta.client && window.innerWidth >= 768) {
-    appStore.setSidebarOpen(true);
-  }
-
-  const cookie = useCookie('cookie-consent');
-  if (cookie.value === 'accepted') {
+  const consent = useCookieConsent();
+  // Answered already, either way: do not ask again.
+  if (consent.answer() !== null) {
     return;
   }
 
@@ -89,14 +85,13 @@ onMounted(async () => {
         label: t('cookies.accept'),
         color: 'neutral',
         variant: 'outline',
-        onClick: () => {
-          cookie.value = 'accepted';
-        },
+        onClick: () => consent.accept(),
       },
       {
         label: t('cookies.optOut'),
         color: 'neutral',
         variant: 'ghost',
+        onClick: () => consent.decline(),
       },
     ],
   });
@@ -111,6 +106,10 @@ onMounted(async () => {
       v-model:collapsed="appStore.sidebarCollapsed"
       collapsible
       resizable
+      :menu="{
+        title: t('navigation.menuTitle'),
+        description: t('navigation.menuDescription'),
+      }"
       class="bg-elevated/25"
       :toggle="{
         color: 'primary',

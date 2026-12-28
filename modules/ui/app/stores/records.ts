@@ -1,9 +1,6 @@
 import { defineStore } from 'pinia';
 import { validateApiResponse } from '~/utils/api-response';
-import type {
-  RecordResponse,
-  RecordListResponse,
-} from '~/types/api-responses';
+import type { RecordResponse, RecordListResponse } from '~/types/api-responses';
 
 export interface CivicRecord {
   id: string;
@@ -364,9 +361,7 @@ export const useRecordsStore = defineStore('records', {
         const data = validateApiResponse<RecordListResponse>(response);
 
         // Replace records with current page's records (not accumulating)
-        this.replaceRecords(
-          (data.records || []) as unknown as CivicRecord[]
-        );
+        this.replaceRecords((data.records || []) as unknown as CivicRecord[]);
 
         // Update pagination state
         this.currentPage = data.currentPage || page;
@@ -385,7 +380,10 @@ export const useRecordsStore = defineStore('records', {
       } catch (error: unknown) {
         const { handleError } = useErrorHandler();
         const errorMessage = handleError(error, {
-          title: 'Failed to Load Records',
+          title: translate(
+            'messages.recordsLoadFailed',
+            'Failed to load records'
+          ),
           showToast: true,
         });
         this.error = errorMessage;
@@ -496,7 +494,7 @@ export const useRecordsStore = defineStore('records', {
       } catch (error: unknown) {
         const { handleError } = useErrorHandler();
         const errorMessage = handleError(error, {
-          title: 'Search Failed',
+          title: translate('messages.searchFailed', 'Search failed'),
           showToast: true,
         });
         this.error = errorMessage;
@@ -546,18 +544,21 @@ export const useRecordsStore = defineStore('records', {
           geography: apiRecord.geography as CivicRecord['geography'],
           attachedFiles:
             apiRecord.attachedFiles as CivicRecord['attachedFiles'],
-          linkedRecords: apiRecord.linkedRecords as CivicRecord['linkedRecords'],
+          linkedRecords:
+            apiRecord.linkedRecords as CivicRecord['linkedRecords'],
           linkedGeographyFiles:
             apiRecord.linkedGeographyFiles as CivicRecord['linkedGeographyFiles'],
-          metadata: (apiRecord.metadata ||
-            {}) as CivicRecord['metadata'],
+          metadata: (apiRecord.metadata || {}) as CivicRecord['metadata'],
         } satisfies CivicRecord;
 
         return civicRecord;
       } catch (error: unknown) {
         const { handleError } = useErrorHandler();
         const errorMessage = handleError(error, {
-          title: 'Failed to Fetch Record',
+          title: translate(
+            'messages.recordLoadFailed',
+            'Failed to load the record'
+          ),
           showToast: true,
         });
         this.error = errorMessage;

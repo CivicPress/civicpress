@@ -34,8 +34,7 @@ const collaborativeMode = computed(
 const toast = useToast();
 
 // Get type label helper
-const { getTypeLabel } =
-  useRecordUtils();
+const { getTypeLabel } = useRecordUtils();
 
 // Fetch record data
 const fetchRecord = async () => {
@@ -46,9 +45,7 @@ const fetchRecord = async () => {
     // Add ?edit=true to get draft version if it exists (for authenticated users with edit permission)
     const response = (await useNuxtApp().$civicApi(
       `/api/v1/records/${id}?edit=true`
-    )) as ApiResponse<
-      RecordResponse & { created?: string; updated?: string }
-    >;
+    )) as ApiResponse<RecordResponse & { created?: string; updated?: string }>;
 
     if (response && response.success && response.data) {
       const apiRecord = response.data;
@@ -75,16 +72,19 @@ const fetchRecord = async () => {
         metadata: (apiRecord.metadata || {}) as CivicRecord['metadata'],
       } as CivicRecord;
 
-      // If the record is a draft (has isDraft flag or markdownBody), mark as having saved changes
-      // This means we're editing a draft, so breadcrumbs should show "All Drafts"
-      if (apiRecord.isDraft || apiRecord.markdownBody) {
+      // Only a real draft gets the "Drafts" breadcrumb. `markdownBody` is
+      // also returned for a published record opened for editing, which used
+      // to put every published record under "Drafts".
+      if (apiRecord.isDraft === true) {
         hasSavedChanges.value = true;
       }
     } else {
       throw new Error(t('records.failedToLoadRecord'));
     }
   } catch (err: unknown) {
-    const errorMessage = (err instanceof Error ? err.message : '') || t('records.failedToLoadRecord');
+    const errorMessage =
+      (err instanceof Error ? err.message : '') ||
+      t('records.failedToLoadRecord');
     error.value = errorMessage;
     toast.add({
       title: t('common.error'),
@@ -145,7 +145,9 @@ const handleDelete = async (recordId: string) => {
       throw new Error(t('records.failedToDeleteRecord'));
     }
   } catch (err: unknown) {
-    const errorMessage = (err instanceof Error ? err.message : '') || t('records.failedToDeleteRecord');
+    const errorMessage =
+      (err instanceof Error ? err.message : '') ||
+      t('records.failedToDeleteRecord');
     error.value = errorMessage;
     toast.add({
       title: t('common.error'),
@@ -268,7 +270,10 @@ const breadcrumbItems = computed(() => {
         />
 
         <!-- Record Form -->
-        <div v-else-if="record" class="flex-1 min-h-0 -mx-6 -mb-6">
+        <div
+          v-else-if="record"
+          class="flex-1 min-h-0 -mx-4 -mb-4 sm:-mx-6 sm:-mb-6"
+        >
           <RecordForm
             :record="record"
             :is-editing="true"

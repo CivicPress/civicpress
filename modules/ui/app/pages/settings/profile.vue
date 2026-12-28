@@ -46,7 +46,9 @@ const fetchUserInfo = async () => {
       error.value = t('settings.authenticationRequired');
     }
   } catch (err: unknown) {
-    error.value = (err instanceof Error ? err.message : '') || t('settings.failedToFetchUserInfo');
+    error.value =
+      (err instanceof Error ? err.message : '') ||
+      t('settings.failedToFetchUserInfo');
     console.error('Error fetching user info:', err);
   } finally {
     loading.value = false;
@@ -182,7 +184,9 @@ const handleEmailVerification = async () => {
     } catch (err: unknown) {
       useToast().add({
         title: t('settings.emailVerificationFailed'),
-        description: (err instanceof Error ? err.message : '') || t('settings.failedToVerifyEmail'),
+        description:
+          (err instanceof Error ? err.message : '') ||
+          t('settings.failedToVerifyEmail'),
         color: 'error',
       });
 
@@ -458,11 +462,11 @@ const breadcrumbItems = computed(() => [
                 {{ t('settings.apiTestingTip1') }}
               </li>
               <li>
-                {{ t('settings.apiTestingTip2') }}:
+                {{ t('settings.apiTestingTip2') }}{{ t('common.colon') }}
                 <code class="bg-blue-100 px-1 rounded">Bearer YOUR_TOKEN</code>
               </li>
               <li>
-                {{ t('settings.apiTestingTip3') }}:
+                {{ t('settings.apiTestingTip3') }}{{ t('common.colon') }}
                 <code class="bg-blue-100 px-1 rounded"
                   >GET /api/v1/auth/me</code
                 >

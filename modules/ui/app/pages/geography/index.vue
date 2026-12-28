@@ -14,7 +14,7 @@
           <UButton
             v-if="
               authStore.isLoggedIn &&
-              authStore.hasPermission('geography:create')
+              authStore.hasPermission('geography:manage')
             "
             color="primary"
             @click="navigateToCreate"
@@ -84,7 +84,7 @@
               <USelectMenu
                 v-model="selectedCategory"
                 :items="categoryOptions"
-                placeholder="Filter by category..."
+                :placeholder="t('messages.filterByCategory')"
                 value-key="value"
                 option-attribute="label"
                 class="w-full sm:w-48"
@@ -93,7 +93,7 @@
               <USelectMenu
                 v-model="selectedType"
                 :items="typeOptions"
-                placeholder="Filter by type..."
+                :placeholder="t('messages.filterByType')"
                 value-key="value"
                 option-attribute="label"
                 class="w-full sm:w-48"
@@ -114,11 +114,10 @@
               <h3
                 class="text-xl font-semibold text-gray-900 dark:text-gray-100"
               >
-                No geography files match your filters
+                {{ t('messages.noGeographyMatch') }}
               </h3>
               <p class="mt-2 text-sm text-gray-600 dark:text-gray-400">
-                Try adjusting or clearing your filters to see all available
-                geography files.
+                {{ t('messages.noGeographyMatchHelp') }}
               </p>
               <div class="mt-6 flex flex-col items-center gap-3 sm:flex-row">
                 <UButton
@@ -127,7 +126,7 @@
                   class="text-sm"
                   @click="resetFilters"
                 >
-                  Clear all filters
+                  {{ t('messages.clearAllFilters') }}
                 </UButton>
                 <UButton
                   v-if="canCreateGeography"
@@ -136,7 +135,7 @@
                   class="text-sm"
                   @click="navigateToCreate"
                 >
-                  Create new geography file
+                  {{ t('messages.createGeographyFile') }}
                 </UButton>
               </div>
             </div>
@@ -190,7 +189,8 @@
 
                   <!-- Bounds Info -->
                   <div class="text-xs text-gray-500">
-                    {{ t('geography.bounds') }}: {{ formatBounds(file.bounds) }}
+                    {{ t('geography.bounds') }}{{ t('common.colon') }}
+                    {{ formatBounds(file.bounds) }}
                   </div>
                 </div>
               </div>
@@ -252,7 +252,7 @@ const totalPages = ref(1);
 
 // Computed properties
 const canCreateGeography = computed(() => {
-  return authStore.isLoggedIn && authStore.hasPermission('geography:create');
+  return authStore.isLoggedIn && authStore.hasPermission('geography:manage');
 });
 
 const categoryOptions = computed(() => [
@@ -327,7 +327,9 @@ const loadGeographyFiles = async () => {
       totalFiles.value = response.data.total;
       totalPages.value = Math.ceil(totalFiles.value / 12);
     } else {
-      throw new Error(extractErrorMessage(response) || 'Failed to load geography files');
+      throw new Error(
+        extractErrorMessage(response) || t('messages.geographyLoadFailed')
+      );
     }
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Unknown error occurred';

@@ -167,15 +167,15 @@ const initializeLock = () => {
       },
       onLockLost: () => {
         toast.add({
-          title: 'Lock lost',
-          description: 'Another user has taken control of this record',
+          title: t('messages.lockLost'),
+          description: t('messages.lockLostDesc'),
           color: 'error',
         });
       },
       onLockError: (error) => {
         if (error.message.includes('locked by')) {
           toast.add({
-            title: 'Record locked',
+            title: t('messages.recordLocked'),
             description: error.message,
             color: 'neutral',
           });
@@ -632,7 +632,7 @@ defineExpose({
                 size="xs"
                 @click="showPreview = false"
               >
-                Editor
+                {{ t('messages.editorTab') }}
               </UButton>
               <UButton
                 :variant="showPreview ? 'solid' : 'ghost'"
@@ -640,7 +640,7 @@ defineExpose({
                 size="xs"
                 @click="showPreview = true"
               >
-                Preview
+                {{ t('common.preview') }}
               </UButton>
             </div>
             <UButton
@@ -679,7 +679,7 @@ defineExpose({
               :disabled="saving || isLocked"
               :collaborative-mode="collaborativeMode"
               :record-id="form.id"
-              placeholder="Start writing your record content..."
+              :placeholder="t('messages.editorPlaceholder')"
               class="h-full"
               @blur="handleEditorBlur"
             />
@@ -711,7 +711,7 @@ defineExpose({
           <div
             class="lg:hidden flex items-center justify-between px-4 py-2 border-b border-gray-200 dark:border-gray-800"
           >
-            <span class="text-sm font-medium">Preview</span>
+            <span class="text-sm font-medium">{{ t('common.preview') }}</span>
             <UButton
               icon="i-lucide-x"
               variant="ghost"

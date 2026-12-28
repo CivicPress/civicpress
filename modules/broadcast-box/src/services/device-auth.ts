@@ -30,7 +30,10 @@ export interface DeviceTokenResult {
 }
 
 export class DeviceAuthService {
-  private readonly TOKEN_EXPIRY_HOURS = 24 * 7; // 7 days
+  // 90 days. Nothing renews a device token yet, so this is how long an
+  // appliance can sit unplugged and still reconnect by itself; at 7 days a
+  // box that missed one week needed an admin and a shell to come back.
+  private readonly TOKEN_EXPIRY_HOURS = 24 * 90;
   private readonly TOKEN_SECRET_KEY = 'broadcast-box-device-token-secret';
 
   constructor(

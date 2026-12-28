@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isRateLimited } from '~/utils/errors';
 import type { TabsItem } from '@nuxt/ui';
 import { useAuthOptions } from '~/composables/useAuthOptions';
 
@@ -47,18 +48,28 @@ const isTokenValid = computed(() => {
   return state.gitToken.trim() !== '';
 });
 
+// Refused for too many attempts, not for wrong credentials. Said in its own
+// words, and not replaced by the store's generic message (the watcher below).
+const throttled = ref(false);
+const loginErrorText = (err: unknown) => {
+  throttled.value = isRateLimited(err);
+  return throttled.value
+    ? t('auth.tooManyAttempts')
+    : (err instanceof Error ? err.message : '') || t('auth.loginFailed');
+};
+
 // Handle form submission
 const handleCredentialsLogin = async () => {
   loading.value = true;
   error.value = '';
+  throttled.value = false;
 
   try {
     await authStore.login(state.username, state.password);
     // Redirect to dashboard on success
     await navigateTo('/');
   } catch (err: unknown) {
-    error.value =
-      (err instanceof Error ? err.message : '') || t('auth.loginFailed');
+    error.value = loginErrorText(err);
   } finally {
     loading.value = false;
   }
@@ -67,14 +78,14 @@ const handleCredentialsLogin = async () => {
 const handleTokenLogin = async () => {
   loading.value = true;
   error.value = '';
+  throttled.value = false;
 
   try {
     await authStore.loginWithToken(state.gitToken);
     // Redirect to dashboard on success
     await navigateTo('/');
   } catch (err: unknown) {
-    error.value =
-      (err instanceof Error ? err.message : '') || t('auth.loginFailed');
+    error.value = loginErrorText(err);
   } finally {
     loading.value = false;
   }
@@ -84,7 +95,7 @@ const handleTokenLogin = async () => {
 watch(
   () => authStore.authError,
   (newError) => {
-    if (newError) {
+    if (newError && !throttled.value) {
       error.value = newError;
     }
   }

@@ -61,3 +61,71 @@ describe('StorageConfigManager — confidential folder invariant', () => {
     ).resolves.toBeUndefined();
   });
 });
+
+describe('StorageConfigManager — which path is really used', () => {
+  let dir: string;
+  let mgr: StorageConfigManager;
+  const write = (yml: string) =>
+    fs.writeFile(path.join(dir, 'storage.yml'), yml);
+
+  beforeEach(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'storage-cfg-'));
+    mgr = new StorageConfigManager(dir);
+  });
+
+  afterEach(async () => {
+    await fs.remove(dir);
+  });
+
+  it('says nothing when backend.path and the local provider agree', async () => {
+    await write(
+      'backend:\n  type: local\n  path: /srv/files\nproviders:\n  local:\n    type: local\n    enabled: true\n    path: /srv/files\n'
+    );
+    expect(mgr.describeLocalPathConflict(await mgr.loadConfig())).toBeNull();
+  });
+
+  it('treats a relative and an absolute spelling of the same place as agreeing', async () => {
+    await write(
+      `backend:\n  type: local\n  path: storage\nproviders:\n  local:\n    type: local\n    enabled: true\n    path: ${path.join(dir, 'storage')}\n`
+    );
+    expect(mgr.describeLocalPathConflict(await mgr.loadConfig())).toBeNull();
+  });
+
+  it('names the path in use when only backend.path was edited', async () => {
+    await write(
+      'backend:\n  type: local\n  path: /mnt/big-disk\nproviders:\n  local:\n    type: local\n    enabled: true\n    path: /srv/files\n'
+    );
+    const message = mgr.describeLocalPathConflict(await mgr.loadConfig());
+    expect(message).toContain('providers.local.path (/srv/files)');
+    expect(message).toContain('backend.path (/mnt/big-disk)');
+    expect(message).toContain('not used');
+  });
+
+  it('has nothing to say when the active provider is not local', async () => {
+    await write(
+      'backend:\n  type: local\n  path: /mnt/big-disk\nactive_provider: s3\nproviders:\n  local:\n    type: local\n    enabled: true\n    path: /srv/files\n  s3:\n    type: s3\n    enabled: true\n    bucket: b\n'
+    );
+    expect(mgr.describeLocalPathConflict(await mgr.loadConfig())).toBeNull();
+  });
+
+  it('a file with only the old backend section still gets a local provider at that path', async () => {
+    await write('backend:\n  type: local\n  path: /srv/old-files\n');
+    const config = await mgr.loadConfig();
+    expect(config.active_provider).toBe('local');
+    expect(config.providers?.local).toEqual({
+      type: 'local',
+      enabled: true,
+      path: '/srv/old-files',
+    });
+    expect(mgr.describeLocalPathConflict(config)).toBeNull();
+  });
+
+  it('does not invent a local provider when the file configures providers itself', async () => {
+    await write(
+      'backend:\n  type: local\n  path: /srv/old-files\nactive_provider: s3\nproviders:\n  s3:\n    type: s3\n    enabled: true\n    bucket: b\n'
+    );
+    const config = await mgr.loadConfig();
+    expect(config.providers?.local).toBeUndefined();
+    expect(config.active_provider).toBe('s3');
+  });
+});

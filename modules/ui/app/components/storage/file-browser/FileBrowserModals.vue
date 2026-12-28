@@ -23,7 +23,11 @@
       :open="showPreviewModal"
       :ui="{ content: 'w-full lg:max-w-[1330px]' }"
       :title="previewFile?.name || t('settings.storage.filePreview')"
-      :description="t('settings.storage.previewingFile', { type: previewFile?.mime_type || t('settings.storage.file') })"
+      :description="
+        t('settings.storage.previewingFile', {
+          type: previewFile?.mime_type || t('settings.storage.file'),
+        })
+      "
       @update:open="$emit('update:show-preview-modal', $event)"
     >
       <template #body>
@@ -31,32 +35,47 @@
           <div class="bg-gray-50 rounded-lg p-4 mb-4">
             <div class="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
               <div>
-                <span class="font-medium text-gray-700">{{ t('settings.storage.size') }}:</span>
+                <span class="font-medium text-gray-700"
+                  >{{ t('settings.storage.size') }}{{ t('common.colon') }}</span
+                >
                 <p class="text-gray-600">
                   {{ formatFileSize(previewFile.size) }}
                 </p>
               </div>
               <div>
-                <span class="font-medium text-gray-700">{{ t('common.type') }}:</span>
+                <span class="font-medium text-gray-700"
+                  >{{ t('common.type') }}{{ t('common.colon') }}</span
+                >
                 <p class="text-gray-700">{{ previewFile.mime_type }}</p>
               </div>
               <div>
-                <span class="font-medium text-gray-700">{{ t('settings.storage.created') }}:</span>
+                <span class="font-medium text-gray-700"
+                  >{{ t('settings.storage.created')
+                  }}{{ t('common.colon') }}</span
+                >
                 <p class="text-gray-600">
                   {{ formatDate(previewFile.created) }}
                 </p>
               </div>
               <div>
-                <span class="font-medium text-gray-700">{{ t('settings.storage.modified') }}:</span>
+                <span class="font-medium text-gray-700"
+                  >{{ t('settings.storage.modified')
+                  }}{{ t('common.colon') }}</span
+                >
                 <p class="text-gray-600">
                   {{ formatDate(previewFile.modified) }}
                 </p>
               </div>
             </div>
-            <div v-if="previewFile.id" class="mt-4 pt-4 border-t border-gray-200">
+            <div
+              v-if="previewFile.id"
+              class="mt-4 pt-4 border-t border-gray-200"
+            >
               <div class="flex items-center gap-2">
                 <span class="font-medium text-gray-700">UUID:</span>
-                <code class="text-xs text-gray-600 bg-white px-2 py-1 rounded border border-gray-300 font-mono break-all">
+                <code
+                  class="text-xs text-gray-600 bg-white px-2 py-1 rounded border border-gray-300 font-mono break-all"
+                >
                   {{ previewFile.id }}
                 </code>
                 <UButton
@@ -100,7 +119,11 @@
       <template #body>
         <div class="space-y-4">
           <p class="text-gray-700 dark:text-gray-300">
-            {{ t('settings.storage.deleteFileConfirm', { name: fileToDelete?.name }) }}
+            {{
+              t('settings.storage.deleteFileConfirm', {
+                name: fileToDelete?.name,
+              })
+            }}
           </p>
 
           <div
@@ -112,7 +135,9 @@
                 class="w-5 h-5 text-red-600 mt-0.5"
               />
               <div class="text-sm text-red-700 dark:text-red-300">
-                <p class="font-medium">{{ t('settings.storage.warning') }}:</p>
+                <p class="font-medium">
+                  {{ t('settings.storage.warning') }}{{ t('common.colon') }}
+                </p>
                 <ul class="mt-1 space-y-1">
                   <li>• {{ t('settings.storage.filePermanentlyDeleted') }}</li>
                   <li>• {{ t('settings.storage.allAssociatedDataLost') }}</li>
@@ -129,7 +154,11 @@
           <UButton color="neutral" variant="outline" @click="close">
             {{ t('common.cancel') }}
           </UButton>
-          <UButton color="error" :loading="deleting" @click="$emit('confirm-delete')">
+          <UButton
+            color="error"
+            :loading="deleting"
+            @click="$emit('confirm-delete')"
+          >
             {{ t('settings.storage.deleteFile') }}
           </UButton>
         </div>
@@ -146,7 +175,11 @@
       <template #body>
         <div class="space-y-4">
           <p class="text-gray-700 dark:text-gray-300">
-            {{ t('settings.storage.deleteMultipleFilesConfirm', { count: selectedFilesCount }) }}
+            {{
+              t('settings.storage.deleteMultipleFilesConfirm', {
+                count: selectedFilesCount,
+              })
+            }}
           </p>
 
           <div
@@ -158,7 +191,9 @@
                 class="w-5 h-5 text-red-600 mt-0.5"
               />
               <div class="text-sm text-red-700 dark:text-red-300">
-                <p class="font-medium">{{ t('settings.storage.warning') }}:</p>
+                <p class="font-medium">
+                  {{ t('settings.storage.warning') }}{{ t('common.colon') }}
+                </p>
                 <ul class="mt-1 space-y-1">
                   <li>• {{ t('settings.storage.allSelectedFilesDeleted') }}</li>
                   <li>• {{ t('settings.storage.allAssociatedDataLost') }}</li>
@@ -175,8 +210,14 @@
           <UButton color="neutral" variant="outline" @click="close">
             {{ t('common.cancel') }}
           </UButton>
-          <UButton color="error" :loading="deleting" @click="$emit('confirm-bulk-delete')">
-            {{ t('settings.storage.deleteFiles', { count: selectedFilesCount }) }}
+          <UButton
+            color="error"
+            :loading="deleting"
+            @click="$emit('confirm-bulk-delete')"
+          >
+            {{
+              t('settings.storage.deleteFiles', { count: selectedFilesCount })
+            }}
           </UButton>
         </div>
       </template>

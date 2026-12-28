@@ -317,6 +317,9 @@ export type SessionStatus =
   | 'failed';
 
 export interface SessionMetadata {
+  /** The session's title, as given when it was started. */
+  title?: string;
+
   // Legacy: String source names
   videoSource?: string;
   audioSource?: string;
@@ -327,6 +330,56 @@ export interface SessionMetadata {
 
   quality?: string;
   pip?: PiPConfig;
+
+  /**
+   * Live visibility of a recording session, as last CONFIRMED by the device
+   * (set only after the device acks `set_visibility`). Absent = the session
+   * has been public since it started. This is the operator-facing live state;
+   * the authoritative per-segment record is still the device's signed
+   * `session.manifest` (`capture.segments`).
+   */
+  visibility?: SessionVisibilityState;
+
+  /**
+   * Set while the device's own status reports disagree with `visibility`
+   * about whether the session is public or in camera (two reports in a row,
+   * so a report that crossed a switch in flight does not count). The device
+   * is what actually records, so the operator must be told; cleared when the
+   * two agree again or a new switch is confirmed.
+   */
+  visibilityMismatch?: { deviceReports: SessionVisibility; since: string };
+
+  /**
+   * Set on a `stopping` session when the device no longer holds it and
+   * reports nothing queued or uploading: the recording has not arrived and is
+   * not on its way. The session is not failed (the file may still be on the
+   * device); cleared if the device starts sending again.
+   */
+  uploadMissing?: { since: string };
+
+  /**
+   * Set at start when the device reported recording from another input
+   * than a configured one that is not connected (wrong camera or microphone).
+   */
+  sourceFallbacks?: SourceFallback[];
+}
+
+export interface SourceFallback {
+  kind: 'video' | 'audio';
+  /** Identifier of the source that was configured and is not connected. */
+  configured: string;
+  /** Identifier of the input actually in use, when the device said. */
+  using: string | null;
+}
+
+export type SessionVisibility = 'public' | 'in_camera';
+
+export interface SessionVisibilityState {
+  current: SessionVisibility;
+  /** ISO timestamp of the last device-confirmed change. */
+  changedAt: string;
+  /** Every device-confirmed change, oldest first. */
+  transitions: Array<{ visibility: SessionVisibility; at: string }>;
 }
 
 /**

@@ -17,6 +17,7 @@ interface Props {
 }
 
 const props = defineProps<Props>();
+const { t } = useI18n();
 const emit = defineEmits<{
   changed: [{ newStatus: string; record?: Record<string, unknown> }];
 }>();
@@ -57,6 +58,9 @@ const pendingStatus = ref<string | null>(null);
 const showConfirm = ref(false);
 const saving = ref(false);
 const inlineError = ref<string | null>(null);
+
+// The timeline hands back the entries it was given, typed as its own item.
+const entryOf = (item: unknown) => item as TimelineItem;
 
 const timelineEntries = computed<TimelineItem[]>(() => {
   const historyEntries = Array.isArray(props.statusHistory)
@@ -187,10 +191,10 @@ const confirmChange = async () => {
       pendingStatus.value = null;
     } else {
       inlineError.value =
-        extractErrorMessage(response) || 'Failed to change status';
+        extractErrorMessage(response) || t('statusChange.failed');
     }
   } catch (err: unknown) {
-    inlineError.value = errorMessage(err, 'Failed to change status');
+    inlineError.value = errorMessage(err, t('statusChange.failed'));
   } finally {
     saving.value = false;
   }
@@ -204,12 +208,17 @@ const confirmChange = async () => {
       :orientation="timelineOrientation"
       color="neutral"
       size="sm"
-      :items="(timelineEntries as never)"
+      :items="timelineEntries as never"
       :default-value="currentStatus"
       class="mt-2"
     >
-      <template #default="{ item }: { item: TimelineItem }">
-        <div class="flex flex-col gap-1 w-full max-w-xs lg:max-w-sm">
+      <!-- The timeline has no default slot; `wrapper` is its per-item content. -->
+      <template #wrapper="{ item: raw }">
+        <div
+          v-for="item in [entryOf(raw)]"
+          :key="item.status"
+          class="flex flex-col gap-1 w-full max-w-xs lg:max-w-sm"
+        >
           <div class="flex items-center justify-between">
             <span
               :class="[
@@ -227,7 +236,7 @@ const confirmChange = async () => {
               variant="soft"
               size="xs"
             >
-              Current
+              {{ t('statusChange.current') }}
             </UBadge>
           </div>
           <div
@@ -243,19 +252,27 @@ const confirmChange = async () => {
             :data-test="`transition-${item.status}`"
           >
             <p class="text-xs text-gray-500 dark:text-gray-400 mb-2">
-              Transition to {{ getStatusLabel(item.status) }}
-              <span v-if="!showStatusTransitions">(permission required)</span>
+              {{
+                t('statusChange.transitionTo', {
+                  status: getStatusLabel(item.status),
+                })
+              }}
+              <span v-if="!showStatusTransitions">{{
+                t('statusChange.permissionRequired')
+              }}</span>
             </p>
             <UButton
               :data-test="`transition-button-${item.status}`"
               size="xs"
-              :color="(getStatusColor(item.status) as 'error' | 'primary' | 'neutral')"
+              :color="
+                getStatusColor(item.status) as 'error' | 'primary' | 'neutral'
+              "
               :icon="getStatusIcon(item.status)"
               variant="outline"
               :disabled="!showStatusTransitions"
               @click="openConfirm(item.status)"
             >
-              Change status
+              {{ t('statusChange.change') }}
             </UButton>
           </div>
         </div>
@@ -281,28 +298,28 @@ const confirmChange = async () => {
       v-if="statusesLoading"
       class="text-sm text-gray-500 flex items-center gap-2"
     >
-      <UIcon name="i-lucide-loader-2" class="w-4 h-4 animate-spin" /> Loading
-      statuses...
+      <UIcon name="i-lucide-loader-2" class="w-4 h-4 animate-spin" />
+      {{ t('statusChange.loadingStatuses') }}
     </div>
     <div
       v-else-if="!showStatusTransitions"
       data-test="no-permission"
       class="text-sm text-gray-500"
     >
-      You don't have permission to change record status.
+      {{ t('statusChange.noPermission') }}
     </div>
 
     <UModal
       v-model:open="showConfirm"
-      title="Confirm Status Change"
-      description="Are you sure you want to change the record status? This will validate the workflow transition."
+      :title="t('statusChange.confirmTitle')"
+      :description="t('statusChange.confirmDescription')"
     >
       <template #body>
         <div class="space-y-4">
           <p class="text-gray-700 dark:text-gray-300">
-            Change status to
+            {{ t('statusChange.changeTo') }}
             <strong>{{ getStatusLabel(pendingStatus || '') }}</strong
-            >?
+            >{{ t('statusChange.questionMark') }}
           </p>
 
           <div
@@ -314,13 +331,13 @@ const confirmChange = async () => {
                 class="w-5 h-5 text-blue-600 mt-0.5"
               />
               <div class="text-sm text-blue-700 dark:text-blue-300">
-                <p class="font-medium">Workflow Validation:</p>
+                <p class="font-medium">
+                  {{ t('statusChange.validationTitle') }}
+                </p>
                 <ul class="mt-1 space-y-1">
-                  <li>
-                    • Status change will be validated against workflow rules
-                  </li>
-                  <li>• All transitions are logged with user attribution</li>
-                  <li>• Previous status will be preserved in history</li>
+                  <li>• {{ t('statusChange.validationRules') }}</li>
+                  <li>• {{ t('statusChange.validationLogged') }}</li>
+                  <li>• {{ t('statusChange.validationHistory') }}</li>
                 </ul>
               </div>
             </div>
@@ -331,10 +348,10 @@ const confirmChange = async () => {
       <template #footer="{ close }">
         <div class="flex justify-end space-x-3">
           <UButton color="neutral" variant="outline" @click="close">
-            Cancel
+            {{ t('common.cancel') }}
           </UButton>
           <UButton :loading="saving" color="primary" @click="confirmChange">
-            Confirm Change
+            {{ t('statusChange.confirm') }}
           </UButton>
         </div>
       </template>

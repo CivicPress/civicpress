@@ -60,6 +60,12 @@
 </template>
 
 <script setup lang="ts">
+// Only people who may change geography get the form; the API refuses the
+// write anyway, but a form that can only fail is a dead end.
+definePageMeta({
+  middleware: ['require-auth', 'require-geography-manage'],
+});
+
 import { useRouter } from 'vue-router';
 import type { GeographyFile } from '~/types/geography';
 import GeographyForm from '~/components/GeographyForm.vue';

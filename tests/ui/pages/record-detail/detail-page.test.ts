@@ -118,7 +118,7 @@ describe('record detail page', () => {
   it('shows the loading state and no panels while loading', () => {
     rdMock.mockReturnValue(makeRd({ loading: true }));
     const wrapper = mountPage();
-    expect(wrapper.text()).toContain('Loading record...');
+    expect(wrapper.text()).toContain('records.raw.loading');
     expect(wrapper.findComponent({ name: 'RecordHeaderInfo' }).exists()).toBe(
       false
     );
@@ -180,7 +180,7 @@ describe('record detail page', () => {
     rdMock.mockReturnValue(rd);
     const wrapper = mountPage();
 
-    expect(wrapper.text()).toContain('Record Not Found');
+    expect(wrapper.text()).toContain('messages.recordNotFound');
     await wrapper.find('.ubtn').trigger('click');
     expect(rd.goBack).toHaveBeenCalledTimes(1);
   });

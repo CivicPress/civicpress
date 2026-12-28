@@ -103,7 +103,7 @@ describe('configuration edit page', () => {
     await flushPromises();
 
     expect((wrapper.vm as any).error).toBeTruthy();
-    expect(wrapper.text()).toContain('Configuration Error');
+    expect(wrapper.text()).toContain('settings.configuration.edit.errorTitle');
   });
 
   it('marks changes and updates config when a field emits update', async () => {

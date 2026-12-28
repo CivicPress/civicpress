@@ -12,7 +12,10 @@ import { useRecordDetail } from '~/composables/useRecordDetail';
 const civicApiMock = vi.fn();
 const routerPush = vi.fn();
 (global as any).useNuxtApp = vi.fn(() => ({ $civicApi: civicApiMock }));
-(global as any).useRouter = vi.fn(() => ({ push: routerPush, replace: vi.fn() }));
+(global as any).useRouter = vi.fn(() => ({
+  push: routerPush,
+  replace: vi.fn(),
+}));
 (global as any).useMarkdown = vi.fn(() => ({
   renderMarkdown: (s: string) => s,
 }));
@@ -84,6 +87,27 @@ describe('useRecordDetail — fetchRecord', () => {
 
     expect(d.error.value).toBeTruthy();
   });
+  it.each([404, 403])(
+    'says "no such record or no access" on a %i, not that loading failed',
+    async (status) => {
+      // The shape civicApi throws.
+      civicApiMock.mockRejectedValue({ status, message: 'Record not found' });
+      const d = makeDetail();
+
+      await d.fetchRecord();
+
+      expect(d.error.value).toBe('records.notFoundOrNoAccess');
+    }
+  );
+
+  it('still reports a real failure as a failure', async () => {
+    civicApiMock.mockRejectedValue({ status: 500, message: 'boom' });
+    const d = makeDetail();
+
+    await d.fetchRecord();
+
+    expect(d.error.value).toBe('records.failedToLoadRecord');
+  });
 });
 
 describe('useRecordDetail — handleContentClick (link navigation)', () => {
@@ -150,5 +174,31 @@ describe('useRecordDetail — statusHistory', () => {
       user: 'bob',
       date: '2026-02-01',
     });
+  });
+});
+
+describe('useRecordDetail — attachment count wording', () => {
+  const load = async (n: number) => {
+    civicApiMock.mockResolvedValue({
+      success: true,
+      data: {
+        id: 'x',
+        title: 'X',
+        type: 'bylaw',
+        status: 'published',
+        content: 'body',
+        attachedFiles: Array.from({ length: n }, (_, i) => ({ id: `f${i}` })),
+      },
+    });
+    const d = makeDetail();
+    await d.fetchRecord();
+    return d.detailAccordionItems.value.find((i) => i.value === 'attachments')!
+      .description;
+  };
+
+  // The page read "1 fichiers" for a single attachment.
+  it('uses the singular for one file and the plural otherwise', async () => {
+    expect(await load(1)).toBe('1 records.file');
+    expect(await load(3)).toBe('3 records.files');
   });
 });

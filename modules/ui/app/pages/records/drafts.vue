@@ -81,9 +81,10 @@ const deleteDraft = async (draft: { id: string; title?: string }) => {
     // Show error toast
     const toast = useToast();
     toast.add({
-      title: 'Delete failed',
+      title: t('messages.deleteFailed'),
       description:
-        (err instanceof Error ? err.message : '') || 'Failed to delete draft',
+        (err instanceof Error ? err.message : '') ||
+        t('messages.draftDeleteFailed'),
       color: 'error',
     });
   }
@@ -351,7 +352,7 @@ const breadcrumbItems = computed(() => [
               color="primary"
               icon="i-lucide-plus"
             >
-              Create New Record
+              {{ t('records.createNewRecord') }}
             </UButton>
           </div>
         </div>

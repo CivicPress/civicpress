@@ -55,6 +55,9 @@ beforeEach(() => {
   civicApiMock.mockResolvedValue({ success: true });
 });
 
+// definePageMeta is a Nuxt compiler macro (the page now declares its guard).
+(globalThis as any).definePageMeta = () => {};
+
 describe('geography edit page', () => {
   it('renders the edit form and the delete action', () => {
     const wrapper = mountEdit();

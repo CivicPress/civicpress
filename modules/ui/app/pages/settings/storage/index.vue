@@ -19,8 +19,28 @@
           </p>
         </div>
 
+        <UAlert
+          v-if="loadProblem"
+          data-testid="storage-load-problem"
+          :color="loadProblem === 'denied' ? 'warning' : 'error'"
+          variant="soft"
+          :icon="
+            loadProblem === 'denied' ? 'i-lucide-lock' : 'i-lucide-alert-circle'
+          "
+          :title="
+            loadProblem === 'denied'
+              ? t('settings.storage.noAccessTitle')
+              : t('settings.storage.loadFailedTitle')
+          "
+          :description="
+            loadProblem === 'denied'
+              ? t('settings.storage.noAccessDescription')
+              : t('settings.storage.loadFailedDescription')
+          "
+        />
+
         <!-- Storage Overview + Stats (top band) -->
-        <div v-if="!selectedFolder" class="mb-8">
+        <div v-if="!selectedFolder && !loadProblem" class="mb-8">
           <!-- Folder cards -->
           <div class="mb-6">
             <div class="storage-grid">
@@ -204,6 +224,10 @@ const showUploadModal = ref(false);
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const folderConfigs = ref<Record<string, any>>({});
 const loadingFolders = ref(false);
+// Why the folder list could not be read, if it could not: 'denied' when the
+// account has no access (403), 'failed' for anything else. The page used to
+// show "0 files / 0 B / 0 folders" in both cases, as if storage were empty.
+const loadProblem = ref<'denied' | 'failed' | null>(null);
 
 // Computed
 const storageFolders = computed(() => {
@@ -362,15 +386,19 @@ const loadStorageConfig = async () => {
 
     if (response.success && response.data?.config?.folders) {
       folderConfigs.value = response.data.config.folders;
+      loadProblem.value = null;
     } else {
       console.error('Failed to load storage config:', response);
-      // Fallback to empty config
       folderConfigs.value = {};
+      loadProblem.value = 'failed';
     }
   } catch (error) {
     console.error('Failed to load storage config:', error);
-    // Fallback to empty config
     folderConfigs.value = {};
+    const status =
+      (error as { status?: number; statusCode?: number })?.status ??
+      (error as { statusCode?: number })?.statusCode;
+    loadProblem.value = status === 403 ? 'denied' : 'failed';
   } finally {
     loadingFolders.value = false;
   }

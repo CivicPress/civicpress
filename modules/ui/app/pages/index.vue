@@ -595,7 +595,7 @@ watch(isAuthenticated, (newValue) => {
               <div class="flex items-center gap-2">
                 <UIcon name="i-lucide-server" class="w-4 h-4 text-gray-500" />
                 <span
-                  >{{ t('home.environment') }}:
+                  >{{ t('home.environment') }}{{ t('common.colon') }}
                   {{ runtimeConfig.public.environment || 'Demo' }}</span
                 >
               </div>
@@ -606,7 +606,8 @@ watch(isAuthenticated, (newValue) => {
                   class="w-4 h-4 text-gray-500"
                 />
                 <span
-                  >{{ t('home.role') }}: {{ authStore.currentUser?.role }}</span
+                  >{{ t('home.role') }}{{ t('common.colon') }}
+                  {{ authStore.currentUser?.role }}</span
                 >
               </div>
 

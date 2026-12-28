@@ -48,3 +48,15 @@ export function errorStatus(err: unknown): number | undefined {
   if (isApiError(err) && typeof err.status === 'number') return err.status;
   return undefined;
 }
+
+/**
+ * True when a sign-in was refused because the address has made too many
+ * attempts, not because the credentials were wrong. The two need different
+ * words: "Login failed" sends a throttled user to re-type a correct password,
+ * which spends more attempts and keeps them locked out.
+ */
+export function isRateLimited(err: unknown): boolean {
+  return (
+    isApiError(err) && (err.status === 429 || err.errorCode === 'RATE_LIMITED')
+  );
+}

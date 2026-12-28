@@ -125,6 +125,18 @@ describe('the shipped review chain', () => {
     expect(archived.status).toBe(200);
   });
 
+  it('answers 404, not 500, when there is no draft left to publish', async () => {
+    const id = await createDraft(adminToken, 'Published once');
+    const first = await publishAs(adminToken, id, 'proposed');
+    expect([200, 201]).toContain(first.status);
+
+    // The draft is gone; the editor's generic "Change status to …" still
+    // posts here. That is the caller's mistake, not a server fault.
+    const again = await publishAs(adminToken, id, 'reviewed');
+    expect(again.status, JSON.stringify(again.body)).toBe(404);
+    expect(again.body?.error?.code).toBe('DRAFT_NOT_FOUND');
+  });
+
   it('a clerk can propose but not approve, and can still publish a draft directly', async () => {
     const id = await createDraft(clerkToken, 'Clerk proposes');
     const proposed = await publishAs(clerkToken, id, 'proposed');

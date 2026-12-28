@@ -146,15 +146,24 @@ export function useGeographyForm(deps: UseGeographyFormDeps) {
           await onContentChange();
         }
       } else {
-        throw new Error(extractErrorMessage(response) || 'Failed to load geography file');
+        throw new Error(
+          extractErrorMessage(response) ||
+            translate(
+              'messages.geographyFileLoadFailed',
+              'Failed to load geography file'
+            )
+        );
       }
     } catch (error) {
       toast.add({
-        title: 'Load Failed',
+        title: translate('messages.loadFailed', 'Load failed'),
         description:
           error instanceof Error
             ? error.message
-            : 'Failed to load geography file',
+            : translate(
+                'messages.geographyFileLoadFailed',
+                'Failed to load geography file'
+              ),
         color: 'error',
       });
       emit('cancel');
@@ -315,7 +324,8 @@ export function useGeographyForm(deps: UseGeographyFormDeps) {
         emit('success', response.data);
       } else {
         throw new Error(
-          extractErrorMessage(response) ||             (props.mode === 'create'
+          extractErrorMessage(response) ||
+            (props.mode === 'create'
               ? t('geography.failedToCreate')
               : t('geography.failedToUpdate'))
         );
@@ -368,16 +378,18 @@ export function useGeographyForm(deps: UseGeographyFormDeps) {
       return [];
     }
     const values = new Set<string>();
-    geoJson.features.forEach((feature: { properties?: Record<string, unknown> }) => {
-      if (
-        feature.properties &&
-        feature.properties[form.value.color_mapping!.property!]
-      ) {
-        values.add(
-          String(feature.properties[form.value.color_mapping!.property!])
-        );
+    geoJson.features.forEach(
+      (feature: { properties?: Record<string, unknown> }) => {
+        if (
+          feature.properties &&
+          feature.properties[form.value.color_mapping!.property!]
+        ) {
+          values.add(
+            String(feature.properties[form.value.color_mapping!.property!])
+          );
+        }
       }
-    });
+    );
     return Array.from(values).sort();
   });
 
@@ -390,16 +402,18 @@ export function useGeographyForm(deps: UseGeographyFormDeps) {
       return [];
     }
     const values = new Set<string>();
-    geoJson.features.forEach((feature: { properties?: Record<string, unknown> }) => {
-      if (
-        feature.properties &&
-        feature.properties[form.value.icon_mapping!.property!]
-      ) {
-        values.add(
-          String(feature.properties[form.value.icon_mapping!.property!])
-        );
+    geoJson.features.forEach(
+      (feature: { properties?: Record<string, unknown> }) => {
+        if (
+          feature.properties &&
+          feature.properties[form.value.icon_mapping!.property!]
+        ) {
+          values.add(
+            String(feature.properties[form.value.icon_mapping!.property!])
+          );
+        }
       }
-    });
+    );
     return Array.from(values).sort();
   });
 

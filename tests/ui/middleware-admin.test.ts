@@ -10,6 +10,10 @@ globalThis.defineNuxtRouteMiddleware = (fn: any) => fn;
 // @ts-ignore
 globalThis.useAuthStore = useAuthStore;
 
+// The guards share one helper, auto-imported by Nuxt from utils/.
+import { denyAccess } from '../../modules/ui/app/utils/denyAccess';
+(globalThis as any).denyAccess = denyAccess;
+
 describe('Route middleware - requireAdmin', () => {
   beforeEach(() => {
     setActivePinia(createPinia());

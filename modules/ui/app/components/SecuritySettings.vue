@@ -299,7 +299,8 @@
                 {{ t('settings.security.emailChangePending') }}
               </p>
               <p class="text-sm text-yellow-700 dark:text-yellow-300 mt-1">
-                {{ t('settings.security.verificationEmailSentTo') }}:
+                {{ t('settings.security.verificationEmailSentTo')
+                }}{{ t('common.colon') }}
                 {{ securityInfo?.pendingEmailChange?.email }}
               </p>
               <div class="mt-2 flex space-x-2">
@@ -519,8 +520,7 @@ const handlePasswordChange = async () => {
     } else {
       toast.add({
         title: t('settings.security.passwordChangeFailed'),
-        description:
-          msg || t('settings.security.failedToChangePassword'),
+        description: msg || t('settings.security.failedToChangePassword'),
         color: 'error',
       });
     }
@@ -556,8 +556,7 @@ const handleEmailChange = async () => {
     } else {
       toast.add({
         title: t('settings.security.emailChangeFailed'),
-        description:
-          msg || t('settings.security.failedToRequestEmailChange'),
+        description: msg || t('settings.security.failedToRequestEmailChange'),
         color: 'error',
       });
     }

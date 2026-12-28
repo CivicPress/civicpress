@@ -39,7 +39,7 @@
         class="h-80 rounded-lg overflow-hidden border bg-gray-50 dark:bg-gray-800"
       >
         <GeographyMap
-          :geography-data="(allGeographyData as never)"
+          :geography-data="allGeographyData as never"
           :bounds="combinedBounds ?? undefined"
           :interactive="true"
           height="100%"
@@ -81,7 +81,7 @@
                 class="h-64 rounded-lg overflow-hidden border bg-gray-50 dark:bg-gray-800"
               >
                 <GeographyMap
-                  :geography-data="(link.content as never)"
+                  :geography-data="link.content as never"
                   :bounds="link.bounds"
                   :interactive="true"
                   height="100%"
@@ -326,7 +326,7 @@ const loadGeographyFiles = async () => {
     geographyFiles.value = loadedFiles;
   } catch (err) {
     console.error('Error loading geography files:', err);
-    error.value = 'Failed to load geography files';
+    error.value = t('messages.geographyLoadFailed');
   } finally {
     loading.value = false;
   }

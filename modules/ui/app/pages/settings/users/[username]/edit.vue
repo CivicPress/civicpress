@@ -67,11 +67,14 @@ const fetchUser = async () => {
     if (response.success) {
       user.value = response.data.user as unknown as User;
     } else {
-      error.value = extractErrorMessage(response) || t('settings.users.failedToFetchUser');
+      error.value =
+        extractErrorMessage(response) || t('settings.users.failedToFetchUser');
     }
   } catch (err: unknown) {
     console.error('Error fetching user:', err);
-    error.value = (err instanceof Error ? err.message : '') || t('settings.users.failedToFetchUser');
+    error.value =
+      (err instanceof Error ? err.message : '') ||
+      t('settings.users.failedToFetchUser');
   } finally {
     loading.value = false;
   }
@@ -108,7 +111,9 @@ const handleSubmit = async (userData: any) => {
     }
   } catch (err: unknown) {
     console.error('Error updating user:', err);
-    formError.value = (err instanceof Error ? err.message : '') || t('settings.users.failedToUpdateUser');
+    formError.value =
+      (err instanceof Error ? err.message : '') ||
+      t('settings.users.failedToUpdateUser');
   } finally {
     saving.value = false;
   }
@@ -142,7 +147,9 @@ const handleDelete = async () => {
     }
   } catch (err: unknown) {
     console.error('Error deleting user:', err);
-    formError.value = (err instanceof Error ? err.message : '') || t('settings.users.failedToDeleteUser');
+    formError.value =
+      (err instanceof Error ? err.message : '') ||
+      t('settings.users.failedToDeleteUser');
   } finally {
     saving.value = false;
   }
@@ -217,9 +224,11 @@ onMounted(() => {
             <div class="flex items-center space-x-3">
               <UIcon name="i-lucide-user" class="w-6 h-6 text-primary-600" />
               <div>
-                <h2 class="text-xl font-semibold">Edit User</h2>
+                <h2 class="text-xl font-semibold">
+                  {{ t('settings.users.editUserHeading') }}
+                </h2>
                 <p class="text-sm text-gray-600 dark:text-gray-400">
-                  Update user information and permissions
+                  {{ t('settings.users.editUserHeadingDesc') }}
                 </p>
               </div>
             </div>

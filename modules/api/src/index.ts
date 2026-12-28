@@ -201,6 +201,13 @@ export class CivicPressAPI {
           limit: Number(process.env.RATE_LIMIT_AUTH_MAX) || 30,
           standardHeaders: 'draft-7',
           legacyHeaders: false,
+          // The strict window is for credential attempts, which are all
+          // POSTs. The GETs under /auth (`me`, `csrf-token`, `providers`)
+          // check no password and are fetched on EVERY page load — counted
+          // here, about ten page loads in fifteen minutes locked a user (or,
+          // behind a shared proxy, everyone) out of signing in. They stay
+          // under the global ceiling above.
+          skip: (req) => req.method === 'GET',
           message: {
             success: false,
             error: {

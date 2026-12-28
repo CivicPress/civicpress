@@ -135,3 +135,9 @@ global.useTemplates = vi.fn(() => ({
   getTemplateById: vi.fn(),
   processTemplate: vi.fn(),
 }));
+
+// Nuxt auto-imports utils/; the plain vitest run does not.
+import { translate } from '../../modules/ui/app/utils/translate';
+import { denyAccess } from '../../modules/ui/app/utils/denyAccess';
+(globalThis as any).translate ??= translate;
+(globalThis as any).denyAccess ??= denyAccess;

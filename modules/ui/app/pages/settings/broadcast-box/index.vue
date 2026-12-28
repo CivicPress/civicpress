@@ -1,14 +1,18 @@
 <script setup lang="ts">
 import SystemFooter from '~/components/SystemFooter.vue';
+import DeviceSourcesDialog from './_components/DeviceSourcesDialog.vue';
 // Import the composable explicitly (not via auto-import): pulling `type`s from
 // this file below would otherwise suppress the auto-import of useBroadcastBox.
 import {
   useBroadcastBox,
   type BroadcastDevice,
   type BroadcastSession,
+  type CaptureSource,
+  type PipLayout,
+  type DeviceLiveState,
 } from '~/composables/useBroadcastBox';
 
-const { t } = useI18n();
+const { t, te, locale } = useI18n();
 const authStore = useAuthStore();
 const toast = useToast();
 const ready = computed(() => authStore.isInitialized);
@@ -24,9 +28,17 @@ const canManageSessions = computed(() =>
   authStore.hasPermission('broadcast-box:sessions:manage')
 );
 
+// Some roles may see sessions but not devices (an observer). Asking for the
+// device list would be refused and used to fail the whole page.
+const canViewDevices = computed(() =>
+  authStore.hasPermission('broadcast-box:devices:view')
+);
+
 const devices = ref<BroadcastDevice[]>([]);
 const sessions = ref<BroadcastSession[]>([]);
 const redaction = ref<Record<string, string>>({});
+// Connection and health per device id, as of the last refresh.
+const live = ref<Record<string, DeviceLiveState>>({});
 const loading = ref(true);
 const error = ref('');
 
@@ -34,9 +46,18 @@ const refresh = async () => {
   loading.value = true;
   error.value = '';
   try {
-    const [d, s] = await Promise.all([bb.listDevices(), bb.listSessions()]);
+    const [d, s] = await Promise.all([
+      canViewDevices.value ? bb.listDevices() : Promise.resolve([]),
+      bb.listSessions(),
+    ]);
     devices.value = d;
     sessions.value = s;
+    const states = await Promise.all(
+      d.map((dev: BroadcastDevice) => bb.getDeviceLiveState(dev.id))
+    );
+    live.value = Object.fromEntries(
+      d.map((dev: BroadcastDevice, i: number) => [dev.id, states[i]!])
+    );
     const statuses = await Promise.all(
       s.map((sess: BroadcastSession) =>
         bb.getRedactionStatus(sess.civicpressSessionId)
@@ -97,13 +118,144 @@ const submitEnroll = async () => {
   }
 };
 
+// --- Camera and microphone of a device ---
+const canManageDevices = computed(() =>
+  authStore.hasPermission('broadcast-box:devices:manage')
+);
+const sourcesOpen = ref(false);
+const sourcesDeviceId = ref<string | undefined>(undefined);
+// Looked up by id so the dialog always shows the freshest reported state.
+const sourcesDevice = computed(
+  () => devices.value.find((d) => d.id === sourcesDeviceId.value) ?? null
+);
+const sourcesDeviceRecording = computed(() =>
+  sessions.value.some(
+    (s) => s.deviceId === sourcesDeviceId.value && s.status === 'recording'
+  )
+);
+// Show what the appliance just confirmed. Re-reading the device list here
+// would put the OLD sources back on screen until its next status report.
+const onSourcesSaved = (confirmed: {
+  video?: string;
+  audio?: string;
+  pip?: PipLayout;
+}) => {
+  const d = sourcesDevice.value;
+  if (!d) return;
+  const pick = (list: CaptureSource[] | undefined, id: string | undefined) =>
+    id ? (list?.find((s) => s.identifier === id) ?? { identifier: id }) : null;
+  d.activeSources = {
+    video:
+      pick(d.capabilities?.videoSourceObjects, confirmed.video) ??
+      d.activeSources?.video,
+    audio:
+      pick(d.capabilities?.audioSourceObjects, confirmed.audio) ??
+      d.activeSources?.audio,
+  };
+  d.pipConfig = confirmed.pip
+    ? { configured: true, ...confirmed.pip }
+    : { ...d.pipConfig, configured: false };
+};
+// A device that was revoked or retired is history: nothing to point a
+// camera at, nothing to rename.
+const isManageable = (d: BroadcastDevice) =>
+  d.status !== 'revoked' && d.status !== 'decommissioned';
+// What the device is set to record from, for its row. The appliance's own
+// names end with a colon ("Razer Kiyo Pro (usb-…):"); that is not shown.
+const sourceName = (src: CaptureSource | null | undefined) =>
+  (src?.name || src?.identifier || '').replace(/:\s*$/, '');
+const sourcesSummary = (d: BroadcastDevice) => {
+  if (!isManageable(d)) return '';
+  const byId = (id: string | null | undefined) =>
+    d.capabilities?.videoSourceObjects?.find((s) => s.identifier === id) ??
+    (id ? { identifier: id } : null);
+  const pip = d.pipConfig;
+  const video =
+    pip?.configured && pip.mainSource && pip.pipSource
+      ? t('settings.broadcastBox.sources.rowPip', {
+          main: sourceName(byId(pip.mainSource)),
+          inset: sourceName(byId(pip.pipSource)),
+        })
+      : sourceName(d.activeSources?.video);
+  return [video, sourceName(d.activeSources?.audio)]
+    .filter(Boolean)
+    .join(' · ');
+};
+const openSources = (d: BroadcastDevice) => {
+  sourcesDeviceId.value = d.id;
+  sourcesOpen.value = true;
+};
+
+// --- Rename a device / say where it is ---
+// The name shown here is CivicPress's own: the appliance does not report one,
+// so a name set on the appliance itself never arrives. This is where it is set.
+const editOpen = ref(false);
+const editId = ref<string | undefined>(undefined);
+const editName = ref('');
+const editRoom = ref('');
+const editBusy = ref(false);
+const editError = ref('');
+const openEdit = (d: BroadcastDevice) => {
+  editId.value = d.id;
+  editName.value = d.name;
+  editRoom.value = d.roomLocation ?? '';
+  editError.value = '';
+  editOpen.value = true;
+};
+// Nothing to save until the name or the room differs from what is stored.
+const editChanged = computed(() => {
+  const d = devices.value.find((x) => x.id === editId.value);
+  return (
+    !!d &&
+    (editName.value.trim() !== d.name ||
+      editRoom.value.trim() !== (d.roomLocation ?? ''))
+  );
+});
+const submitEdit = async () => {
+  const name = editName.value.trim();
+  if (!editId.value || !name || editBusy.value || !editChanged.value) return;
+  editBusy.value = true;
+  editError.value = '';
+  try {
+    const saved = await bb.updateDevice(editId.value, {
+      name,
+      roomLocation: editRoom.value.trim(),
+    });
+    const d = devices.value.find((x) => x.id === editId.value);
+    if (d) {
+      d.name = saved?.name ?? name;
+      d.roomLocation = saved?.roomLocation ?? editRoom.value.trim();
+    }
+    editOpen.value = false;
+  } catch (err: unknown) {
+    console.error('Updating device failed:', err);
+    editError.value =
+      (err as { message?: string })?.message ||
+      t('settings.broadcastBox.editDevice.notSaved');
+  } finally {
+    editBusy.value = false;
+  }
+};
+
 // --- Start a session ---
 const startOpen = ref(false);
 const startDeviceId = ref<string | undefined>(undefined);
 const startTitle = ref('');
 const startBusy = ref(false);
 const deviceOptions = computed(() =>
-  devices.value.map((d) => ({ label: `${d.name} (${d.status})`, value: d.id }))
+  devices.value.map((d) => ({
+    label: `${d.name} (${statusLabel('device', d.status)})`,
+    value: d.id,
+  }))
+);
+
+// A device records one session at a time. Say so before the operator tries —
+// the server refuses a second start, and the useful next step is the live
+// controls of the recording already running.
+const busySession = computed(() =>
+  sessions.value.find(
+    (s) => s.deviceId === startDeviceId.value && s.status === 'recording'
+  )
 );
 
 const openStart = () => {
@@ -113,10 +265,10 @@ const openStart = () => {
 };
 
 const submitStart = async () => {
-  if (!startDeviceId.value) return;
+  if (!startDeviceId.value || busySession.value) return;
   startBusy.value = true;
   try {
-    await bb.quickStartSession({
+    const { civicpressSessionId } = await bb.quickStartSession({
       deviceId: startDeviceId.value,
       title: startTitle.value.trim() || undefined,
     });
@@ -126,7 +278,8 @@ const submitStart = async () => {
       color: 'primary',
     });
     startOpen.value = false;
-    await refresh();
+    // The meeting is run from the session record's own page (live controls).
+    await navigateTo(sessionRecordPath(civicpressSessionId));
   } catch (err: unknown) {
     console.error('Start session failed:', err);
   } finally {
@@ -152,6 +305,9 @@ const stop = async (sess: BroadcastSession) => {
     stopBusyId.value = null;
   }
 };
+
+const sessionRecordPath = (civicpressSessionId: string) =>
+  `/records/session/${civicpressSessionId}`;
 
 const isActive = (s: BroadcastSession) =>
   ['pending', 'recording', 'stopping', 'encoding', 'uploading'].includes(
@@ -185,7 +341,19 @@ const redactionColor = (s?: string) =>
 
 const sessionTitle = (s: BroadcastSession) =>
   (s.metadata?.title as string) || s.civicpressSessionId;
-const formatDate = (d?: string) => (d ? new Date(d).toLocaleString() : '—');
+// Dates in the site's language, not the browser's default.
+const formatDate = (d?: string) =>
+  d ? new Date(d).toLocaleString(locale.value) : '—';
+// Status words come from the server in English; show a translation when
+// there is one, the raw word otherwise (a status added later still shows).
+const statusLabel = (
+  group: 'device' | 'session' | 'redaction',
+  value?: string
+) => {
+  if (!value) return '';
+  const key = `settings.broadcastBox.statuses.${group}.${value}`;
+  return typeof te === 'function' && te(key) ? t(key) : value;
+};
 
 const breadcrumbItems = computed(() => [
   { label: t('common.home'), to: '/' },
@@ -243,7 +411,11 @@ onMounted(refresh);
 
       <template v-else>
         <!-- Devices -->
-        <UCard class="mb-6 overflow-visible">
+        <UCard
+          v-if="canViewDevices"
+          class="mb-6 overflow-visible"
+          data-testid="devices-card"
+        >
           <template #header>
             <div class="flex items-center justify-between">
               <div>
@@ -275,19 +447,95 @@ onMounted(refresh);
             <div
               v-for="d in devices"
               :key="d.id"
-              class="flex items-center justify-between rounded-lg border border-gray-200 dark:border-gray-800 p-3"
+              class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between rounded-lg border border-gray-200 dark:border-gray-800 p-3"
             >
               <div>
                 <div class="font-medium">{{ d.name }}</div>
                 <div class="text-xs text-gray-500">
-                  {{ d.roomLocation || '—' }} ·
+                  <template v-if="d.roomLocation"
+                    >{{ d.roomLocation }} ·
+                  </template>
                   {{ t('settings.broadcastBox.lastSeen') }}
                   {{ formatDate(d.lastSeenAt) }}
                 </div>
+                <div
+                  v-if="sourcesSummary(d)"
+                  class="text-xs text-gray-500"
+                  data-testid="device-sources"
+                >
+                  {{ sourcesSummary(d) }}
+                </div>
+                <div
+                  v-if="live[d.id]"
+                  class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs"
+                  data-testid="device-live"
+                >
+                  <UBadge
+                    :color="live[d.id]!.connected ? 'success' : 'neutral'"
+                    variant="subtle"
+                    size="sm"
+                    data-testid="device-connection"
+                  >
+                    {{
+                      live[d.id]!.connected
+                        ? t('settings.broadcastBox.deviceState.online')
+                        : t('settings.broadcastBox.deviceState.offline')
+                    }}
+                  </UBadge>
+                  <UBadge
+                    v-if="
+                      live[d.id]!.connected &&
+                      (live[d.id]!.health === 'unhealthy' ||
+                        live[d.id]!.health === 'degraded')
+                    "
+                    color="error"
+                    variant="subtle"
+                    size="sm"
+                    data-testid="device-unhealthy"
+                  >
+                    {{ t('settings.broadcastBox.deviceState.needsAttention') }}
+                  </UBadge>
+                  <span
+                    v-if="live[d.id]!.connected && live[d.id]!.metrics"
+                    class="text-gray-500"
+                    data-testid="device-metrics"
+                  >
+                    {{
+                      t('settings.broadcastBox.deviceState.metrics', {
+                        cpu: Math.round(live[d.id]!.metrics!.cpuPercent),
+                        memory: Math.round(live[d.id]!.metrics!.memoryPercent),
+                        disk: Math.round(live[d.id]!.metrics!.diskPercent),
+                      })
+                    }}
+                  </span>
+                </div>
               </div>
-              <UBadge :color="deviceColor(d.status)" variant="soft">
-                {{ d.status }}
-              </UBadge>
+              <div class="flex items-center gap-2">
+                <UButton
+                  v-if="canManageDevices && isManageable(d)"
+                  size="xs"
+                  color="neutral"
+                  variant="ghost"
+                  icon="i-lucide-pencil"
+                  :aria-label="t('settings.broadcastBox.editDevice.title')"
+                  data-testid="open-edit-device"
+                  @click="openEdit(d)"
+                />
+                <UButton
+                  v-if="canManageDevices && isManageable(d)"
+                  size="xs"
+                  color="neutral"
+                  variant="soft"
+                  icon="i-lucide-video"
+                  data-testid="open-sources"
+                  @click="openSources(d)"
+                >
+                  {{ t('settings.broadcastBox.sources.button') }}
+                </UButton>
+                <UBadge :color="deviceColor(d.status)" variant="soft">
+                  {{ statusLabel('device', d.status) }}
+                </UBadge>
+              </div>
             </div>
           </div>
         </UCard>
@@ -326,7 +574,8 @@ onMounted(refresh);
             <div
               v-for="s in sessions"
               :key="s.id"
-              class="flex items-center justify-between rounded-lg border border-gray-200 dark:border-gray-800 p-3"
+              class="flex flex-col gap-2 rounded-lg border border-gray-200 dark:border-gray-800 p-3 sm:flex-row sm:items-center sm:justify-between"
+              data-testid="session-row"
             >
               <div class="min-w-0">
                 <div class="font-medium truncate">{{ sessionTitle(s) }}</div>
@@ -335,20 +584,34 @@ onMounted(refresh);
                   {{ formatDate(s.startedAt) }}
                 </div>
               </div>
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
                 <UBadge :color="sessionColor(s.status)" variant="soft">
-                  {{ s.status }}
+                  {{ statusLabel('session', s.status) }}
                 </UBadge>
                 <UBadge
                   v-if="redaction[s.civicpressSessionId]"
                   :color="redactionColor(redaction[s.civicpressSessionId])"
                   variant="soft"
                 >
-                  {{ t('settings.broadcastBox.redaction') }}:
-                  {{ redaction[s.civicpressSessionId] }}
+                  {{ t('settings.broadcastBox.redaction')
+                  }}{{ t('common.colon') }}
+                  {{
+                    statusLabel('redaction', redaction[s.civicpressSessionId])
+                  }}
                 </UBadge>
                 <UButton
-                  :to="`/records/session/${s.civicpressSessionId}`"
+                  v-if="s.status === 'recording'"
+                  :to="sessionRecordPath(s.civicpressSessionId)"
+                  size="sm"
+                  color="error"
+                  icon="i-lucide-radio"
+                  data-testid="open-live"
+                >
+                  {{ t('settings.broadcastBox.live.openLive') }}
+                </UButton>
+                <UButton
+                  v-else
+                  :to="sessionRecordPath(s.civicpressSessionId)"
                   size="sm"
                   variant="ghost"
                   icon="i-lucide-external-link"
@@ -443,6 +706,55 @@ onMounted(refresh);
         </template>
       </UModal>
 
+      <DeviceSourcesDialog
+        v-model:open="sourcesOpen"
+        :device="sourcesDevice"
+        :recording="sourcesDeviceRecording"
+        @saved="onSourcesSaved"
+      />
+
+      <UModal
+        v-model:open="editOpen"
+        :title="t('settings.broadcastBox.editDevice.title')"
+        :description="t('settings.broadcastBox.editDevice.description')"
+      >
+        <template #body>
+          <div class="space-y-4" data-testid="edit-device">
+            <UFormField :label="t('settings.broadcastBox.deviceName')" required>
+              <UInput v-model="editName" data-testid="edit-device-name" />
+            </UFormField>
+            <UFormField :label="t('settings.broadcastBox.roomLocation')">
+              <UInput v-model="editRoom" data-testid="edit-device-room" />
+            </UFormField>
+            <UAlert
+              v-if="editError"
+              :title="editError"
+              color="error"
+              variant="subtle"
+              data-testid="edit-device-error"
+            />
+            <div class="flex justify-end gap-2">
+              <UButton
+                color="neutral"
+                variant="ghost"
+                @click="editOpen = false"
+              >
+                {{ t('common.cancel') }}
+              </UButton>
+              <UButton
+                color="primary"
+                :loading="editBusy"
+                :disabled="!editName.trim() || !editChanged"
+                data-testid="edit-device-save"
+                @click="submitEdit"
+              >
+                {{ t('common.save') }}
+              </UButton>
+            </div>
+          </div>
+        </template>
+      </UModal>
+
       <!-- Start session modal -->
       <UModal
         v-model:open="startOpen"
@@ -462,14 +774,37 @@ onMounted(refresh);
             <UFormField :label="t('settings.broadcastBox.sessionTitle')">
               <UInput v-model="startTitle" />
             </UFormField>
+            <UAlert
+              v-if="busySession"
+              :title="t('settings.broadcastBox.deviceBusy')"
+              color="warning"
+              variant="subtle"
+              icon="i-lucide-circle-dot"
+              data-testid="device-busy"
+            >
+              <template v-if="busySession.civicpressSessionId" #description>
+                <NuxtLink
+                  class="underline"
+                  :to="sessionRecordPath(busySession.civicpressSessionId)"
+                  data-testid="device-busy-open-live"
+                >
+                  {{ t('settings.broadcastBox.live.openLive') }}
+                </NuxtLink>
+              </template>
+            </UAlert>
             <div class="flex justify-end gap-2">
-              <UButton color="neutral" variant="ghost" @click="startOpen = false">
+              <UButton
+                color="neutral"
+                variant="ghost"
+                @click="startOpen = false"
+              >
                 {{ t('common.cancel') }}
               </UButton>
               <UButton
                 color="primary"
                 :loading="startBusy"
-                :disabled="!startDeviceId"
+                :disabled="!startDeviceId || !!busySession"
+                data-testid="start-submit"
                 @click="submitStart"
               >
                 {{ t('settings.broadcastBox.start') }}

@@ -5,7 +5,9 @@ import RecordHeaderInfo from './_components/RecordHeaderInfo.vue';
 import RecordContentBody from './_components/RecordContentBody.vue';
 import RecordDetailAccordion from './_components/RecordDetailAccordion.vue';
 import TranscriptViewer from './_components/TranscriptViewer.vue';
+import LiveSessionPanel from './_components/LiveSessionPanel.vue';
 import { useRecordDetail } from '~/composables/useRecordDetail';
+import { useSessionProcessingRefresh } from '~/composables/useSessionProcessingRefresh';
 
 // Route parameters
 const route = useRoute();
@@ -37,6 +39,7 @@ const {
   additionalMetadata,
   formatDate,
   getTypeIcon,
+  getTypeLabel,
   getMetadataFieldLabel,
   fetchRecord,
   goBack,
@@ -59,6 +62,15 @@ type SessionMediaMetadata = {
 const sessionMetadata = computed(
   () => record.value?.metadata as SessionMediaMetadata | undefined
 );
+// A recording's video and transcript arrive minutes after it stops: keep the
+// open page current instead of leaving "No attachments" until a reload.
+const sessionWaitingFor =
+  type === 'session'
+    ? useSessionProcessingRefresh(
+        computed(() => record.value?.metadata),
+        () => fetchRecord({ silent: true })
+      ).waitingFor
+    : ref(null);
 const transcriptSrc = computed(() => sessionMetadata.value?.media?.transcript);
 const transcriptStatus = computed(
   () => sessionMetadata.value?.transcript_status
@@ -115,7 +127,7 @@ const transcriptStatus = computed(
             name="i-lucide-loader-2"
             class="w-8 h-8 animate-spin text-gray-400 mx-auto mb-4"
           />
-          <p class="text-gray-600">Loading record...</p>
+          <p class="text-gray-600">{{ t('records.raw.loading') }}</p>
         </div>
       </div>
 
@@ -142,6 +154,31 @@ const transcriptStatus = computed(
           :status-display="statusDisplay"
           :format-date="formatDate"
           :get-type-icon="getTypeIcon"
+          :get-type-label="getTypeLabel"
+        />
+
+        <!-- BroadcastBox: live controls while this session is being recorded -->
+        <LiveSessionPanel
+          v-if="type === 'session'"
+          :record-id="id"
+          @ended="fetchRecord"
+        />
+
+        <!-- Between the end of a recording and its video / transcript
+             arriving, say so: the attachments list below is still empty. -->
+        <UAlert
+          v-if="sessionWaitingFor"
+          data-testid="session-processing"
+          color="info"
+          variant="soft"
+          icon="i-lucide-loader-2"
+          :ui="{ icon: 'animate-spin' }"
+          :title="
+            sessionWaitingFor === 'video'
+              ? t('settings.broadcastBox.live.processingVideo')
+              : t('settings.broadcastBox.live.processingTranscript')
+          "
+          :description="t('settings.broadcastBox.live.processingHelp')"
         />
 
         <RecordContentBody
@@ -178,9 +215,11 @@ const transcriptStatus = computed(
             name="i-lucide-file-x"
             class="w-12 h-12 text-gray-400 mx-auto mb-4"
           />
-          <h3 class="text-lg font-medium mb-2">Record Not Found</h3>
+          <h3 class="text-lg font-medium mb-2">
+            {{ t('messages.recordNotFound') }}
+          </h3>
           <p class="text-gray-600 dark:text-gray-400 mb-4">
-            The record you're looking for doesn't exist or has been removed.
+            {{ t('messages.recordNotFoundHelp') }}
           </p>
           <UButton color="primary" variant="soft" @click="goBack">
             Back to Records
