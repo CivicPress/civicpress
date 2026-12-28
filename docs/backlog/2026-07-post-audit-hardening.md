@@ -2703,12 +2703,17 @@ Narrative and reproduction detail:
 
 ### Open — reliability of an unattended appliance (do these first)
 
-- [ ] **Device tokens expire after 7 days and the device never refreshes them**
-      (`modules/broadcast-box/src/services/device-auth.ts:33`; the server has
-      `refreshToken`, nothing on the device calls it). An appliance left alone
-      for a week goes `AUTH_FAILED` → dormant and needs a manual re-enrol
+- [ ] **Device tokens expire and nothing renews them** (`TOKEN_EXPIRY_HOURS` in
+      `modules/broadcast-box/src/services/device-auth.ts`; the server has
+      `refreshToken`, nothing calls it and nothing on the device asks for a new
+      token). An appliance left alone for longer than the lifetime goes
+      `AUTH_FAILED` → dormant and needs a manual re-enrol
       (`POST /devices/:id/enroll` + `configure_device.py --enroll`). Hit for
-      real: the test appliance had been offline since September.
+      real twice: the test appliance had been offline since September, and again
+      on 2026-12-28 after fifteen days away. PARTLY DONE 2026-12-28 — the
+      lifetime is 90 days instead of 7 (maintainer's decision: 90 days plus
+      renewal), so an absence has to be three months long before it locks a box
+      out. Renewal itself is still open.
 - [ ] **`sources.set` accepts an audio source the device cannot open, then
       records from a fallback without saying so** (device
       `command_handler.py:1767`, "Using fallback audio source"). The ack says

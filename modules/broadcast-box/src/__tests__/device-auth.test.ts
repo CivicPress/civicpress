@@ -2,7 +2,7 @@
  * DeviceAuthService Unit Tests
  */
 
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { DeviceAuthService } from '../services/device-auth.js';
 import type { Logger, SecretsManager } from '@civicpress/core';
 
@@ -47,6 +47,52 @@ describe('DeviceAuthService', () => {
       expect(result.token).toBeDefined();
       expect(typeof result.token).toBe('string');
       expect(result.expiresAt).toBeInstanceOf(Date);
+    });
+  });
+
+  // A device token is the appliance's only way back in: nothing renews it, so
+  // its lifetime is how long a box can sit unplugged (a summer recess, a
+  // holiday break) and still reconnect by itself. Seven days locked the test
+  // appliance out twice; the lifetime is 90 days and these tests pin it.
+  describe('token lifetime', () => {
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const mintedAt = new Date('2026-12-28T12:00:00Z');
+    const device = {
+      deviceId: 'device-id',
+      deviceUuid: 'device-uuid',
+      organizationId: 'default',
+    };
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.setSystemTime(mintedAt);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('reports an expiry 90 days after the token is minted', async () => {
+      const { expiresAt } = await deviceAuth.generateToken(device);
+
+      expect(expiresAt.getTime() - mintedAt.getTime()).toBe(90 * DAY_MS);
+    });
+
+    it('still accepts the token 89 days later', async () => {
+      const { token } = await deviceAuth.generateToken(device);
+
+      vi.setSystemTime(new Date(mintedAt.getTime() + 89 * DAY_MS));
+
+      const payload = await deviceAuth.validateToken(token);
+      expect(payload?.deviceId).toBe('device-id');
+    });
+
+    it('refuses the token once the 90 days are over', async () => {
+      const { token } = await deviceAuth.generateToken(device);
+
+      vi.setSystemTime(new Date(mintedAt.getTime() + 90 * DAY_MS + 1000));
+
+      expect(await deviceAuth.validateToken(token)).toBeNull();
     });
   });
 
