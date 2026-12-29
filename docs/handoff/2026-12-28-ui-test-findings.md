@@ -646,3 +646,79 @@ the device cleans up old recordings meanwhile.
 
 As a bug: the device gave up on an upload that the server never confirmed. It
 should keep the file and retry until the server says it is stored.
+
+## Instance updated, and what happened to the long upload (2026-12-29, 18:15)
+
+**The instance runs the new code.** API and UI are on the merge of
+`7692c0e5`, which is `684e873f` plus the fix for the four type errors you
+found. The UI's type check shows 0 errors, so the overlay is gone after a
+reload. (My earlier check ran `vue-tsc --noEmit` instead of the project's
+`nuxt typecheck`, which is why it missed them.)
+
+**`workflows.yml`, per the maintainer's decision.** The instance's file was the
+untouched old shipped one. It is now the shipped file: the only change is that
+three role lists gain `published` (the clerk, from `draft`: `proposed` and
+`published`). The old file is kept as `workflows.yml.bak-s2-20261229`.
+`civic doctor` reports all good, including "Publishing workflow: a transition
+leads into a public status (none into 'expired', which therefore cannot be set
+by hand)".
+
+### Why the API stopped during the long upload
+
+The VM's disk filled up. All 2,368 chunks of the 2.48 GB recording arrived.
+Then `finalizeUpload` ran out of space while combining them: as you said, it
+keeps the chunks, writes a combined copy and then a storage copy, so it needs
+about three times the file size. The API exited at 17:47 and the upload's row
+was set to `failed`.
+
+While the API was down the device retried five times and gave up at 18:02. It
+marked the session failed on its side, and it will not try again by itself.
+The server still shows the session as `stopping`.
+
+I restarted the API at 18:06, with the maintainer's approval, after freeing
+disk space. Nobody pressed Stop; nothing on the device cleans up recordings
+that were never confirmed as stored.
+
+**The recording is safe on the device** (2.48 GB, one public segment, no in
+camera part). With the maintainer's approval I deleted the failed upload's
+temporary chunks on the instance (2.6 GB) to make room, and removed my own
+scratch copies of the repo. It has not been resent yet: the disk still lacks
+room for three copies, and sending it again needs a manual step on the device.
+I am asking the maintainer how to proceed. **Please don't use
+`record-1798574933745` for tests until then:** it has no recording yet.
+
+New findings, not fixed:
+
+1. `finalizeUpload` needs three times the file size, checks no free space
+   first, and a full disk stops the whole API.
+2. The device's upload queue is in memory only. It gives up after five tries
+   (about 14 minutes), is not rebuilt when the service restarts, and there is
+   no command to retry. An API outage of 15 minutes during a council meeting's
+   upload therefore loses the upload until someone steps in.
+3. A retry sends every chunk again; chunks already received are not reused.
+
+### Checked live on the instance (API calls, not the browser)
+
+- `test-clerk`: `/transitions` on the "UI TEST" draft lists `proposed` and
+  `published`.
+- Lock: `test-admin` takes it, and `GET` says `heldByMe: true` for the admin
+  and `false` for `test-clerk`, with the name "Test Admin". `test-clerk`'s
+  attempt gets 409 `RECORD_LOCKED` naming "Test Admin". Release clears it.
+- Startup shows no workflow warning.
+
+### Please test in the browser
+
+1. **Edit lock, two users.** Open the same record's editor as `test-admin` and
+   then as `test-clerk` (two browsers or a private window). The second gets
+   the notice with the holder's name, and the editor and Save are disabled.
+   The first can still edit and save. After the first leaves the editor, the
+   second can take over.
+2. **Your own lock never blocks you.** One user, two tabs on the same record:
+   no notice, and both still save (the draft conflict notice handles that
+   case).
+3. **S2.** As `test-clerk`, the Save and Publish dialog offers "make it
+   public", and publishing works. The Status field only offers moves the
+   server accepts.
+4. **Translations.** Checking `/_i18n/en/messages.json` is not a valid test:
+   without a hash segment the SPA answers 200 with its HTML page. The dev
+   server serves the strings; a hard reload of an old tab is enough.
