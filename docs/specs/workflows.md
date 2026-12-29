@@ -260,6 +260,12 @@ Gating public statuses even where no transition leads into them is fail-closed:
 a public status the map never reaches can be set by nobody, not by everybody. If
 the public-status list cannot be read, the shipped public set is used.
 
+Known gap (CLI): the gate is the API's. `civic publish <id>` (with or without
+`--target-status`), `civic create` and the CLI edit paths do not run it; they
+need a session token but any role holding one can publish at a public status.
+Tracked as follow-up: run the same check in the CLI, or move it into
+`RecordManager.publishDraft`.
+
 A status that is neither controlled nor public (`draft`, `pending_review`, … in
 the default schema) is not gated.
 
@@ -272,11 +278,12 @@ initial status only).
 
 **Publish.** Publishing lands the record at the requested status (or the draft's
 own status when none is given), gated the same way. The move is judged from the
-published record's status, or from the initial status for a first publish. For a
-first publish with an explicit target, a valid move from the draft's own status
-is also accepted, since that is what `/transitions` lists — so
-`approved → published` publishes an approved draft without a `draft → published`
-edge.
+published record's status, or from the initial status for a first publish (the
+first entry of `statuses`; `draft` when the file has no usable `statuses` list,
+also for create and draft create). For a first publish with an explicit target,
+a valid move from the draft's own status is also accepted, since that is what
+`/transitions` lists — so `approved → published` publishes an approved draft
+without a `draft → published` edge.
 
 **No transition into a public status.** A `workflows.yml` whose map (or a record
 type's own map) has no edge into a public status other than `archived` leaves

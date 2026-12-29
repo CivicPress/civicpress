@@ -73,7 +73,9 @@ database guarantee rather than a convention.
   to be _listed_ every graph transition from it and then refused each one; it is
   now listed none. A first publish with an explicit target is also judged from
   the draft's own status, as `/transitions` lists it, so `approved → published`
-  works without a `draft → published` edge.
+  works without a `draft → published` edge. A `workflows.yml` with no usable
+  `statuses` list (so no initial status) used to skip the check on create, draft
+  create and first publish; those moves are now judged from `draft`.
 
   ⚠️ **Upgrading an instance whose `workflows.yml` predates 2026-09-30:** nobody
   can make a record public there until the file has a transition into

@@ -177,3 +177,73 @@ describe('publishing on a legacy workflows.yml', () => {
     expect(disagreements).toEqual([]);
   });
 });
+
+/**
+ * A hand-edited workflows.yml with `transitions` but no `statuses` list has no
+ * initial status. The create, draft-create and first-publish guards used to
+ * skip the check entirely in that case (`if (initialStatus)`), so any
+ * records:edit role could create or first-publish at a public status. They
+ * now judge from 'draft', as the draft-update guard already did.
+ */
+describe('publishing on a workflows.yml with no statuses list', () => {
+  let context: APITestContext;
+  let clerkToken: string;
+  const app = () => context.api.getApp();
+
+  beforeAll(async () => {
+    context = await createAPITestContext({
+      workflowsYml: [
+        'transitions:',
+        '  draft: [proposed]',
+        '  proposed: [approved]',
+        'roles:',
+        '  clerk:',
+        '    can_create: [policy]',
+        '    can_edit: [policy]',
+        '    can_transition:',
+        '      draft: [proposed]',
+        '',
+      ].join('\n'),
+    });
+    const res = await request(app())
+      .post('/api/v1/auth/simulated')
+      .send({ username: 'nostatus-clerk', role: 'clerk' });
+    expect(res.status).toBe(200);
+    clerkToken = res.body.data.session.token as string;
+  });
+
+  afterAll(async () => {
+    await cleanupAPITestContext(context);
+  });
+
+  it('a clerk cannot create a draft at a public status', async () => {
+    const res = await request(app())
+      .post('/api/v1/records')
+      .set('Authorization', `Bearer ${clerkToken}`)
+      .send({
+        type: 'policy',
+        title: 'Born published',
+        content: '# x',
+        status: 'published',
+      });
+    expect(res.status, JSON.stringify(res.body)).toBe(403);
+    expect(res.body?.error?.code).toBe('INVALID_STATUS_TRANSITION');
+  });
+
+  it('a clerk cannot first-publish a draft at a public status', async () => {
+    const created = await request(app())
+      .post('/api/v1/records')
+      .set('Authorization', `Bearer ${clerkToken}`)
+      .send({ type: 'policy', title: 'Plain draft', content: '# x' });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const id = created.body.data.id as string;
+    const pub = await request(app())
+      .post(`/api/v1/records/${id}/publish`)
+      .set('Authorization', `Bearer ${clerkToken}`)
+      .send({ status: 'published' });
+    expect(pub.status, JSON.stringify(pub.body)).toBe(403);
+    expect((await request(app()).get(`/api/v1/records/${id}`)).status).toBe(
+      404
+    );
+  });
+});

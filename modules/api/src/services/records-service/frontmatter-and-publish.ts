@@ -357,7 +357,10 @@ export class RecordsFrontmatterAndPublish {
       const statuses = await this.deps.workflowManager.getAvailableStatuses(
         draft.type
       );
-      const initialStatus = statuses[0];
+      // A workflows.yml without a usable `statuses` list has no initial
+      // status: judge from 'draft' (as updateDraft does) rather than skip the
+      // check, which let any role create or publish at a public status.
+      const initialStatus = statuses[0] || 'draft';
       const published = (await this.deps.getRecord(id).catch(() => null)) as {
         status?: string;
       } | null;

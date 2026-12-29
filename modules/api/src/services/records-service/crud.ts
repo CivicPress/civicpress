@@ -190,15 +190,16 @@ export class RecordsCrud {
       const statuses = await this.deps.workflowManager.getAvailableStatuses(
         data.type
       );
-      const initialStatus = statuses[0];
-      if (initialStatus) {
-        await assertStatusWritableByRole(this.deps.workflowManager, {
-          fromStatus: initialStatus,
-          toStatus: data.status,
-          type: data.type,
-          userRole: user.role,
-        });
-      }
+      // A workflows.yml without a usable `statuses` list has no initial
+      // status: judge from 'draft' (as updateDraft does) rather than skip the
+      // check, which let any role create or publish at a public status.
+      const initialStatus = statuses[0] || 'draft';
+      await assertStatusWritableByRole(this.deps.workflowManager, {
+        fromStatus: initialStatus,
+        toStatus: data.status,
+        type: data.type,
+        userRole: user.role,
+      });
     }
 
     // Create record request

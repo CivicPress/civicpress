@@ -177,15 +177,16 @@ export class RecordsDrafts {
       const statuses = await this.deps.workflowManager.getAvailableStatuses(
         data.type
       );
-      const initialStatus = statuses[0];
-      if (initialStatus) {
-        await assertStatusWritableByRole(this.deps.workflowManager, {
-          fromStatus: initialStatus,
-          toStatus: data.status,
-          type: data.type,
-          userRole: user.role,
-        });
-      }
+      // A workflows.yml without a usable `statuses` list has no initial
+      // status: judge from 'draft' (as updateDraft does) rather than skip the
+      // check, which let any role create or publish at a public status.
+      const initialStatus = statuses[0] || 'draft';
+      await assertStatusWritableByRole(this.deps.workflowManager, {
+        fromStatus: initialStatus,
+        toStatus: data.status,
+        type: data.type,
+        userRole: user.role,
+      });
     }
 
     // Use provided ID or generate one
@@ -193,7 +194,8 @@ export class RecordsDrafts {
 
     // Extract username (AuthUser.username is required; name/id provide fallbacks
     // for non-standard AuthUser shapes received from older middleware paths).
-    const username = user.username || user.name || user.id?.toString() || 'unknown';
+    const username =
+      user.username || user.name || user.id?.toString() || 'unknown';
     const userId = user.id ? user.id.toString() : username;
 
     // The answer reports the version inserted here, never a re-read (which

@@ -1519,6 +1519,8 @@ export async function createAPITestContext(
      * any public status except `archived`. Instances born then still run it.
      */
     legacyWorkflow?: boolean;
+    /** Raw `workflows.yml` content for this instance (wins over the others). */
+    workflowsYml?: string;
     /** Extra `.civicrc` fields for this instance (e.g. `auth.registration`). */
     civicrc?: Record<string, unknown>;
   } = {}
@@ -1548,6 +1550,9 @@ export async function createAPITestContext(
       join(config.civicDir, 'workflows.yml'),
       readFileSync(LEGACY_WORKFLOWS_YML, 'utf-8')
     );
+  }
+  if (options.workflowsYml !== undefined) {
+    writeFileSync(join(config.civicDir, 'workflows.yml'), options.workflowsYml);
   }
   const port = getRandomPort();
 
