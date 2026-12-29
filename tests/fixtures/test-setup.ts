@@ -785,7 +785,8 @@ export function createStorageConfig(config: TestConfig) {
       },
       sessions: {
         path: 'sessions',
-        access: 'public',
+        // Matches the shipped default since S4 (2026-12-28).
+        access: 'authenticated',
         allowed_types: ['mp4', 'webm', 'mp3', 'wav', 'pdf', 'md'],
         max_size: '100MB',
         description: 'Session files for testing',

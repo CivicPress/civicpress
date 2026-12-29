@@ -402,10 +402,10 @@ export class DatabaseService {
     return this.records.getRecord(...args);
   }
 
-  async isFileReferencedByPublishedRecord(
-    ...args: Parameters<RecordStore['isFileReferencedByPublishedRecord']>
-  ): ReturnType<RecordStore['isFileReferencedByPublishedRecord']> {
-    return this.records.isFileReferencedByPublishedRecord(...args);
+  async fileRecordVisibility(
+    ...args: Parameters<RecordStore['fileRecordVisibility']>
+  ): ReturnType<RecordStore['fileRecordVisibility']> {
+    return this.records.fileRecordVisibility(...args);
   }
 
   async updateRecord(

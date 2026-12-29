@@ -645,7 +645,7 @@ export class CivicPressAPI {
     //    init + HTTP listener. Config-gated (transcription.enabled + the
     //    TRANSCRIPTION_ENABLED env opt-out) + engine-availability-gated, and
     //    crash-safe: a failure here is logged and swallowed so it never takes
-    //    down the API (the A/V stays public regardless).
+    //    down the API (the recording is unaffected).
     await this.startTranscription();
 
     // 4. Mount the broadcast-box module (device/session/upload endpoints) AFTER

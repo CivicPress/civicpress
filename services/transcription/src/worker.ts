@@ -43,7 +43,7 @@ export class TranscriptionWorker {
 
     if (!(await engine.available())) {
       logger.debug(
-        'transcription engine unavailable — idle this cycle (A/V stays public)',
+        'transcription engine unavailable — idle this cycle (recording unaffected)',
         { engine: engine.name }
       );
       return { processed: 0, skipped: 0, failed: 0 };

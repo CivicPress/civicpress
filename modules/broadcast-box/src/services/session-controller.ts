@@ -189,7 +189,9 @@ export class SessionController {
    * Create-on-demand: draft a CivicPress `session` record, then start recording
    * against it — so an operator can "start recording this meeting" without
    * pre-creating the record. The record is created as a DRAFT (a clerk curates +
-   * publishes later); the A/V is public regardless. Optionally links the session
+   * publishes later). Its recording, transcript and attachments reach guests
+   * only once the clerk makes the record public (S4, 2026-12-28; this replaced
+   * the earlier "A/V is public regardless" rule). Optionally links the session
    * to a `meeting` record (via `linked_records`) so a meeting owns its recordings.
    */
   async quickStartSession(request: {
@@ -237,7 +239,9 @@ export class SessionController {
       {
         title,
         type: 'session',
-        status: 'draft', // a clerk reviews + publishes later; A/V is public regardless
+        // A clerk reviews + publishes later; until then guests get none of
+        // its files (S4: the storage read gate follows the record's status).
+        status: 'draft',
         content: `# ${title}\n`,
         metadata: {},
         ...(request.meetingId

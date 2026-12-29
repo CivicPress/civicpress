@@ -5,6 +5,7 @@ import {
   roleChecks,
 } from '../utils/role-status.js';
 import {
+  collectPublicRecordFolders,
   collectStoragePathConflict,
   storageChecks,
 } from '../utils/storage-status.js';
@@ -29,15 +30,17 @@ export function registerDoctorCommand(cli: CAC) {
         ? await collectClerkRecordingStatus().catch(() => null)
         : null;
       let storageConflict: string | null = null;
+      let publicRecordFolders: string | null = null;
       try {
         storageConflict = collectStoragePathConflict();
+        publicRecordFolders = collectPublicRecordFolders();
       } catch {
         // An unreadable storage.yml is reported by the storage module itself.
       }
       const checks = [
         ...toChecks(status),
         ...roleChecks(status.broadcastBox, clerk),
-        ...storageChecks(storageConflict),
+        ...storageChecks(storageConflict, publicRecordFolders),
       ];
       const failed = checks.filter((c) => c.status === 'fail');
       const warned = checks.filter((c) => c.status === 'warn');

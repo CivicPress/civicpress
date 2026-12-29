@@ -274,9 +274,9 @@ const loadImage = async () => {
       `${config.public.civicApiUrl}/api/v1/storage/files/${props.file.id}`,
       {
         method: 'GET',
-        // Public records UI: anonymous viewers have no token. Public-folder files
-        // (recordings A/V is public) are served via the storage public-folder
-        // bypass — only attach the bearer token when we actually have one.
+        // Anonymous viewers have no token: the API serves them a record's
+        // files once the record is public (S4). Staff reviewing a draft need
+        // their token, so attach it whenever we have one.
         headers: authStore.token
           ? { Authorization: `Bearer ${authStore.token}` }
           : {},
@@ -335,9 +335,9 @@ const loadPDF = async () => {
       `${config.public.civicApiUrl}/api/v1/storage/files/${props.file.id}`,
       {
         method: 'GET',
-        // Public records UI: anonymous viewers have no token. Public-folder files
-        // (recordings A/V is public) are served via the storage public-folder
-        // bypass — only attach the bearer token when we actually have one.
+        // Anonymous viewers have no token: the API serves them a record's
+        // files once the record is public (S4). Staff reviewing a draft need
+        // their token, so attach it whenever we have one.
         headers: authStore.token
           ? { Authorization: `Bearer ${authStore.token}` }
           : {},
@@ -378,9 +378,9 @@ const loadVideo = async () => {
       `${config.public.civicApiUrl}/api/v1/storage/files/${props.file.id}`,
       {
         method: 'GET',
-        // Public records UI: anonymous viewers have no token. Public-folder files
-        // (recordings A/V is public) are served via the storage public-folder
-        // bypass — only attach the bearer token when we actually have one.
+        // Anonymous viewers have no token: the API serves them a record's
+        // files once the record is public (S4). Staff reviewing a draft need
+        // their token, so attach it whenever we have one.
         headers: authStore.token
           ? { Authorization: `Bearer ${authStore.token}` }
           : {},
@@ -421,9 +421,9 @@ const loadAudio = async () => {
       `${config.public.civicApiUrl}/api/v1/storage/files/${props.file.id}`,
       {
         method: 'GET',
-        // Public records UI: anonymous viewers have no token. Public-folder files
-        // (recordings A/V is public) are served via the storage public-folder
-        // bypass — only attach the bearer token when we actually have one.
+        // Anonymous viewers have no token: the API serves them a record's
+        // files once the record is public (S4). Staff reviewing a draft need
+        // their token, so attach it whenever we have one.
         headers: authStore.token
           ? { Authorization: `Bearer ${authStore.token}` }
           : {},

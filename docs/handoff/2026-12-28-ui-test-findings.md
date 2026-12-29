@@ -322,6 +322,56 @@ Checks I will run afterwards, as a guest and as `test-clerk`:
 3. The original recording stays refused to the guest in both cases.
 4. File `/info` follows the same rules as the download.
 
+### Decision S4: the fix (2026-12-29)
+
+Supersedes the "A/V is public regardless" rule (code comments, the 2026-06-20
+architecture design, the 2026-06-26 meeting-model design and the 2026-07-07
+redaction design are updated; the phase-5 closure report and older handoffs are
+left as history).
+
+- The read gate for `GET /storage/files/:id` and `/:id/info`
+  (`checkFileReadAccess`) now asks the records index first, for the `public` and
+  `authenticated` folder tiers: `RecordStore.fileRecordVisibility` answers
+  `public` (a record whose status is in `getPublicRecordStatuses()` references
+  the file), `unpublished` (only non-public records or editor drafts in
+  `record_drafts` do) or `none`. A reference is `attached_files`, the body, or
+  an exact `media.transcript` / `recording` / `minutes` / `agenda` file pointer;
+  never `capture.*`.
+- `unpublished` is refused, as a missing file (404), to everyone without
+  `records:view_unpublished`: guests, bad tokens, and self-registered `public`
+  accounts. Clerks and admins review a draft's files as before. `public` opens
+  the file to everyone, archived and expired records included. `private` folders
+  (`recordings_raw`) are never opened.
+- This holds whatever an instance's `storage.yml` says. In addition, a file in a
+  record-file folder (`recordings`, `transcripts`, `sessions`, `attachments`)
+  that no record references — between upload and link, a superseded transcript,
+  a rejected redaction, an attachment taken off a draft — is served only to
+  callers with `records:view_unpublished` (guests 401, other signed-in accounts
+  404), and those folders can be LISTED only with `records:view_unpublished` or
+  `storage:manage` (the listing hands out every draft session's file ids).
+  `icons` (map icons, site assets) is left to its folder tier.
+- `recordings`, `transcripts` and `sessions` now ship `access: authenticated`.
+  Existing instances keep their own `storage.yml`: `civic doctor` and a one-time
+  storage warning say so; the file is edited by hand.
+- Both responses carry `Cache-Control: private, no-cache` and
+  `Vary: Authorization`.
+- The diff routes (`/api/v1/diff/:id`, `/history`, `/commits`, `/versions`)
+  returned a draft's full git frontmatter, file ids included, to any
+  `records:view` holder. They now answer 404 for a non-public record unless the
+  caller holds `records:view_unpublished`.
+- Pinned by `tests/api/record-files-before-publication.test.ts` (the four checks
+  above, on both a BroadcastBox session and an editor draft) and
+  `tests/core/published-attachment-lookup.test.ts`. The four checks on the live
+  instance are still to be run.
+- Live-instance upgrade: draft review now depends on `records:view_unpublished`.
+  An instance's own `roles.yml` written before 2026-09-30 may not grant it; then
+  the clerk gets 404 on a draft's video and transcript. Check the role of each
+  reviewer (e.g. `test-clerk`) first. Before closing `recordings`/`transcripts`
+  in the instance's `storage.yml`, list the published sessions and check that
+  each `capture.public_file` also appears in `attached_files` (only that, or
+  `media.*`, opens it to guests; `capture.*` never does), then check guest
+  playback on every published session, not one.
+
 ## Check of `79114870`, record types in the sidebar (2026-12-28)
 
 UI tests 721 passed, 1 todo; typecheck clean. Tested on the instance as

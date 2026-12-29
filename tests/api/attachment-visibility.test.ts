@@ -16,7 +16,8 @@ await setupGlobalTestEnvironment();
  * Editor uploads land in the `attachments` folder, configured
  * `access: authenticated` so a draft's attachments are staff-only. Publishing a
  * record that references the file makes it citizen-readable — without moving
- * the bytes — via the published-record override in `checkFileReadAccess`.
+ * the bytes — via the record lookup in `checkFileReadAccess` (any public
+ * status: published, archived, expired).
  *
  * The override is the one path in the storage gate that turns a deny into a
  * serve, so the negative cases below matter as much as the positive one:
@@ -90,16 +91,29 @@ describe('Attachment visibility — published records open their attachments', (
     await cleanupAPITestContext(context);
   });
 
+  // S4: refused as a missing file (404), the answer the record routes give for
+  // a draft, so the response does not reveal that a draft owns the file.
   it('keeps a draft record’s attachment unreadable anonymously', async () => {
     const fileId = await uploadTo('attachments');
     await seedRecord({ status: 'draft', attachedFileId: fileId });
 
     expect((await anonymousGet(`/api/v1/storage/files/${fileId}`)).status).toBe(
-      401
+      404
     );
     expect(
       (await anonymousGet(`/api/v1/storage/files/${fileId}/info`)).status
-    ).toBe(401);
+    ).toBe(404);
+  });
+
+  // The gate uses the public STATUS LIST, not the word 'published': an
+  // archived record is shown to guests, so its attachments open too.
+  it('serves an archived record’s attachment anonymously', async () => {
+    const fileId = await uploadTo('attachments');
+    await seedRecord({ status: 'archived', attachedFileId: fileId });
+
+    expect((await anonymousGet(`/api/v1/storage/files/${fileId}`)).status).toBe(
+      200
+    );
   });
 
   it('serves an attachment anonymously once a record referencing it is published', async () => {

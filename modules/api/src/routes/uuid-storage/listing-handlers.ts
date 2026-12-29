@@ -12,7 +12,9 @@ import { logApiRequest } from '../../utils/api-logger.js';
 import {
   getStorageService,
   getStorageConfigManager,
+  RECORD_FILE_FOLDERS,
 } from './handlers-common.js';
+import { canSeeUnpublished } from '../../services/records-service/visibility.js';
 
 export function registerListingRoutes(router: Router): void {
   // GET /api/v1/storage/config - Get storage configuration
@@ -125,9 +127,10 @@ export function registerListingRoutes(router: Router): void {
         // record being published — the enumeration amplifier for FA-BB-002.
         // Listing now always requires auth; private folders additionally require
         // storage:read_private so a raw-recordings folder can't be enumerated by
-        // the default public/clerk roles. Per-file GET stays public for public
-        // folders, so citizen playback (which resolves ids from a published
-        // record's attached_files, never from listing) is unaffected.
+        // the default public/clerk roles. Citizen playback is unaffected: it
+        // resolves ids from a public record's attached_files / media, never
+        // from listing, and the per-file GET (checkFileReadAccess) serves a
+        // file to guests once a public record references it (S4).
         if (!req.user) {
           res.status(401).json({
             success: false,
@@ -158,6 +161,27 @@ export function registerListingRoutes(router: Router): void {
               message: 'Permission denied: Cannot list files in this folder',
               code: 'INSUFFICIENT_PERMISSIONS',
               required,
+            },
+          });
+          return;
+        }
+
+        // S4: a record-file folder's listing names every file in it, a draft
+        // session's video and transcripts included (with "Transcript for
+        // session <id>" descriptions). Only callers who may see unpublished
+        // records — or who manage storage — may enumerate it; the per-file
+        // GET still serves a public record's files to everyone.
+        if (
+          RECORD_FILE_FOLDERS.has(folderName) &&
+          !(await canSeeUnpublished(req.user)) &&
+          !(await userCan(req.user, 'storage:manage', { action: 'view' }))
+        ) {
+          res.status(403).json({
+            success: false,
+            error: {
+              message: 'Permission denied: Cannot list files in this folder',
+              code: 'INSUFFICIENT_PERMISSIONS',
+              required: 'records:view_unpublished',
             },
           });
           return;

@@ -55,6 +55,34 @@ database guarantee rather than a convention.
 
 ### Security
 
+- **A record's files were reachable before the record was public** (S4,
+  maintainer decision 2026-12-28). A draft BroadcastBox session's redacted video
+  and transcript were served to anyone holding the file id, because `recordings`
+  and `transcripts` were `access: public`; so was any file a draft used from the
+  `public` or `sessions` folder; and the diff routes handed a draft's file ids
+  (and full frontmatter) to any self-registered account. The storage read gate
+  now follows the RECORD: a file referenced only by records that are not public
+  (status not in the public status list, or an editor draft) is answered 404 to
+  everyone without `records:view_unpublished`, whatever the folder's access
+  level; once the record is public — published, archived or expired — guests get
+  it. This also fixes archived and expired records' attachments, which stayed
+  closed because the old check knew only `published`. The diff routes apply the
+  record status gate. A file that no record references yet in a record-file
+  folder (`recordings`, `transcripts`, `sessions`, `attachments`: a superseded
+  transcript, a video between upload and link) is served only to holders of
+  `records:view_unpublished`, and those folders can be listed only with that
+  permission or `storage:manage` — the listing gave a self-registered account
+  every draft session's transcript ids. File responses carry
+  `Cache-Control: private, no-cache` and `Vary: Authorization`.
+
+  **Upgrading an existing instance:** its own `.system-data/storage.yml` keeps
+  `recordings`, `transcripts` and `sessions` at `access: public`. The gate
+  protects record files regardless, but set those three folders to
+  `access: authenticated` by hand so files no record references yet are closed
+  too. `civic doctor` warns until you do, and the storage module logs the same
+  warning once. Draft review needs `records:view_unpublished`: if the instance's
+  own `roles.yml` predates 2026-09-30, add it to the roles that review drafts.
+
 - **A record file could execute code.** `gray-matter` ships a JavaScript
   front-matter engine and selects it from the text that follows the opening
   delimiter, so a file beginning `---js` was passed to `eval` by whatever parsed

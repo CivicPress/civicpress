@@ -7,7 +7,7 @@
  *   - config-gated: `transcription.enabled` (plus a TRANSCRIPTION_ENABLED env opt-out);
  *   - availability-gated: the engine's `available()` must pass (else idle);
  *   - crash-safe: any failure is logged and swallowed so it NEVER takes down the
- *     API, and the A/V stays public regardless (graceful degradation).
+ *     API, and the recording is unaffected (graceful degradation).
  *
  * This module is the single place the API takes a runtime dependency on
  * `@civicpress/transcription` (mirrors realtime-bootstrap.ts for @civicpress/realtime).
@@ -85,7 +85,7 @@ export async function startInProcessTranscription(
   }
   if (!available) {
     logger.warn(
-      `Transcription engine '${engine.name}' unavailable; worker idle (A/V stays public)`
+      `Transcription engine '${engine.name}' unavailable; worker idle (recording unaffected)`
     );
     return { worker: null, started: false };
   }

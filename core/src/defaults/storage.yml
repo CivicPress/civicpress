@@ -91,10 +91,15 @@ folders:
       - ppt
       - pptx
     max_size: 10MB
+    # Open to everyone, except a file attached to a record that is not
+    # public yet: guests get it once the record is public (S4).
     description: Public files accessible to everyone
   sessions:
     path: sessions
-    access: public
+    # `authenticated`, not `public` (S4, 2026-12-28): nothing that belongs to a
+    # record is readable by guests before the record is public. A file here
+    # opens to guests once a public record references it.
+    access: authenticated
     allowed_types:
       - mp4
       - webm
@@ -126,9 +131,10 @@ folders:
       - csv
     max_size: 25MB
     # `authenticated`, not `public`: a DRAFT record's attachments must not be
-    # readable anonymously. They become publicly readable the moment a record
-    # referencing them is published — the storage read gate consults the
-    # records index rather than moving the bytes to another folder.
+    # readable anonymously. They become publicly readable once a record
+    # referencing them is public (published, archived, expired) — the storage
+    # read gate consults the records index rather than moving the bytes to
+    # another folder.
     description: Files uploaded from the record editor
   permits:
     path: permits
@@ -166,7 +172,9 @@ folders:
     description: Icons and map-related images for geography records
   recordings:
     path: recordings
-    access: public
+    # `authenticated` (S4): the redacted video is served to guests once its
+    # session record is public, not before.
+    access: authenticated
     allowed_types:
       - mp4
       - webm
@@ -177,8 +185,9 @@ folders:
       - m4a
     max_size: 4096MB
     description: >-
-      Publicly served BroadcastBox recordings — REDACTED variants only
-      (in-camera windows blanked). Raw originals never land here (FA-BB-002).
+      BroadcastBox recordings — REDACTED variants only (in-camera windows
+      blanked); raw originals never land here (FA-BB-002). Served to guests once
+      the session record is public.
   recordings_raw:
     path: recordings_raw
     access: private
@@ -196,7 +205,8 @@ folders:
       Private: requires storage:read_private (FA-BB-002 / FA-STOR-002).
   transcripts:
     path: transcripts
-    access: public
+    # `authenticated` (S4): served to guests once the session record is public.
+    access: authenticated
     allowed_types:
       - vtt
       - srt

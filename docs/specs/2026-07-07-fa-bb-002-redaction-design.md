@@ -33,9 +33,14 @@ Public visibility of a recording requires the **simultaneous** truth of:
 1. `capture.public_file` present — written **only** by the redaction worker,
    **only** after post-encode verification confirms every in-camera window is
    black + silent; **and**
-2. the `public_file` bytes physically residing in the `public` `recordings`
-   folder, while the raw resides **only** in the `private` `recordings_raw`
-   folder (serve gate requires `storage:read_private`, not held by public/clerk).
+2. the `public_file` bytes physically residing in the `recordings` folder,
+   while the raw resides **only** in the `private` `recordings_raw` folder
+   (serve gate requires `storage:read_private`, not held by public/clerk); **and**
+3. (S4, 2026-12-28) the session record being public — its status in
+   `getPublicRecordStatuses()`. Until then guests are refused the redacted
+   variant too: the read gate (`checkFileReadAccess` →
+   `RecordStore.fileRecordVisibility`) follows the record that references the
+   file, not the folder.
 
 The raw never enters a public folder at any instant. `public_file` is absent by
 default and every failure path leaves it absent. Publishing an **unblanked** file
@@ -65,8 +70,9 @@ UNKNOWN, no stream-copy of the raw, no whole-file transcript), mid-way failure
 ## Storage (LANDED — Commit A, `a046f73`)
 
 - `recordings_raw`: access `private`, video allowed_types, 4096MB. **New.**
-- `recordings`: stays `public` but now holds **only** worker-published redacted
-  variants.
+- `recordings`: holds **only** worker-published redacted variants. Was `public`
+  here; since S4 (2026-12-28) it ships `authenticated`, and guests get a file
+  from it only once a public record references it.
 - `storage:read_private` permission (admin-only); `checkFileAccess()` three-tier
   gate (public / authenticated→`storage:download` / private→`storage:read_private`)
   on download + `/info` + listing; no anonymous folder listing (FA-STOR-001).

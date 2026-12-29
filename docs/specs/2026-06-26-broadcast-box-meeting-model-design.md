@@ -4,14 +4,17 @@ Status: **DECIDED + scaffolded (2026-06-27).** Maintainer chose **Both**
 (create-on-demand now + scaffold the Meeting model) with auto-created records as
 **Draft**. See **Implemented** below for what landed and what's deferred. Builds
 on `2026-06-20-broadcast-box-architecture-design.md` (core = source of truth; A/V
-always public; AI = optional service).
+public together with its record — S4, 2026-12-28, replaced "A/V always public";
+AI = optional service).
 
 ## Implemented (2026-06-27)
 
 - **Create-on-demand (D1=yes, D4=draft).** `POST /api/v1/broadcast-box/sessions/quick-start`
   `{ deviceId, title?, meetingId? }` → `SessionController.quickStartSession`:
   pre-flights the device, creates a **draft** `session` record (`status: draft` —
-  a clerk reviews + publishes; A/V is public regardless), optionally links it to a
+  a clerk reviews + publishes; guests get none of its files — A/V, transcript,
+  attachments — until the record is public: S4, 2026-12-28, which replaced "A/V
+  is public regardless"), optionally links it to a
   meeting, then `startSession`s against it. Returns `{ session, civicpressSessionId }`.
 - **Meeting model (D2 — as a core type).** A new core record type `meeting`
   (`core/src/config/record-types.ts` priority 8 +
@@ -77,8 +80,8 @@ target: `capture`, `media.transcript`, `transcript_status`, `topics[]`,
 - **D3 — scheduling scope.** Is scheduled/autonomous recording (`schedule.push` +
   the device acting on a schedule offline) in scope now, or deferred?
 - **D4 — record status on create.** `draft` (clerk publishes after review) or
-  `published` immediately? A/V is public regardless; the *record* curation is the
-  question.
+  `published` immediately? (Since S4, 2026-12-28, this also decides when the A/V
+  becomes public: a record's files reach guests only once the record is public.)
 
 ## Recommendation (smallest civic-safe step)
 
