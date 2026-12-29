@@ -322,4 +322,179 @@ describe('publishing a draft keeps server-owned record fields', () => {
     expect(s.file).not.toContain('agenda-1');
     expect(s.file).not.toContain('minutes-1');
   });
+
+  // ---- PUT /api/v1/records/:id (a direct, partial update) ----
+
+  /** A published session record carrying what BroadcastBox wrote. */
+  const sessionWithServerWrites = async (id: string) => {
+    await auth(request(app).put(`/api/v1/records/${id}/draft`)).send({
+      title: 'Regular Council Meeting',
+      type: 'session',
+      markdownBody: '# Regular Council Meeting\n\nv1',
+      metadata: {
+        tags: ['council'],
+        description: 'Minutes',
+        document_number: 'SES-2026-001',
+      },
+      attachedFiles: [doc('agenda-1'), doc('minutes-1')],
+    });
+    const pub = await auth(
+      request(app).post(`/api/v1/records/${id}/publish`)
+    ).send({ status: 'published' });
+    expect([200, 201]).toContain(pub.status);
+    const rm = context.civic.getRecordManager();
+    await rm.mergeCapture(
+      id,
+      {
+        device: 'bb-1',
+        av_file: 'raw-1',
+        redaction_status: 'complete',
+        public_file: 'public-1',
+      },
+      SYSTEM,
+      {
+        appendAttachedFile: {
+          id: 'public-1',
+          path: '/api/v1/storage/files/public-1',
+          original_name: `recording-${id}-public.mp4`,
+          category: 'Recording',
+        },
+      }
+    );
+    await rm.updateRecord(
+      id,
+      {
+        metadata: {
+          transcript_status: 'automated',
+          media: {
+            transcript: 'records/session/x.transcript.vtt',
+            transcript_data: { language: 'en', text: 'Hello.', segments: [] },
+          },
+        },
+      },
+      SYSTEM
+    );
+    const before = await storedRecord(id);
+    expect(before.metadata.capture?.public_file).toBe('public-1');
+    expect(before.ids).toEqual(['agenda-1', 'minutes-1', 'public-1']);
+    return before;
+  };
+
+  const forgedPut = {
+    metadata: {
+      capture: {
+        av_file: 'other-raw',
+        all_public: true,
+        redaction_status: 'pending',
+      },
+      transcript_status: 'human',
+      media: { recording: 'x' },
+      document_number: 'X-1',
+      tags: ['edited'],
+    },
+    attachedFiles: [doc('agenda-1')],
+  };
+
+  const expectServerFieldsKept = (
+    s: Awaited<ReturnType<typeof storedRecord>>,
+    documentNumber: string
+  ) => {
+    expect({
+      capture: s.metadata.capture,
+      transcript_status: s.metadata.transcript_status,
+      transcript: s.metadata.media?.transcript,
+      transcriptText: s.metadata.media?.transcript_data?.text,
+      document_number: s.metadata.document_number,
+    }).toEqual({
+      capture: expect.objectContaining({
+        av_file: 'raw-1',
+        public_file: 'public-1',
+        redaction_status: 'complete',
+      }),
+      transcript_status: 'automated',
+      transcript: 'records/session/x.transcript.vtt',
+      transcriptText: 'Hello.',
+      document_number: documentNumber,
+    });
+    expect(s.metadata.capture.all_public).toBeUndefined();
+    expect(s.file).toContain('public_file: public-1');
+    expect(s.file).toContain('transcript_status: automated');
+    expect(s.file).not.toContain('other-raw');
+  };
+
+  const clerkToken = async () => {
+    const res = await request(app)
+      .post('/api/v1/auth/simulated')
+      .send({ username: 'clerk', role: 'clerk' });
+    return res.body.data.session.token as string;
+  };
+
+  it.each([
+    ['admin', () => Promise.resolve(token)],
+    ['clerk', clerkToken],
+  ])(
+    'PUT /records/:id as %s keeps capture, transcript, document_number and the recording; applies the rest',
+    async (who, getToken) => {
+      const id = `session-put-guard-${who}`;
+      const before = await sessionWithServerWrites(id);
+      const bearer = await getToken();
+
+      const put = await request(app)
+        .put(`/api/v1/records/${id}`)
+        .set('Authorization', `Bearer ${bearer}`)
+        .send(forgedPut);
+      expect(put.status).toBe(200);
+      // The response is the stored record: the dropped values never appear.
+      expect(put.body.data.metadata.capture.av_file).toBe('raw-1');
+      expect(put.body.data.metadata.transcript_status).toBe('automated');
+
+      const s = await storedRecord(id);
+      expectServerFieldsKept(s, before.metadata.document_number);
+      expect(before.metadata.document_number).toBeTruthy();
+      expect(s.metadata.media?.recording).toBe('x');
+      expect(s.metadata.tags).toEqual(['edited']);
+      expect(s.ids).toEqual(['agenda-1', 'public-1']);
+      expect(s.file).not.toContain('minutes-1');
+    }
+  );
+
+  /**
+   * The test workflow has no `published` → `archived` edge; put the record at
+   * a status the archive transition is allowed from (an internal write).
+   */
+  const toProposed = (id: string) =>
+    context.civic
+      .getRecordManager()
+      .updateRecord(id, { status: 'proposed' }, SYSTEM);
+
+  it('PUT /records/:id with only a status (the UI archive) leaves everything intact', async () => {
+    const id = 'session-put-archive';
+    const before = await sessionWithServerWrites(id);
+    await toProposed(id);
+    const put = await auth(request(app).put(`/api/v1/records/${id}`)).send({
+      status: 'archived',
+    });
+    expect(put.status).toBe(200);
+    const s = await storedRecord(id);
+    expect(s.row.status).toBe('archived');
+    expectServerFieldsKept(s, before.metadata.document_number);
+    expect(s.metadata.tags).toEqual(['council']);
+    expect(s.ids).toEqual(['agenda-1', 'minutes-1', 'public-1']);
+  });
+
+  it('POST /records/:id/status keeps capture, media and the public recording', async () => {
+    const id = 'session-status-route';
+    const before = await sessionWithServerWrites(id);
+    await toProposed(id);
+    const res = await auth(
+      request(app).post(`/api/v1/records/${id}/status`)
+    ).send({ status: 'archived', comment: 'done' });
+    expect(res.status).toBe(200);
+    const s = await storedRecord(id);
+    expect(s.row.status).toBe('archived');
+    expectServerFieldsKept(s, before.metadata.document_number);
+    expect(s.metadata.statusChangeComment).toBe('done');
+    expect(s.metadata.previousStatus).toBe('proposed');
+    expect(s.ids).toEqual(['agenda-1', 'minutes-1', 'public-1']);
+  });
 });

@@ -463,12 +463,15 @@ export class RecordsCrud {
       source: data.source,
     };
 
-    // Update the record using CivicCore
-    const updatedRecord = await this.deps.recordManager.updateRecord(
-      id,
-      request,
-      user
-    );
+    // Update the record using CivicCore. User input: the guarded update keeps
+    // the record's server-owned fields (capture, transcript, the public
+    // recording, an assigned document_number) whatever the request sends.
+    const updatedRecord =
+      await this.deps.recordManager.updateRecordFromUserInput(
+        id,
+        request,
+        user
+      );
 
     if (!updatedRecord) {
       return null;

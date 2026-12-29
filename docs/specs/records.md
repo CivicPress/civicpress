@@ -142,6 +142,37 @@ The publish reads and writes the record under the same `capture:<id>` lock as
 file, so a server write that lands during the publish is neither overwritten nor
 missing from the file.
 
+A direct update of a record from user input — `PUT /api/v1/records/:id`, and the
+status change `POST /api/v1/records/:id/status` — goes through
+`RecordManager.updateRecordFromUserInput`, which applies the same rules to a
+**partial** update:
+
+- `metadata` merges shallowly into the record's, as before. The result keeps the
+  record's `capture`, `transcript_status` and `media.transcript*` (or keeps them
+  absent), and an assigned `document_number`; a request may set
+  `document_number` only while the record has none. `topics` and
+  `minutes_status` follow the request when it sends the key. Other keys under
+  `media` follow the request, as the shallow merge always did.
+- `attachedFiles`, when sent, replaces the list, except that the attachment
+  `capture.public_file` names is re-appended. Not sending `metadata` or
+  `attachedFiles` leaves them untouched.
+- Values the request tried to set at a server-owned path are dropped
+  **silently**: the response is `200` with the stored record, which carries the
+  record's values. No role, admin included, changes these fields through this
+  route; they change only through their own server paths (for `capture`, the
+  `storage:manage` redaction override).
+- The update reads the record and writes it under the `capture:<id>` lock. A
+  lock still held after the acquire budget (about 15 s) answers
+  `409 SAGA_LOCK_ERROR`; the request can be retried. The status change sends
+  only its own keys (`statusChangedBy`, `statusChangedAt`,
+  `statusChangeComment`, `previousStatus`).
+
+The guard is the API's. Internal writers — `mergeCapture`, the transcription
+write-back, the recordings backfill, indexing file-sync — call
+`RecordManager.updateRecord` directly and are not guarded. The filesystem is the
+operator trust boundary: editing a record file (`civic edit`, then a re-index)
+or `civic status` can still set any of these fields.
+
 The list lives in one place, `core/src/records/server-owned-fields.ts`; a new
 server-side writer adds its paths there.
 

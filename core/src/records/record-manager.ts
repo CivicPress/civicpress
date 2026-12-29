@@ -747,6 +747,67 @@ export class RecordManager {
   }
 
   /**
+   * Update a record from USER INPUT (PUT /api/v1/records/:id): the request's
+   * metadata and attachedFiles go through guardServerOwnedFieldsOnUpdate
+   * first, so an editor can neither set nor remove the record's server-owned
+   * fields (`capture`, `transcript_status`, `media.transcript*`, an assigned
+   * `document_number`, the public recording attachment) — the record's values
+   * are kept silently, as when a draft is published.
+   *
+   * Runs under serverOwnedFieldsLockKey(id), the lock mergeCapture and
+   * PublishDraftSaga take, and reads the record INSIDE it, so a capture write
+   * cannot land between the read and the update and be reverted.
+   *
+   * API-only. The lock is not re-entrant: a caller already holding it (e.g.
+   * from inside mergeCapture) would wait out the acquire budget and fail with
+   * SagaLockError (409). Internal writers that own these fields call
+   * updateRecord directly.
+   *
+   * @returns null when the record does not exist.
+   */
+  async updateRecordFromUserInput(
+    id: string,
+    request: UpdateRecordRequest,
+    user: AuthUser
+  ): Promise<RecordData | null> {
+    const { ResourceLockManager } = await import('../saga/resource-lock.js');
+    const { serverOwnedFieldsLockKey, guardServerOwnedFieldsOnUpdate } =
+      await import('./server-owned-fields.js');
+    const lockManager = new ResourceLockManager(this.db);
+
+    return lockManager.withExternalLock(
+      serverOwnedFieldsLockKey(id),
+      'user-update',
+      async () => {
+        const record = await this.getRecord(id);
+        if (!record) return null;
+        const guarded = guardServerOwnedFieldsOnUpdate(
+          { metadata: record.metadata, attachedFiles: record.attachedFiles },
+          {
+            metadata: request.metadata,
+            attachedFiles: request.attachedFiles as
+              | Array<{ id?: unknown } & Record<string, unknown>>
+              | undefined,
+          }
+        );
+        const guardedRequest: UpdateRecordRequest = {
+          ...request,
+          metadata: guarded.metadata,
+          attachedFiles:
+            guarded.attachedFiles as UpdateRecordRequest['attachedFiles'],
+          // Internal-only switches; user input never sets them.
+          relativePath: undefined,
+          skipSaga: undefined,
+          skipFileGeneration: undefined,
+          skipAudit: undefined,
+          skipHooks: undefined,
+        };
+        return this.updateRecord(id, guardedRequest, user);
+      }
+    );
+  }
+
+  /**
    * Update a record
    *
    * Note: For published records, this method uses the saga pattern for better

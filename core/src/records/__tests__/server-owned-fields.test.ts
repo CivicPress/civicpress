@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  guardServerOwnedFieldsOnUpdate,
   keepServerOwnedFields,
   stripServerOwnedFields,
 } from '../server-owned-fields.js';
@@ -218,5 +219,177 @@ describe('keepServerOwnedFields: seeded paths (draft minutes)', () => {
     expect(draftMeta).toEqual({ tags: ['new'] });
     expect(recordMeta).toEqual({ topics: [T], minutes_status: 'draft' });
     expect(out.metadata).not.toBe(draftMeta);
+  });
+});
+
+describe('guardServerOwnedFieldsOnUpdate (PUT /records/:id, a partial update)', () => {
+  const recordMeta = {
+    tags: ['old'],
+    capture: {
+      av_file: 'raw',
+      public_file: 'pub',
+      redaction_status: 'complete',
+    },
+    transcript_status: 'automated',
+    media: {
+      recording: 'rec.mp4',
+      transcript: 't.vtt',
+      transcript_data: { text: 'hi' },
+    },
+    document_number: 'BL-2026-001',
+    topics: [{ title: 'Seeded' }],
+    minutes_status: 'draft',
+  };
+  const record = {
+    metadata: recordMeta,
+    attachedFiles: [rec('a'), rec('b'), rec('pub', 'Recording')],
+  };
+  const ids = (files?: Array<{ id?: unknown }>) => files?.map((f) => f.id);
+
+  it('leaves metadata and attachedFiles the request does not send undefined', () => {
+    expect(guardServerOwnedFieldsOnUpdate(record, {})).toEqual({
+      metadata: undefined,
+      attachedFiles: undefined,
+    });
+  });
+
+  it("replaces a request's capture, transcript_status and media.transcript* with the record's", () => {
+    const out = guardServerOwnedFieldsOnUpdate(record, {
+      metadata: {
+        capture: {
+          av_file: 'someone-elses-raw',
+          redaction_status: 'pending',
+          all_public: true,
+        },
+        transcript_status: 'human',
+        media: {
+          recording: 'r',
+          transcript: 'forged.vtt',
+          transcript_data: { text: 'forged' },
+        },
+        tags: ['edited'],
+      },
+    });
+    expect(out.metadata).toEqual({
+      ...recordMeta,
+      tags: ['edited'],
+      // The request's media replaces the record's (a shallow merge) except
+      // the server-owned keys, which come back from the record.
+      media: {
+        recording: 'r',
+        transcript: 't.vtt',
+        transcript_data: { text: 'hi' },
+      },
+    });
+  });
+
+  it('a request without media keeps all of the record media (no sibling key lost)', () => {
+    const out = guardServerOwnedFieldsOnUpdate(record, {
+      metadata: { tags: ['edited'] },
+    });
+    expect(out.metadata?.media).toEqual(recordMeta.media);
+    expect(out.metadata?.tags).toEqual(['edited']);
+  });
+
+  it('strips a capture the request adds to a record that has none', () => {
+    const out = guardServerOwnedFieldsOnUpdate(
+      { metadata: { tags: ['x'] } },
+      {
+        metadata: {
+          capture: { av_file: 'raw', redaction_status: 'pending' },
+          transcript_status: 'automated',
+          media: { transcript: 'forged.vtt' },
+        },
+      }
+    );
+    expect(out.metadata).toEqual({ tags: ['x'] });
+  });
+
+  it("keeps the record's document_number, and accepts one while the record has none", () => {
+    expect(
+      guardServerOwnedFieldsOnUpdate(record, {
+        metadata: { document_number: 'X-1' },
+      }).metadata?.document_number
+    ).toBe('BL-2026-001');
+    expect(
+      guardServerOwnedFieldsOnUpdate(
+        { metadata: { tags: [] } },
+        { metadata: { document_number: 'X-1' } }
+      ).metadata?.document_number
+    ).toBe('X-1');
+  });
+
+  it('seeded minutes: the record keeps them unless the request sends the key (incl. [] / null)', () => {
+    const kept = guardServerOwnedFieldsOnUpdate(record, {
+      metadata: { tags: ['e'] },
+    }).metadata;
+    expect(kept?.topics).toEqual([{ title: 'Seeded' }]);
+    expect(kept?.minutes_status).toBe('draft');
+    const cleared = guardServerOwnedFieldsOnUpdate(record, {
+      metadata: { topics: [], minutes_status: null },
+    }).metadata;
+    expect(cleared?.topics).toEqual([]);
+    expect(cleared?.minutes_status).toBeNull();
+  });
+
+  it('re-appends the public recording a list lacks, once; a removed normal attachment stays removed', () => {
+    expect(
+      ids(
+        guardServerOwnedFieldsOnUpdate(record, { attachedFiles: [rec('a')] })
+          .attachedFiles
+      )
+    ).toEqual(['a', 'pub']);
+    expect(
+      ids(
+        guardServerOwnedFieldsOnUpdate(
+          {
+            ...record,
+            attachedFiles: [rec('pub', 'Recording'), rec('pub', 'Recording')],
+          },
+          { attachedFiles: [rec('b')] }
+        ).attachedFiles
+      )
+    ).toEqual(['b', 'pub']);
+    expect(
+      ids(
+        guardServerOwnedFieldsOnUpdate(record, {
+          attachedFiles: [rec('pub', 'Recording'), rec('b')],
+        }).attachedFiles
+      )
+    ).toEqual(['pub', 'b']);
+  });
+
+  it('an empty list keeps only the public recording', () => {
+    expect(
+      ids(
+        guardServerOwnedFieldsOnUpdate(record, { attachedFiles: [] })
+          .attachedFiles
+      )
+    ).toEqual(['pub']);
+  });
+
+  it('a request that resets capture.public_file still cannot detach the recording', () => {
+    const out = guardServerOwnedFieldsOnUpdate(record, {
+      metadata: { capture: { public_file: null } },
+      attachedFiles: [],
+    });
+    expect(out.metadata?.capture).toEqual(recordMeta.capture);
+    expect(ids(out.attachedFiles)).toEqual(['pub']);
+  });
+
+  it('accepts JSON-string record fields (a raw DB row) and mutates nothing', () => {
+    const before = JSON.stringify(recordMeta);
+    const incoming = { metadata: { capture: { av_file: 'x' } } };
+    const out = guardServerOwnedFieldsOnUpdate(
+      {
+        metadata: JSON.stringify(recordMeta),
+        attachedFiles: JSON.stringify(record.attachedFiles),
+      },
+      { ...incoming, attachedFiles: [] }
+    );
+    expect(out.metadata?.capture).toEqual(recordMeta.capture);
+    expect(ids(out.attachedFiles)).toEqual(['pub']);
+    expect(JSON.stringify(recordMeta)).toBe(before);
+    expect(incoming.metadata.capture).toEqual({ av_file: 'x' });
   });
 });

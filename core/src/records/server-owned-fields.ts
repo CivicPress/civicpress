@@ -40,7 +40,20 @@
  *   removed stays removed, and an empty list removes them all. A draft with
  *   NO list (never set) keeps the record's.
  *
- * Writers of these fields and the publish serialize on
+ * The same rules guard a direct update of a record from user input
+ * (PUT /api/v1/records/:id → RecordManager.updateRecordFromUserInput), which
+ * is a PARTIAL update: guardServerOwnedFieldsOnUpdate applies them to the
+ * metadata the update would store (the record's, shallow-merged with the
+ * request's) and leaves a field the request does not send untouched. The
+ * response is the stored record — values the request tried to set at a
+ * server-owned path are dropped silently, as on publish.
+ *
+ * Internal writers (mergeCapture, the transcription write-back, the
+ * recordings backfill, indexing file-sync) call RecordManager.updateRecord
+ * directly and are NOT guarded: they are the paths that own these fields.
+ * The filesystem (`civic edit`, a re-index) is the operator trust boundary.
+ *
+ * Writers of these fields, the publish and a guarded update serialize on
  * serverOwnedFieldsLockKey(recordId).
  *
  * Paths are dot-separated keys into the metadata object. Add a writer's keys
@@ -218,6 +231,46 @@ export function keepServerOwnedFields(
     const seen = new Set<unknown>();
     const unique = kept.filter((f) => !seen.has(f.id) && seen.add(f.id));
     if (unique.length > 0) attachedFiles = [...attachedFiles, ...unique];
+  }
+
+  return { metadata, attachedFiles };
+}
+
+/**
+ * The `metadata` and `attachedFiles` to send to RecordManager.updateRecord
+ * for a PARTIAL update from user input (PUT /records/:id) over `existing`
+ * (the record as updateRecord will merge against). updateRecord shallow-
+ * merges metadata and replaces attachedFiles wholesale, so:
+ *
+ * - `incoming.metadata` undefined stays undefined (keep every key). Else the
+ *   result is the full merged metadata (`{...record, ...incoming}`) with the
+ *   rules applied — a full object, so restoring `media.transcript` cannot
+ *   replace the record's other `media` keys.
+ * - `incoming.attachedFiles` undefined stays undefined (keep the list). Else
+ *   it is the request's list plus any attachment the kept metadata's
+ *   SERVER_OWNED_ATTACHMENT_REFERENCES name (the public recording).
+ */
+export function guardServerOwnedFieldsOnUpdate(
+  existing: { metadata?: unknown; attachedFiles?: unknown },
+  incoming: { metadata?: Obj; attachedFiles?: Attachment[] }
+): { metadata?: Obj; attachedFiles?: Attachment[] } {
+  const recordMeta = parse(existing.metadata);
+  const baseMeta: Obj = isObj(recordMeta) ? recordMeta : {};
+
+  let metadata: Obj | undefined;
+  if (isObj(incoming.metadata)) {
+    metadata = keepServerOwnedFields(existing, {
+      metadata: { ...baseMeta, ...incoming.metadata },
+      attachedFiles: [],
+    }).metadata;
+  }
+
+  let attachedFiles: Attachment[] | undefined;
+  if (Array.isArray(incoming.attachedFiles)) {
+    attachedFiles = keepServerOwnedFields(existing, {
+      metadata: metadata ?? baseMeta,
+      attachedFiles: incoming.attachedFiles,
+    }).attachedFiles;
   }
 
   return { metadata, attachedFiles };

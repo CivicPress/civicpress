@@ -250,6 +250,23 @@ database guarantee rather than a convention.
 
 ### Fixed
 
+- **A direct record update can no longer set or remove server-owned fields.**
+  `PUT /api/v1/records/:id` passed `metadata` and `attachedFiles` straight to
+  the record, so any `records:edit` holder could write `metadata.capture` — and
+  the redaction worker publishes whatever `capture.av_file` names (with
+  `all_public: true`, unredacted) — clear the capture, replace `media` and with
+  it the transcript, change `transcript_status` or an assigned
+  `document_number`, or detach the public Recording. The update now keeps the
+  record's values for those fields, as publishing a draft does, and still
+  applies the rest of the request; the response is `200` with the stored record,
+  the ignored values dropped silently. It also reads and writes under the
+  `capture:<id>` lock the capture writers take, so a capture write landing
+  mid-update is no longer reverted; a lock that stays busy past the acquire
+  budget answers `409 SAGA_LOCK_ERROR`. `POST /records/:id/status` now writes
+  only its status keys instead of re-sending the whole metadata it read, for the
+  same reason. Internal writers (BroadcastBox, transcription, file sync) are
+  unchanged. See docs/specs/records.md "Server-owned fields".
+
 - **Publishing a draft keeps the transcript's draft minutes the draft never
   saw.** The transcription service seeds `topics` and `minutes_status: draft`
   onto the record. A clerk's draft taken before that (or saved by the editor,

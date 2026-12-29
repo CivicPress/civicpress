@@ -538,4 +538,129 @@ describe('PublishDraftSaga keeps server-owned record fields', () => {
     expect(s.metadata.transcript_status).toBe('reviewed');
     expect(s.file).toContain('transcript_status: reviewed');
   });
+
+  // ---- RecordManager.updateRecordFromUserInput (PUT /records/:id) ----
+
+  it('a guarded user update keeps capture, transcript and the recording, and applies the rest', async () => {
+    await publishedSession();
+    await serverWrites();
+    const out = await rm.updateRecordFromUserInput(
+      ID,
+      {
+        metadata: {
+          capture: {
+            av_file: 'someone-elses-raw',
+            redaction_status: 'pending',
+            all_public: true,
+          },
+          transcript_status: 'human',
+          media: { recording: 'x.mp4' },
+          tags: ['edited'],
+        },
+        attachedFiles: [doc('agenda-1')],
+      },
+      user
+    );
+    expect(out).not.toBeNull();
+    const s = await stored();
+    expect(s.metadata.capture).toMatchObject({
+      av_file: RAW,
+      redaction_status: 'complete',
+      public_file: PUBLIC,
+    });
+    expect(s.metadata.capture.all_public).toBeUndefined();
+    expect(s.metadata.transcript_status).toBe('automated');
+    expect(s.metadata.media).toMatchObject({
+      recording: 'x.mp4',
+      transcript: 'records/session/x.transcript.vtt',
+    });
+    expect(s.metadata.tags).toEqual(['edited']);
+    expect(s.ids).toEqual(['agenda-1', PUBLIC]);
+    expect(s.file).not.toContain('someone-elses-raw');
+    expect(s.file).toContain(`public_file: ${PUBLIC}`);
+  });
+
+  it('returns null for a missing record', async () => {
+    expect(
+      await rm.updateRecordFromUserInput('no-such-record', { title: 'x' }, user)
+    ).toBeNull();
+  });
+
+  it('a guarded user update waits for a capture writer holding the lock, and keeps its write', async () => {
+    await publishedSession();
+    await rm.mergeCapture(
+      ID,
+      { av_file: RAW, redaction_status: 'pending', public_file: null },
+      user
+    );
+
+    const locks = new ResourceLockManager(db);
+    await locks.acquireExternalLock(`capture:${ID}`, 'test-capture-writer');
+    let settled = false;
+    const updating = rm
+      .updateRecordFromUserInput(
+        ID,
+        { title: 'Renamed', metadata: { tags: ['edited'] } },
+        user
+      )
+      .finally(() => {
+        settled = true;
+      });
+    try {
+      await new Promise((r) => setTimeout(r, 1500));
+      expect(settled).toBe(false);
+      // The writer (as mergeCaptureLocked does) updates through the
+      // UNGUARDED updateRecord while holding the lock — no deadlock with the
+      // saga's own record:<id> lock.
+      await rm.updateRecord(
+        ID,
+        {
+          metadata: {
+            capture: {
+              av_file: RAW,
+              redaction_status: 'complete',
+              public_file: 'late-public',
+            },
+          },
+        },
+        user
+      );
+    } finally {
+      await locks.releaseExternalLock(`capture:${ID}`, 'test-capture-writer');
+    }
+    await updating;
+
+    const s = await stored();
+    expect(s.metadata.tags).toEqual(['edited']);
+    expect(s.metadata.capture).toMatchObject({
+      redaction_status: 'complete',
+      public_file: 'late-public',
+    });
+    expect(s.file).toContain('public_file: late-public');
+  });
+
+  it('internal writers stay unguarded: mergeCapture and the transcription write-back still write server-owned fields', async () => {
+    await publishedSession();
+    await serverWrites();
+    await rm.updateRecord(
+      ID,
+      {
+        metadata: {
+          transcript_status: 'reviewed',
+          media: {
+            transcript: 'records/session/y.transcript.vtt',
+            transcript_data: { language: 'en', text: 'Bye.', segments: [] },
+          },
+        },
+      },
+      user
+    );
+    await rm.mergeCapture(ID, { redaction_status: 'failed' }, user);
+    const s = await stored();
+    expect(s.metadata.transcript_status).toBe('reviewed');
+    expect(s.metadata.media.transcript).toBe(
+      'records/session/y.transcript.vtt'
+    );
+    expect(s.metadata.capture.redaction_status).toBe('failed');
+  });
 });

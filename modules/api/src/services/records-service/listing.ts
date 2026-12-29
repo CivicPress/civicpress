@@ -140,11 +140,12 @@ export class RecordsListing {
       };
     }
 
-    // Update record with new status
+    // Update record with new status. Only the status keys: updateRecord
+    // merges metadata shallowly, and re-sending the snapshot read above would
+    // revert a capture/transcript write that landed since.
     const request: UpdateRecordRequest = {
       status: newStatus,
       metadata: {
-        ...record.metadata,
         statusChangedBy: user.username,
         statusChangedAt: new Date().toISOString(),
         statusChangeComment: comment,
@@ -153,11 +154,12 @@ export class RecordsListing {
     };
 
     // Update the record using CivicCore
-    const updatedRecord = await this.deps.recordManager.updateRecord(
-      id,
-      request,
-      user
-    );
+    const updatedRecord =
+      await this.deps.recordManager.updateRecordFromUserInput(
+        id,
+        request,
+        user
+      );
 
     if (!updatedRecord) {
       return { success: false, error: 'Failed to update record' };
