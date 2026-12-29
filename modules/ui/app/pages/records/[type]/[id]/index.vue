@@ -34,6 +34,7 @@ const {
   statusDisplay,
   statusHistory,
   canEditRecords,
+  recordName,
   breadcrumbItems,
   detailAccordionItems,
   additionalMetadata,
@@ -82,8 +83,10 @@ const transcriptStatus = computed(
     <template #header>
       <UDashboardNavbar>
         <template #title>
-          <h1 class="text-2xl font-semibold">
-            {{ record?.id || t('records.record') }}
+          <!-- A title can be long: one that does not fit ends with "…"
+               instead of being cut off against the buttons. -->
+          <h1 class="text-2xl font-semibold truncate">
+            {{ recordName }}
           </h1>
         </template>
         <template #description>
@@ -118,7 +121,15 @@ const transcriptStatus = computed(
     </template>
 
     <template #body>
-      <UBreadcrumb :items="breadcrumbItems" />
+      <!-- The last item is the record's title, which can be long. The
+           breadcrumb shrinks all its items alike, which left "H… › A… › B…"
+           before a long title: the title takes the room the links leave
+           instead (a quarter of the row at least), and is the one cut
+           short. -->
+      <UBreadcrumb
+        :items="breadcrumbItems"
+        :ui="{ item: 'last:flex-1 last:min-w-1/4' }"
+      />
 
       <!-- Loading State -->
       <div v-if="loading" class="flex justify-center items-center h-64">
@@ -155,6 +166,7 @@ const transcriptStatus = computed(
           :format-date="formatDate"
           :get-type-icon="getTypeIcon"
           :get-type-label="getTypeLabel"
+          :get-metadata-field-label="getMetadataFieldLabel"
         />
 
         <!-- BroadcastBox: live controls while this session is being recorded -->
