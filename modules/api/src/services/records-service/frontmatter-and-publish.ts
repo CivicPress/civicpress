@@ -332,18 +332,25 @@ export class RecordsFrontmatterAndPublish {
     }
 
     // FA-API-008: publishing sets the record's LEGAL status. `records:edit` is
-    // authority to publish (draft → published), not to place the record at an
-    // arbitrary WORKFLOW-controlled status — otherwise a clerk could
-    // draft-then-publish straight to 'approved'/'archived', skipping the
-    // review chain. Publishing to a controlled status must be a valid
-    // transition from the record's current status (or the initial status for a
-    // first publish) for this role; 'published' itself is not a controlled
-    // target and stays governed by the publish permission above.
+    // authority to publish, not to place the record at an arbitrary GATED
+    // status (a transition target, or any public status) — otherwise a clerk
+    // could draft-then-publish straight to 'approved'/'published'/'archived',
+    // skipping the review chain. The final status must be a valid transition
+    // for this role.
     // Re-audit: validate the EFFECTIVE final status — the explicit targetStatus
     // OR, when the publish body omits it, the draft's own status. The draft
     // status is already guarded at create/update, but re-checking here means an
-    // empty-body publish can never land a controlled status the role couldn't
+    // empty-body publish can never land a gated status the role couldn't
     // reach (the exact draft-then-publish bypass the re-audit found).
+    //
+    // From-status: the published record's status, or the initial status for a
+    // first publish. For a first publish with an EXPLICIT target, a valid
+    // transition from the draft's own status is accepted too, because that is
+    // the status GET /:id/transitions lists from — so a config with
+    // approved -> published but no draft -> published publishes an approved
+    // draft, as the dialog offered. Not when the draft already sits at the
+    // target: the guard passes "no change" unchecked, and that would let a
+    // draft written before this rule publish at its own unvetted status.
     const effectiveStatus =
       typeof targetStatus === 'string' ? targetStatus : draft.status;
     if (typeof effectiveStatus === 'string') {
@@ -356,12 +363,31 @@ export class RecordsFrontmatterAndPublish {
       } | null;
       const fromStatus = published?.status || initialStatus;
       if (fromStatus) {
-        await assertStatusWritableByRole(this.deps.workflowManager, {
-          fromStatus,
-          toStatus: effectiveStatus,
-          type: draft.type,
-          userRole: user.role,
-        });
+        const check = (from: string) =>
+          assertStatusWritableByRole(this.deps.workflowManager, {
+            fromStatus: from,
+            toStatus: effectiveStatus,
+            type: draft.type,
+            userRole: user.role,
+          });
+        const draftFrom =
+          !published &&
+          typeof targetStatus === 'string' &&
+          typeof draft.status === 'string' &&
+          draft.status !== targetStatus &&
+          draft.status !== fromStatus
+            ? draft.status
+            : null;
+        try {
+          await check(fromStatus);
+        } catch (error) {
+          if (!draftFrom) throw error;
+          // Re-throw the first refusal (its reason names the first-publish
+          // rule) unless the draft's own status gets there.
+          await check(draftFrom).catch(() => {
+            throw error;
+          });
+        }
       }
     }
 

@@ -1,7 +1,9 @@
 /**
  * FA-API-008 — getControlledStatuses returns exactly the transition-graph
- * destinations, so `published` (a legal status set by the publish flow, not a
- * transition target) is NOT gated by the editorial transition rules.
+ * destinations. That is NOT the set the write paths gate: `isGatedStatus` adds
+ * every public status, so `published` is gated even on a graph that never
+ * leads into it (S2, 2026-12-29). Before that, such a `published` passed every
+ * write path unchecked.
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
@@ -29,7 +31,14 @@ describe('WorkflowConfigManager.getControlledStatuses (FA-API-008)', () => {
 
   it('collects every transition destination and excludes non-target statuses', async () => {
     writeWorkflow({
-      statuses: ['draft', 'proposed', 'reviewed', 'approved', 'archived', 'published'],
+      statuses: [
+        'draft',
+        'proposed',
+        'reviewed',
+        'approved',
+        'archived',
+        'published',
+      ],
       transitions: {
         draft: ['proposed'],
         proposed: ['reviewed', 'archived'],
@@ -38,16 +47,21 @@ describe('WorkflowConfigManager.getControlledStatuses (FA-API-008)', () => {
         archived: [],
       },
     });
-    const mgr = new WorkflowConfigManager(dir);
+    const mgr = new WorkflowConfigManager(dir, {
+      publicStatuses: () => ['published', 'archived', 'expired'],
+    });
     const controlled = await mgr.getControlledStatuses();
 
     for (const s of ['proposed', 'reviewed', 'approved', 'archived']) {
       expect(controlled.has(s)).toBe(true);
     }
-    // Neither the initial status (never a destination here) nor the
-    // publish-flow legal status is controlled.
+    // Neither the initial status (never a destination here) nor `published`
+    // (no edge into it) is a graph destination...
     expect(controlled.has('draft')).toBe(false);
     expect(controlled.has('published')).toBe(false);
+    // ...but `published` is public, so a write into it is still gated.
+    expect(await mgr.isGatedStatus('published')).toBe(true);
+    expect(await mgr.isGatedStatus('draft')).toBe(false);
   });
 
   it('handles the metadata {value: [...]} transition format', async () => {

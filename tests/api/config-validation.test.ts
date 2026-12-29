@@ -3,9 +3,10 @@ import {
   createAPITestContext,
   APITestContext,
   cleanupAPITestContext,
+  LEGACY_WORKFLOWS_YML,
 } from '../fixtures/test-setup';
 import { ConfigurationService } from '@civicpress/core';
-import { mkdir, writeFile } from 'fs/promises';
+import { mkdir, readFile, writeFile } from 'fs/promises';
 import { join } from 'path';
 
 describe('API Configuration Validation', () => {
@@ -312,6 +313,31 @@ name:
       expect(result.errors.some((e) => e.includes('City is required'))).toBe(
         true
       );
+    });
+
+    // S2 (2026-12-29): every write into a public status is gated, so a
+    // workflows.yml with no edge into one is valid but leaves nothing
+    // publishable. Saving it is allowed; the operator is told.
+    it('warns when workflows.yml has no transition into a public status', async () => {
+      const legacy = await readFile(LEGACY_WORKFLOWS_YML, 'utf-8');
+      const result = await configService.validateConfiguration(
+        'workflows',
+        legacy
+      );
+      expect(result.valid).toBe(true);
+      expect(result.warnings).toHaveLength(1);
+      expect(result.warnings[0]).toContain("'published'");
+
+      const shipped = await readFile(
+        join(process.cwd(), 'core', 'src', 'defaults', 'workflows.yml'),
+        'utf-8'
+      );
+      const ok = await configService.validateConfiguration(
+        'workflows',
+        shipped
+      );
+      expect(ok.valid).toBe(true);
+      expect(ok.warnings).toEqual([]);
     });
   });
 });

@@ -161,6 +161,28 @@ describe('the shipped review chain', () => {
     expect(await anonymousStatus(direct)).toBe(200);
   });
 
+  // S2 (2026-12-29): `expired` is public but no shipped transition leads
+  // into it. Every public status is gated, so setting it by hand is refused
+  // (it used to pass unchecked and publish the record without review).
+  it('a clerk cannot set expired on a draft, and the record stays non-public', async () => {
+    const id = await createDraft(clerkToken, 'Clerk expires');
+    const put = await request(app())
+      .put(`/api/v1/records/${id}/draft`)
+      .set('Authorization', `Bearer ${clerkToken}`)
+      .send({ status: 'expired' });
+    expect(put.status, JSON.stringify(put.body)).toBe(403);
+    expect(put.body?.error?.code).toBe('INVALID_STATUS_TRANSITION');
+
+    const pub = await publishAs(clerkToken, id, 'expired');
+    expect(pub.status).toBe(403);
+    expect(await anonymousStatus(id)).toBe(404);
+
+    // ...while draft -> published stays the clerk's to make.
+    const published = await publishAs(clerkToken, id, 'published');
+    expect([200, 201]).toContain(published.status);
+    expect(await anonymousStatus(id)).toBe(200);
+  });
+
   it('nobody skips to approved from a draft', async () => {
     for (const t of [adminToken, clerkToken]) {
       const id = await createDraft(t, 'Skip attempt');

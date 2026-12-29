@@ -55,6 +55,41 @@ database guarantee rather than a convention.
 
 ### Security
 
+- **Any editor could publish without review on an older workflow** (S2,
+  2026-12-29). The status-write guard checked only statuses that some transition
+  leads into. On the `workflows.yml` shipped before 2026-09-30 — which every
+  instance initialised before then still runs, since the file is copied once and
+  never migrated — no transition leads into `published`, so `published` passed
+  unchecked: the editor's Status field offered Published, any `records:edit`
+  role could set it on a draft and publish, and the review chain was skipped,
+  while the publish dialog (from `GET /:id/transitions`) said the record could
+  not be made public. `expired` was the same hole on the current shipped file.
+  Every write path — create, `PUT /records/:id`, draft save, publish — now gates
+  a move into a transition target **or into any public status** through one
+  guard, fail-closed (if the public-status list cannot be read, the shipped
+  public set is used), and answers `403 INVALID_STATUS_TRANSITION` when the
+  role's `can_transition` does not allow it. `/transitions` and the guard now
+  agree on every config: a role with no `can_transition` entry for a status used
+  to be _listed_ every graph transition from it and then refused each one; it is
+  now listed none. A first publish with an explicit target is also judged from
+  the draft's own status, as `/transitions` lists it, so `approved → published`
+  works without a `draft → published` edge.
+
+  ⚠️ **Upgrading an instance whose `workflows.yml` predates 2026-09-30:** nobody
+  can make a record public there until the file has a transition into
+  `published` — `approved → published`, plus `draft → published` for roles that
+  publish directly, each granted in the role's `can_transition`. If the file was
+  never edited, `civic config:reset workflows` replaces it with the shipped one
+  (diff it first); restart the API afterwards, since the workflow config is read
+  once. Defaults are deliberately **not** merged into your file, because that
+  would rewrite your separation of duties. The API logs a warning at startup,
+  `civic doctor` reports the missing transition with the edges to add, and
+  validating the file returns it as a warning.
+
+  Setting **`expired`** by hand now needs a transition into it too (none ships;
+  e.g. `published: [archived, expired]` plus the grant). Nothing in CivicPress
+  sets `expired` itself.
+
 - **A record's files were reachable before the record was public** (S4,
   maintainer decision 2026-12-28). A draft BroadcastBox session's redacted video
   and transcript were served to anyone holding the file id, because `recordings`

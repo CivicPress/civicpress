@@ -44,7 +44,15 @@ const swaggerSpec = {
           },
           status: {
             type: 'string',
-            enum: ['draft', 'proposed', 'reviewed', 'approved', 'archived'],
+            enum: [
+              'draft',
+              'proposed',
+              'reviewed',
+              'approved',
+              'published',
+              'archived',
+              'expired',
+            ],
             example: 'active',
           },
           content: {
@@ -146,7 +154,15 @@ const swaggerSpec = {
             description: 'Filter by record status',
             schema: {
               type: 'string',
-              enum: ['draft', 'proposed', 'reviewed', 'approved', 'archived'],
+              enum: [
+                'draft',
+                'proposed',
+                'reviewed',
+                'approved',
+                'published',
+                'archived',
+                'expired',
+              ],
             },
           },
           {

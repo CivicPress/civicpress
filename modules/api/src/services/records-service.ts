@@ -63,6 +63,14 @@ export class RecordsService {
     this.db = db || civicPress.getDatabaseService();
     this.logger = new Logger();
 
+    // A workflows.yml with no transition into a public status (one written
+    // before 2026-09-30, when `published` joined the graph) leaves records
+    // with no way to become public: every write into a public status is
+    // gated. Say so once at boot rather than only as a 403 in the editor.
+    void this.workflowManager.warnIfNoPublicTransition().catch(() => {
+      // a broken workflows.yml is reported by its own loader
+    });
+
     // Wire collaborators
     this.crud = new RecordsCrud({
       civicPress: this.civicPress,
