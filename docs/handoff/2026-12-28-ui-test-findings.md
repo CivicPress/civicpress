@@ -343,3 +343,73 @@ Still open from before: S1, S2, S4 and S5, the width of the conflict notice, the
 timer that sometimes fails the UI test run, and the UI server restart (the
 served translations still lack `conflictTitle`). **S4 and the conflict notice
 should be done before the merge.**
+
+## Retest at `fcec8a63` (2026-12-29, 00:15)
+
+**On the Mac.** Build and typecheck clean; UI tests 777 passed, 1 todo, exit 0.
+Server: 2,442 passed, 3 failed. Two are the known macOS path failures; the third
+(`tests/api/records.test.ts`, "should preserve workflowState when updating other
+fields") passed when I reran the file (64 of 64).
+
+**In the browser**, as `test-clerk`. I started no recording this time.
+
+| Item                                                 | Result                      |
+| ---------------------------------------------------- | --------------------------- |
+| Sidebar: type highlighted on record and edit pages   | PASS                        |
+| Sidebar: "Proclamation" in full                      | PASS                        |
+| S5: attachment category shows "Recording"            | PASS                        |
+| S1: "Start recording" offered on the agenda draft    | PASS                        |
+| S1: not offered on a session already recorded        | PASS                        |
+| S1: "Record into" choice in the Start session dialog | PASS, choice is shown       |
+| S1: an actual recording into an agenda               | not run yet                 |
+| S2: publish dialog offers to make the record public  | **FAIL on this instance**   |
+| Conflict notice width and text                       | not retested in the browser |
+| S4: draft files closed to guests                     | not in this push            |
+
+### S2 on the instance: the dialog says the clerk cannot publish, but they can
+
+For the draft agenda, the dialog says "You cannot make this record public from
+its current status". The save menu offers only "Change status to Proposed". Yet
+the same account published a Draft session on 2026-12-28 by setting the Status
+field to Published.
+
+Likely cause, from the code (I cannot see the instance's configuration): its
+`workflows.yml` predates `published` being a transition target. Then:
+
+- `/transitions` does not list `published`, so the dialog says no;
+- `published` is not a "controlled" status, so `assertStatusWritableByRole`
+  returns early and the publish is accepted.
+
+Please check that file. If this is right, the two answers should agree on older
+configurations too. As it stands, the review chain can also be skipped there by
+anyone who may edit records.
+
+### S6. Publishing an agenda edited during the meeting can drop the recording
+
+From reading the code, not reproduced. Now that the agenda and the recording
+share a record, this is an ordinary sequence:
+
+1. Recording is under way on the record.
+2. A clerk opens Edit Record and changes the agenda, which saves a draft. That
+   draft has no `capture`, no transcript and no recording attachment.
+3. The recording arrives and is written to the record.
+4. The clerk publishes the draft.
+
+In `publish-draft-saga.ts`, the update branch replaces the record's `metadata`
+with the draft's, and `attachedFiles` too when the draft has any. The link to
+the original recording (`capture.av_file`), the in camera segments and the
+transcript would be lost from the record. The new `moveDraftToRecords` comment
+describes the same danger for the draft it removes, but nothing protects a draft
+saved afterwards, including one from an editor tab left open at the start.
+
+Suggestion: on publish, keep the fields the recording owns (`capture`, `media`,
+`transcript_status` and the recording attachment) from the record. **I would fix
+this before the merge.**
+
+### Before the merge
+
+1. S4, draft files closed to guests.
+2. S6, above.
+3. S2 on older configurations.
+4. UI server restart: the served translations still lack `conflictTitle`.
+5. One real recording into an agenda, which I can combine with the S4 checks.
