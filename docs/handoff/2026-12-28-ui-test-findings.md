@@ -280,3 +280,44 @@ page is empty. The value was still there after publishing.
 Not tested: the guest page in a signed-out browser (only the API, and that the
 page answers 200), speech in the transcript (the room was silent), a session
 that stays public throughout, and losing the device during a recording.
+
+## Maintainer decisions on S3 and S4 (2026-12-28)
+
+**S3, author email: no change.** Guests may see it.
+
+**S4, files before publication: must be fixed.** Nothing that belongs to a
+record may be reachable by guests before the record is public: not the video,
+the transcript, the attachments, or any other file. This replaces the "A/V is
+public regardless" rule in the code comments and in the 2026-06-20 architecture
+design, so both need updating.
+
+What I found in the code (read only, nothing tried):
+
+- Editor attachments already follow this rule. Their folder is `authenticated`,
+  and `checkFileReadAccess` (`uuid-storage/handlers-common.ts`) opens a file to
+  guests once a published record references it.
+- `recordings` is `access: public`, so its files skip that check. Changing it to
+  `authenticated` looks like the natural fix. `sessions` ("Meeting recordings
+  and session materials") is also `public` and needs the same review, as do
+  record files uploaded to the `public` folder.
+- **Transcripts would break with only that change.**
+  `isFileReferencedByPublishedRecord` looks in `attached_files` and `content`,
+  but the transcript is referenced from `media.transcript` in the metadata. A
+  published transcript would then be refused to guests. Please match the exact
+  `media.transcript` reference, not any id in the metadata: `capture.av_file` is
+  the unredacted original. It is in a `private` folder, which must stay closed.
+- That query accepts only `status = 'published'`, while the record routes use
+  `getPublicRecordStatuses()`. Using the same list in both keeps a record and
+  its files in step.
+- Existing instances have their own copy of `storage.yml`, so changing the
+  default does not protect them. The test instance needs its copy updated too.
+- The media player and transcript viewer already send the sign-in token, so
+  staff should still be able to review a draft's files.
+
+Checks I will run afterwards, as a guest and as `test-clerk`:
+
+1. Draft session: video, transcript and attachment refused to the guest, and
+   still working for the clerk.
+2. Same session once published: all three open for the guest.
+3. The original recording stays refused to the guest in both cases.
+4. File `/info` follows the same rules as the download.
