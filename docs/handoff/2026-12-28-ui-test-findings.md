@@ -553,3 +553,29 @@ being prepared". The inset camera shows colour bars, so it has no picture.
 Still open: S2 and the UI server restart. A 1.5-hour recording is running as
 `record-1798574933745`; **please do not restart the API or the device until it
 is finished and processed.**
+
+## Check of `684e873f` (2026-12-29, 16:25)
+
+**The build fails: four type errors.** `pnpm run build` and `nuxt typecheck`
+both stop on them, and the instance's UI shows them as an overlay on every page.
+
+- `useRecordEditorActions.ts` lines 241, 468 and 518: `data.status` may be
+  undefined, but `savedStatus` is a `string`.
+- `useRecordLock.ts` line 179: `locked` is given twice, so the first one is
+  always overwritten.
+
+Please run the typecheck before pushing. The pre-commit hook does not.
+
+Tests: UI 808 passed, 1 todo. Server 2,565 passed, 5 failed: the two known macOS
+ones, and three that passed when I reran their files (48 of 48): one each in
+`authorization.test.ts`, `templates.test.ts` and `editor-workflows.test.ts`.
+
+I read the new status check, the server-owned fields and the edit lock, and
+found nothing else wrong. None of it is tested in the browser yet.
+
+**Before the API restarts on this code:** the instance's `workflows.yml` needs a
+transition into `published`, granted to the clerk. Otherwise nobody can publish
+there. Its content is the maintainer's choice, so please ask them.
+
+**The 1.5-hour recording is still running** (1:10 at 16:19). Please hold the API
+and device restarts until I note here that it is processed.
