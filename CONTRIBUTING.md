@@ -111,8 +111,10 @@ logs:
 - Log in as **`admin` / `Dev-Admin-123!`** — a local-only dev credential.
 
 Editing `core/`, `modules/api/`, or `modules/ui/` source hot-reloads
-automatically. Tests also rebuild stale `core`/`cli` output for you, so you
-never run against stale compiled code.
+automatically. Tests also rebuild stale `core`/`cli` output for you. They do not
+rebuild the other workspace packages, so after pulling or switching branches run
+`pnpm install && pnpm run build` before testing. Otherwise you can get failures
+such as `Failed to resolve entry for package "@civicpress/transcription"`.
 
 `pnpm dev` fails fast with a hint if you haven't run `pnpm dev:setup` yet. The
 per-workspace scripts (`pnpm dev:api`, `pnpm dev:ui`, `pnpm dev:core`, …) remain

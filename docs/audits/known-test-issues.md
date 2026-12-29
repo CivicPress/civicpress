@@ -219,6 +219,26 @@ suites stay on the 5s default.
 
 ---
 
+### W9 — `tests/core/config-discovery.test.ts` fails on macOS (2/12 failing)
+
+**Status:** OPEN (found 2026-12-28 at `ceb4d191`). macOS only; test issue, not a
+product bug.
+
+**Reproduce (on macOS):**
+
+```bash
+pnpm exec vitest run tests/core/config-discovery.test.ts
+```
+
+**Failing cases:** the two `.system-data anchoring (dataDir issue)` tests:
+`anchors systemDataDir to .civicrc even when dataDir is nested elsewhere` and
+`CIVIC_DATA_DIR sets only the data dir — the DB resolves canonically`.
+
+**Root cause:** on macOS `/var` is a symlink to `/private/var`. The code returns
+the resolved path, while the test expects the unresolved temp path.
+
+**Fix outline:** compare against `fs.realpathSync(...)` of the temp directory.
+
 ## Pre-existing test failures (root vitest, UI env)
 
 ### W6 — `tests/ui/editor/PreviewPanel.test.ts` (4/5 failing)

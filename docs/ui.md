@@ -2,7 +2,7 @@
 
 This document provides a high-level overview of the CivicPress UI layer.
 
-- Framework: Nuxt 4 with Nuxt UI Pro
+- Framework: Nuxt 4 with Nuxt UI v4 (`@nuxt/ui`, MIT)
 - Location: `modules/ui/`
 - Dev server: runs on port 3030
 
@@ -18,10 +18,6 @@ For detailed UI docs and structure, see `modules/ui/README.md`.
   Leaflet map component for displaying geography data
 - **GeographySelector** (`modules/ui/app/components/GeographySelector.vue`):
   Browse and select existing geography files
-- **GeographyBrowser** (`modules/ui/app/components/GeographyBrowser.vue`): File
-  browser for record forms to link geography files
-- **GeographySummary** (`modules/ui/app/components/GeographySummary.vue`): Data
-  summary panels with feature counts and bounds
 
 ### Geography Pages
 
@@ -53,6 +49,12 @@ For detailed UI docs and structure, see `modules/ui/README.md`.
   helpers.
 - RecordForm (`modules/ui/app/components/RecordForm.vue`): create/edit records;
   shows save success/error feedback.
+- Record editor (`modules/ui/app/components/editor/`): `MarkdownEditor.vue`
+  picks between two editors. CodeMirror is the default. The collaborative
+  TipTap + Yjs editor is used only when `NUXT_PUBLIC_REALTIME_ENABLED=true` and
+  the record's Markdown can round-trip without loss.
+  `NUXT_PUBLIC_REALTIME_WS_URL` sets the realtime server address (default
+  `ws://localhost:3001`).
 
 ## Settings UI
 
@@ -77,7 +79,7 @@ For detailed UI docs and structure, see `modules/ui/README.md`.
 ## Activity Log (Audit)
 
 - Page: `modules/ui/app/pages/settings/activity.vue`
-- Access: requires `system:admin`
+- Access: signed-in users who pass the `require-config-manage` middleware
 - Displays recent audit entries from `GET /api/v1/audit`
 - Shows timestamp, outcome badge, action, actor, target summary, and optional
   metadata (JSON)
@@ -95,8 +97,10 @@ For detailed UI docs and structure, see `modules/ui/README.md`.
 
 ### Password Reset
 
-- **Status**: Not yet implemented
-- **Planned**: Password reset page and email-based reset workflow
+- **Request page** (`modules/ui/app/pages/auth/forgot-password.vue`): sends a
+  reset request to `POST /api/v1/auth/forgot-password`
+- **Reset page** (`modules/ui/app/pages/auth/reset-password.vue`): sets the new
+  password
 
 ## Internationalization (i18n)
 
