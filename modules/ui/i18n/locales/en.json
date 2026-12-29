@@ -581,6 +581,10 @@
       "publishRecord": "Publish Record",
       "publishDescription": "This record will become publicly accessible and will be saved to the data repository.",
       "publishDescriptionNotPublic": "This record will be saved to the data repository with the status “{status}”. Records in that status are not publicly accessible.",
+      "publishStatusChoice": "Status after publishing",
+      "publishMakePublicAs": "{status}: make it public",
+      "publishKeepStatus": "Keep “{status}”: not public",
+      "publishNoPublicStatusAllowed": "You cannot make this record public from its current status. Publishing saves it as it is; someone allowed to can make it public later.",
       "unpublishToDraft": "Unpublish to draft",
       "unpublishRecord": "Unpublish Record",
       "unpublishDescription": "This record will be reverted to draft status and will no longer be publicly accessible.",
@@ -896,6 +900,15 @@
       "done": "Done",
       "startDescription": "Start recording a civic meeting on a device.",
       "deviceBusy": "This device is already recording a session.",
+      "recordInto": "Record into",
+      "newSessionRecord": "A new session record",
+      "recordIntoHelp": "Pick a session draft to record into it and keep its agenda.",
+      "recordStart": {
+        "notRecorded": "This session has not been recorded yet.",
+        "button": "Start recording",
+        "description": "Pick the device that records this meeting. The video and transcript are added to this session; its agenda is kept.",
+        "noDevices": "No recording device is available."
+      },
       "editDevice": {
         "title": "Edit device",
         "description": "The name and location shown in CivicPress. This does not change the appliance itself.",

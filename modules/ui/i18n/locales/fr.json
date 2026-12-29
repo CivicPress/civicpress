@@ -565,6 +565,10 @@
       "publishRecord": "Publier le document",
       "publishDescription": "Ce document deviendra accessible au public et sera enregistré dans le dépôt de données.",
       "publishDescriptionNotPublic": "Ce document sera enregistré dans le dépôt de données avec le statut « {status} ». Les documents ayant ce statut ne sont pas accessibles au public.",
+      "publishStatusChoice": "Statut après la publication",
+      "publishMakePublicAs": "{status} : le rendre public",
+      "publishKeepStatus": "Garder « {status} » : non public",
+      "publishNoPublicStatusAllowed": "Vous ne pouvez pas rendre ce document public depuis son statut actuel. La publication l’enregistre tel quel ; une personne autorisée pourra le rendre public plus tard.",
       "unpublishToDraft": "Dépublier en brouillon",
       "unpublishRecord": "Dépublier le document",
       "unpublishDescription": "Ce document sera remis en brouillon et ne sera plus accessible au public.",
@@ -896,6 +900,15 @@
       "done": "Terminé",
       "startDescription": "Démarrer l'enregistrement d'une réunion sur un appareil.",
       "deviceBusy": "Cet appareil enregistre déjà une séance.",
+      "recordInto": "Enregistrer dans",
+      "newSessionRecord": "Un nouveau document de séance",
+      "recordIntoHelp": "Choisissez un brouillon de séance pour enregistrer dans celui-ci et garder son ordre du jour.",
+      "recordStart": {
+        "notRecorded": "Cette séance n'a pas encore été enregistrée.",
+        "button": "Démarrer l'enregistrement",
+        "description": "Choisissez l'appareil qui enregistre cette réunion. La vidéo et la transcription sont ajoutées à cette séance ; son ordre du jour est conservé.",
+        "noDevices": "Aucun appareil d'enregistrement n'est disponible."
+      },
       "editDevice": {
         "title": "Modifier l'appareil",
         "description": "Le nom et l'emplacement affichés dans CivicPress. Cela ne modifie pas l'appareil lui-même.",

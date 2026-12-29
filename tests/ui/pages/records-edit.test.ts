@@ -24,6 +24,16 @@ vi.mock('~/components/RecordForm.vue', () => ({
 vi.mock('~/components/FormSkeleton.vue', () => ({
   default: { name: 'FormSkeleton', template: '<div class="form-skeleton" />' },
 }));
+// Its own behaviour (permissions, device picker, POST) is covered in
+// StartRecordingAction.test.ts; here only where the page puts it.
+vi.mock('~/components/broadcast-box/StartRecordingAction.vue', () => ({
+  default: {
+    name: 'StartRecordingAction',
+    props: ['record'],
+    emits: ['started'],
+    template: '<div class="start-recording" />',
+  },
+}));
 
 import Edit from '~/pages/records/[type]/[id]/edit.vue';
 
@@ -310,5 +320,77 @@ describe('records edit page', () => {
     expect(
       wrapper.findComponent({ name: 'RecordForm' }).props('collaborativeMode')
     ).toBe(true);
+  });
+  // UI test S1 (2026-12-28): an agenda written in the editor exists only in
+  // record_drafts. The view read (GET /records/:id) answers 404 for it, so
+  // the record page cannot show it; the editor reads it with ?edit=true, and
+  // is where the Drafts page sends the clerk. The recording starts from here.
+  describe('Start recording on a session draft', () => {
+    const agendaDraft = {
+      success: true,
+      data: {
+        id: 'agenda-1',
+        title: 'Council agenda',
+        type: 'session',
+        status: 'draft',
+        markdownBody: '## Agenda',
+        metadata: {},
+        isDraft: true,
+      },
+    };
+    const serveDraftOnly = () =>
+      civicApiMock.mockImplementation(async (url: string) => {
+        if (url === '/api/v1/records/agenda-1?edit=true') return agendaDraft;
+        throw { status: 404, message: 'Record not found' };
+      });
+
+    it('offers it for a draft-only session record, with the loaded draft', async () => {
+      routeParams = { type: 'session', id: 'agenda-1' };
+      serveDraftOnly();
+      const wrapper = mount(Edit, mountOptions);
+      await flushPromises();
+
+      const action = wrapper.findComponent({ name: 'StartRecordingAction' });
+      expect(action.exists()).toBe(true);
+      expect(action.props('record')).toMatchObject({
+        id: 'agenda-1',
+        type: 'session',
+        status: 'draft',
+      });
+    });
+
+    it('goes to the record page, where the live controls are, once started', async () => {
+      routeParams = { type: 'session', id: 'agenda-1' };
+      serveDraftOnly();
+      const wrapper = mount(Edit, mountOptions);
+      await flushPromises();
+
+      await wrapper
+        .findComponent({ name: 'StartRecordingAction' })
+        .vm.$emit('started');
+
+      expect(navigateTo).toHaveBeenCalledWith('/records/session/agenda-1');
+    });
+
+    it('is not offered on another type of record', async () => {
+      const wrapper = mount(Edit, mountOptions);
+      await flushPromises();
+
+      expect(
+        wrapper.findComponent({ name: 'StartRecordingAction' }).exists()
+      ).toBe(false);
+    });
+
+    it('is not offered without records:edit', async () => {
+      routeParams = { type: 'session', id: 'agenda-1' };
+      permissions = [];
+      serveDraftOnly();
+      const wrapper = mount(Edit, mountOptions);
+      await flushPromises();
+
+      expect(
+        wrapper.findComponent({ name: 'StartRecordingAction' }).exists()
+      ).toBe(false);
+    });
   });
 });

@@ -4,6 +4,7 @@ import type { ApiResponse } from '~/utils/api-response';
 import type { RecordResponse } from '~/types/api-responses';
 import RecordForm from '~/components/RecordForm.vue';
 import FormSkeleton from '~/components/FormSkeleton.vue';
+import StartRecordingAction from '~/components/broadcast-box/StartRecordingAction.vue';
 
 // Page metadata - require authentication for editing records
 definePageMeta({
@@ -179,6 +180,14 @@ onMounted(() => {
 // Use the record's type if available, otherwise fall back to route param
 const currentType = computed(() => record.value?.type || type);
 
+// BroadcastBox: an agenda written here is only a draft, which the record page
+// cannot show (its read serves published rows), so "Start recording" is
+// offered here too. Starting moves the draft into its record; the live
+// controls are on the record page.
+const onRecordingStarted = () => {
+  navigateTo(`/records/session/${id}`);
+};
+
 const breadcrumbItems = computed(() => {
   const items = [
     {
@@ -270,20 +279,28 @@ const breadcrumbItems = computed(() => {
         />
 
         <!-- Record Form -->
-        <div
-          v-else-if="record"
-          class="flex-1 min-h-0 -mx-4 -mb-4 sm:-mx-6 sm:-mb-6"
-        >
-          <RecordForm
-            :record="record"
-            :is-editing="true"
-            :saving="saving"
-            :error="error"
-            :can-delete="canDeleteRecords"
-            :collaborative-mode="collaborativeMode"
-            @delete="handleDelete"
-            @saved="handleRecordSaved"
-          />
+        <div v-else-if="record" class="flex-1 min-h-0 flex flex-col">
+          <div
+            v-if="currentType === 'session'"
+            class="flex-shrink-0 mb-4 empty:hidden"
+          >
+            <StartRecordingAction
+              :record="record"
+              @started="onRecordingStarted"
+            />
+          </div>
+          <div class="flex-1 min-h-0 -mx-4 -mb-4 sm:-mx-6 sm:-mb-6">
+            <RecordForm
+              :record="record"
+              :is-editing="true"
+              :saving="saving"
+              :error="error"
+              :can-delete="canDeleteRecords"
+              :collaborative-mode="collaborativeMode"
+              @delete="handleDelete"
+              @saved="handleRecordSaved"
+            />
+          </div>
         </div>
 
         <!-- Error State -->

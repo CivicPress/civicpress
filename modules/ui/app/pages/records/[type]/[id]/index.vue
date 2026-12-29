@@ -6,6 +6,7 @@ import RecordContentBody from './_components/RecordContentBody.vue';
 import RecordDetailAccordion from './_components/RecordDetailAccordion.vue';
 import TranscriptViewer from './_components/TranscriptViewer.vue';
 import LiveSessionPanel from './_components/LiveSessionPanel.vue';
+import StartRecordingAction from '~/components/broadcast-box/StartRecordingAction.vue';
 import { useRecordDetail } from '~/composables/useRecordDetail';
 import { useSessionProcessingRefresh } from '~/composables/useSessionProcessingRefresh';
 
@@ -76,6 +77,13 @@ const transcriptSrc = computed(() => sessionMetadata.value?.media?.transcript);
 const transcriptStatus = computed(
   () => sessionMetadata.value?.transcript_status
 );
+// A recording started from this page: remount the live controls so they
+// pick it up, and re-read the record (a draft now has its record row).
+const liveKey = ref(0);
+const onRecordingStarted = () => {
+  liveKey.value += 1;
+  fetchRecord({ silent: true });
+};
 </script>
 
 <template>
@@ -169,9 +177,17 @@ const transcriptStatus = computed(
           :get-metadata-field-label="getMetadataFieldLabel"
         />
 
+        <!-- BroadcastBox: record this session, when it has no recording yet -->
+        <StartRecordingAction
+          v-if="type === 'session'"
+          :record="record"
+          @started="onRecordingStarted"
+        />
+
         <!-- BroadcastBox: live controls while this session is being recorded -->
         <LiveSessionPanel
           v-if="type === 'session'"
+          :key="liveKey"
           :record-id="id"
           @ended="fetchRecord"
         />

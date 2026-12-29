@@ -242,6 +242,14 @@ const startOpen = ref(false);
 const startDeviceId = ref<string | undefined>(undefined);
 const startTitle = ref('');
 const startBusy = ref(false);
+// Where the recording goes: a new session record ('new'), or a session draft
+// already written (its agenda), by id.
+const startTarget = ref('new');
+const sessionDrafts = ref<Array<{ id: string; title: string }>>([]);
+const startTargetOptions = computed(() => [
+  { label: t('settings.broadcastBox.newSessionRecord'), value: 'new' },
+  ...sessionDrafts.value.map((d) => ({ label: d.title, value: d.id })),
+]);
 const deviceOptions = computed(() =>
   devices.value.map((d) => ({
     label: `${d.name} (${statusLabel('device', d.status)})`,
@@ -258,20 +266,32 @@ const busySession = computed(() =>
   )
 );
 
-const openStart = () => {
+const openStart = async () => {
   startDeviceId.value = devices.value[0]?.id;
   startTitle.value = '';
+  startTarget.value = 'new';
   startOpen.value = true;
+  sessionDrafts.value = await bb.listRecordableSessionDrafts();
 };
 
 const submitStart = async () => {
   if (!startDeviceId.value || busySession.value) return;
   startBusy.value = true;
   try {
-    const { civicpressSessionId } = await bb.quickStartSession({
-      deviceId: startDeviceId.value,
-      title: startTitle.value.trim() || undefined,
-    });
+    let civicpressSessionId: string;
+    if (startTarget.value !== 'new') {
+      // Into the draft: the agenda stays, and there is one record.
+      civicpressSessionId = startTarget.value;
+      await bb.startSessionOnRecord({
+        deviceId: startDeviceId.value,
+        civicpressSessionId,
+      });
+    } else {
+      ({ civicpressSessionId } = await bb.quickStartSession({
+        deviceId: startDeviceId.value,
+        title: startTitle.value.trim() || undefined,
+      }));
+    }
     toast.add({
       title: t('common.success'),
       description: t('settings.broadcastBox.sessionStarted'),
@@ -771,7 +791,22 @@ onMounted(refresh);
                 :placeholder="t('settings.broadcastBox.selectDevice')"
               />
             </UFormField>
-            <UFormField :label="t('settings.broadcastBox.sessionTitle')">
+            <UFormField
+              v-if="sessionDrafts.length > 0"
+              :label="t('settings.broadcastBox.recordInto')"
+              :help="t('settings.broadcastBox.recordIntoHelp')"
+            >
+              <USelectMenu
+                v-model="startTarget"
+                :items="startTargetOptions"
+                value-key="value"
+                data-testid="start-target"
+              />
+            </UFormField>
+            <UFormField
+              v-if="startTarget === 'new'"
+              :label="t('settings.broadcastBox.sessionTitle')"
+            >
               <UInput v-model="startTitle" />
             </UFormField>
             <UAlert
