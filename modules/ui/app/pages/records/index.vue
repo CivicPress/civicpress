@@ -4,9 +4,8 @@ import SystemFooter from '~/components/SystemFooter.vue';
 const { t } = useI18n();
 const recordsStore = useRecordsStore();
 const authStore = useAuthStore();
-const { buildQueryFromState, parseQueryToState } = await import(
-  '~/composables/useRecordQueryState'
-);
+const { buildQueryFromState, parseQueryToState } =
+  await import('~/composables/useRecordQueryState');
 
 // Route and router for URL state management
 const route = useRoute();
@@ -40,6 +39,12 @@ const updateURL = () => {
     pageSize: pageSize.value,
     sort: sort.value,
   });
+  // The route changes a moment after this call (the router waits for the
+  // browser to paint), and the watcher below then sees a new query. Mark it as
+  // ours: it says what the page already holds, so there is nothing to restore.
+  // Restoring it put the text of that moment back over what had been typed
+  // since.
+  initialQuery.value = JSON.stringify(query);
   navigateTo({ query }, { replace: true });
 };
 
@@ -71,6 +76,18 @@ const restoreFromURL = () => {
 
 // Handle search input changes (only updates local state, doesn't execute search)
 const handleSearch = (query: string) => {
+  // The first character makes this a search, and a search is sorted by
+  // relevance unless the reader chose another order. Choose it here, quietly,
+  // as restoreFromURL and handleSearchSubmit do. Left to RecordSearch, the
+  // switch comes back as a sortChange event — the event for a sort the reader
+  // picked — and the page answered a keystroke by going to page 1, writing the
+  // unfinished text to the URL and loading the list (or searching) again.
+  // RecordSearch has nothing left to announce because it is told the sort
+  // before it is told that a search has begun: `sort` comes before
+  // `is-searching`, in the template below and among its own props.
+  if (query && !searchQuery.value && sort.value === 'created_desc') {
+    sort.value = 'relevance';
+  }
   searchQuery.value = query;
   filters.value.search = query;
   // Don't update URL or trigger search - wait for Enter key or suggestion click
@@ -82,8 +99,16 @@ const handleSearchSubmit = (query?: string) => {
   searchQuery.value = queryToUse;
   filters.value.search = queryToUse;
 
+  // A plain list cannot be sorted by relevance (the server answers 400), so
+  // an empty search goes back to the list's own order, in the URL too.
+  if (!queryToUse?.trim() && sort.value === 'relevance')
+    sort.value = 'created_desc';
   const trimmedQuery = queryToUse?.trim() || '';
 
+  // Both branches below load page 1, and the URL written next has to say so.
+  // (It used to be right by accident: the first character typed had already
+  // sent the reader back to page 1.)
+  page.value = 1;
   // Update URL when search is actually submitted
   updateURL();
 
@@ -107,7 +132,6 @@ const handleSearchSubmit = (query?: string) => {
   } else {
     // Execute search (no minimum character requirement when user explicitly submits)
     isSearching.value = true;
-    page.value = 1; // Reset to page 1 when search is submitted
     const typeFilter =
       filters.value.types.length > 0
         ? filters.value.types.join(',')
@@ -177,6 +201,7 @@ const resetAllFilters = async () => {
     statuses: [],
   };
   page.value = 1;
+  if (sort.value === 'relevance') sort.value = 'created_desc';
   filtersResetKey.value += 1;
   updateURL();
   await recordsStore.loadInitialRecords({});
@@ -239,7 +264,9 @@ const loadRecordsFromState = async () => {
   }
 };
 
-// Track initial query to detect actual changes
+// The query the page state is in step with: the one it was last restored
+// from, or the one updateURL last wrote. A route change to anything else came
+// from outside the page (a link, back/forward).
 const initialQuery = ref<string | null>(null);
 const isInitialMount = ref(true);
 const isLoading = ref(false); // Guard to prevent duplicate loads
