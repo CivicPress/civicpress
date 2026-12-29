@@ -14,16 +14,36 @@ beforeEach(() => {
 
 // Neutralize the record lock composable so edit-mode mounts don't issue
 // background API calls. RecordForm imports it from `~/composables/useRecordLock`.
-vi.mock('~/composables/useRecordLock', () => ({
-  useRecordLock: () => ({
-    lockInfo: { value: { locked: false, lockedBy: null } },
-    isAcquiring: { value: false },
-    error: { value: null },
-    acquireLock: vi.fn().mockResolvedValue(true),
-    releaseLock: vi.fn().mockResolvedValue(true),
-    refreshLock: vi.fn().mockResolvedValue(true),
-  }),
-}));
+vi.mock('~/composables/useRecordLock', async () => {
+  // Real refs, as the composable returns: a plain `{ value }` hid a Ref bug.
+  const { ref, computed } = await import('vue');
+  return {
+    useRecordLock: () => {
+      const lockInfo = ref({
+        locked: false,
+        lockedBy: null,
+        lockedByName: null,
+        lockedAt: null,
+        expiresAt: null,
+        heldByMe: false,
+      });
+      return {
+        lockInfo,
+        lockedByOther: computed(
+          () => lockInfo.value.locked && !lockInfo.value.heldByMe
+        ),
+        isAcquiring: ref(false),
+        error: ref(null),
+        acquireLock: vi.fn().mockResolvedValue(true),
+        releaseLock: vi.fn().mockResolvedValue(undefined),
+        checkLock: vi.fn().mockResolvedValue(undefined),
+        refreshLock: vi.fn().mockResolvedValue(undefined),
+        start: vi.fn().mockResolvedValue(true),
+        stop: vi.fn(),
+      };
+    },
+  };
+});
 
 // useAutosave is real but its `start()` is gated by props.isEditing + form.id;
 // our tests deliberately stay in create mode or skip the autosave entry path.

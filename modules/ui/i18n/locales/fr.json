@@ -23,6 +23,8 @@
     "lockLost": "Verrou perdu",
     "lockLostDesc": "Un autre utilisateur a pris le contrôle de ce document",
     "recordLocked": "Document verrouillé",
+    "recordLockedBy": "Document verrouillé par {name}",
+    "recordLockedDesc": "Vous ne pouvez pas modifier ce document tant qu'un autre utilisateur l'a ouvert.",
     "editorTab": "Éditeur",
     "noGeographyMatchHelp": "Modifiez ou effacez vos filtres pour voir tous les fichiers géographiques disponibles.",
     "clearAllFilters": "Effacer tous les filtres",

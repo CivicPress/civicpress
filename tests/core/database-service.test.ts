@@ -236,5 +236,19 @@ describe('DatabaseService - workflowState Support', () => {
       ).toBe(true);
       expect(await dbService.acquireLock(recordId, 'b', inFive())).toBe(true);
     });
+
+    it('getLock reports no lock once it has expired, and keeps a live one', async () => {
+      const expired = getTestId('lock-record');
+      expect(
+        await dbService.acquireLock(expired, 'a', new Date(Date.now() - 1000))
+      ).toBe(true);
+      // The cleanup compared the ISO expiry with CURRENT_TIMESTAMP, so an
+      // expired lock still read as held until the UTC date changed.
+      expect(await dbService.getLock(expired)).toBeNull();
+
+      const live = getTestId('lock-record');
+      expect(await dbService.acquireLock(live, 'a', inFive())).toBe(true);
+      expect((await dbService.getLock(live))?.locked_by).toBe('a');
+    });
   });
 });

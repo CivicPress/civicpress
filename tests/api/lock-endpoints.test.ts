@@ -10,6 +10,8 @@ describe('Lock Endpoints', () => {
   let adminToken: string;
   let clerkToken: string;
   let testRecordId: string;
+  let adminId: string;
+  let clerkId: string;
 
   beforeAll(async () => {
     context = await createAPITestContext();
@@ -19,12 +21,14 @@ describe('Lock Endpoints', () => {
       .post('/api/v1/auth/simulated')
       .send({ username: 'admin', role: 'admin' });
     adminToken = adminAuth.body?.data?.session?.token as string;
+    adminId = String(adminAuth.body?.data?.session?.user?.id);
 
     // Create clerk user and get token
     const clerkAuth = await request(context.api.getApp())
       .post('/api/v1/auth/simulated')
       .send({ username: 'clerk', role: 'clerk' });
     clerkToken = clerkAuth.body?.data?.session?.token as string;
+    clerkId = String(clerkAuth.body?.data?.session?.user?.id);
 
     // Create a test record for locking tests
     const createResponse = await request(context.api.getApp())
@@ -251,6 +255,92 @@ describe('Lock Endpoints', () => {
         .set('Authorization', `Bearer ${publicToken}`);
 
       expect(response.status).toBe(403);
+    });
+  });
+
+  describe('Two users: who holds the lock', () => {
+    const app = () => context.api.getApp();
+    const release = () =>
+      request(app())
+        .delete(`/api/v1/records/${testRecordId}/lock`)
+        .set('Authorization', `Bearer ${adminToken}`);
+
+    beforeEach(release);
+    afterAll(release);
+
+    it('tells each caller whether the lock is theirs, by user id', async () => {
+      expect(adminId).toMatch(/^\d+$/);
+      expect(clerkId).toMatch(/^\d+$/);
+      expect(clerkId).not.toBe(adminId);
+
+      const acquired = await request(app())
+        .post(`/api/v1/records/${testRecordId}/lock`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(acquired.status).toBe(200);
+      expect(acquired.body.data).toMatchObject({
+        locked: true,
+        heldByMe: true,
+        lockedBy: adminId,
+        lockedByName: 'admin',
+      });
+      expect(acquired.body.data.expiresAt).toEqual(expect.any(String));
+
+      const mine = await request(app())
+        .get(`/api/v1/records/${testRecordId}/lock`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(mine.body.data).toMatchObject({
+        locked: true,
+        heldByMe: true,
+        lockedBy: adminId,
+        lockedByName: 'admin',
+      });
+
+      const theirs = await request(app())
+        .get(`/api/v1/records/${testRecordId}/lock`)
+        .set('Authorization', `Bearer ${clerkToken}`);
+      expect(theirs.body.data).toMatchObject({
+        locked: true,
+        heldByMe: false,
+        lockedBy: adminId,
+        lockedByName: 'admin',
+      });
+    });
+
+    it('a second user gets 409 RECORD_LOCKED naming the holder', async () => {
+      await request(app())
+        .post(`/api/v1/records/${testRecordId}/lock`)
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      const refused = await request(app())
+        .post(`/api/v1/records/${testRecordId}/lock`)
+        .set('Authorization', `Bearer ${clerkToken}`);
+      expect(refused.status).toBe(409);
+      expect(refused.body.error.code).toBe('RECORD_LOCKED');
+      expect(refused.body.error.details).toMatchObject({
+        lockedBy: adminId,
+        lockedByName: 'admin',
+        heldByMe: false,
+      });
+      // Never an email address in the holder's name.
+      expect(JSON.stringify(refused.body.error.details)).not.toContain('@');
+    });
+
+    it('the lock is advisory: another user can still save a draft', async () => {
+      await request(app())
+        .post(`/api/v1/records/${testRecordId}/lock`)
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      // Deliberate: no server enforcement. Changing this is a breaking API
+      // change (and would interact with the realtime snapshot writer).
+      const saved = await request(app())
+        .put(`/api/v1/records/${testRecordId}/draft`)
+        .set('Authorization', `Bearer ${clerkToken}`)
+        .send({
+          title: 'Test Record for Locking',
+          type: 'bylaw',
+          markdownBody: '# Test Record\n\nEdited while locked.',
+        });
+      expect(saved.status).toBe(200);
     });
   });
 

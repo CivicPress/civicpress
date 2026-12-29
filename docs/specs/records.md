@@ -202,6 +202,39 @@ Supported record types:
 - `PUT /api/v1/records/:id` - Update record
 - `DELETE /api/v1/records/:id` - Delete record
 - `POST /api/v1/records/:id/status` - Change record status
+- `GET|POST|DELETE /api/v1/records/:id/lock` - Edit lock (see below)
+
+## Edit locks
+
+An edit lock tells other editors that someone has a record open. It is
+**advisory**: the server refuses no save because of it (a `PUT /records/:id` or
+`PUT /records/:id/draft` from someone who does not hold the lock still
+succeeds). Lost updates are prevented by the draft-version check (`409
+DRAFT_CONFLICT`), not by the lock.
+
+- `POST /:id/lock` takes the lock for 30 minutes, or renews it when the caller
+  already holds it. It answers `{ locked, recordId, heldByMe: true, lockedBy,
+  lockedByName, lockedAt, expiresAt }`. While another user holds a live lock
+  it answers `409 RECORD_LOCKED` with `error.details` = `{ lockedBy,
+  lockedByName, lockedAt, expiresAt, heldByMe: false }`.
+- `GET /:id/lock` answers `{ locked, heldByMe, lockedBy, lockedByName, lockedAt,
+  expiresAt }`. An expired lock reads as not locked.
+- `DELETE /:id/lock` releases the caller's own lock (a no-op otherwise).
+
+`lockedBy` is the holder key the lock row stores: the user id as a string, or
+the username for a user without an id (`lockHolderKey` in
+`modules/api/src/services/records-service/locks.ts`; older rows may hold a
+username). `heldByMe` compares the caller against it with the same key.
+`lockedByName` is the holder's display name, else username, and is never an
+email address; it is `null` when the user cannot be found.
+
+The editor takes the lock once the record has loaded, renews it every 30
+seconds, releases it when the editor closes, and — while someone else holds it —
+looks again every 30 seconds and takes it once it is free. Only a lock held by
+**someone else** disables the editor, Save and autosave and shows a "Record
+locked by …" notice naming the holder; a person's own lock never does. In
+collaborative mode no lock is taken (Yjs merges collaborators' edits). A tab
+closed without unmounting the editor leaves its lock until it expires.
 
 ## Related Specs
 

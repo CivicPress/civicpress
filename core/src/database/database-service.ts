@@ -546,9 +546,13 @@ export class DatabaseService {
   }
 
   async getLock(recordId: string): Promise<RecordLockRow | null> {
-    // Clean up expired locks first
+    // Clean up expired locks first. ISO-to-ISO, as in acquireLock:
+    // CURRENT_TIMESTAMP ('YYYY-MM-DD HH:MM:SS') does not order against the
+    // stored toISOString() form, so an expired lock stayed "locked" until the
+    // UTC date changed.
     await this.adapter.execute(
-      'DELETE FROM record_locks WHERE expires_at < CURRENT_TIMESTAMP'
+      'DELETE FROM record_locks WHERE expires_at <= ?',
+      [new Date().toISOString()]
     );
 
     const rows = await this.adapter.query<RecordLockRow>(

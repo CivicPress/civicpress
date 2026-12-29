@@ -37,6 +37,7 @@ import {
 } from '../../../modules/api/src/services/records-service/helpers.js';
 import {
   RecordsLocks,
+  lockHolderKey,
   type RecordsLocksDeps,
 } from '../../../modules/api/src/services/records-service/locks.js';
 import { RecordsService } from '../../../modules/api/src/services/records-service.js';
@@ -226,6 +227,50 @@ describe('records-service locks collaborator (W2-T8 characterization)', () => {
   });
 });
 
+describe('records-service lock holder key + name', () => {
+  it('lockHolderKey: the user id as a string, else the username', () => {
+    expect(lockHolderKey({ id: 7, username: 'clerk' })).toBe('7');
+    expect(lockHolderKey({ id: undefined as any, username: 'clerk' })).toBe(
+      'clerk'
+    );
+  });
+
+  function locksWith(users: Record<string, any>) {
+    const db = {
+      getUserById: vi.fn(async (id: number) => users[`id:${id}`] ?? null),
+      getUserByUsername: vi.fn(async (u: string) => users[`u:${u}`] ?? null),
+    };
+    return new RecordsLocks({ db: db as any });
+  }
+
+  it('lockHolderName: display name, else username, never an email', async () => {
+    const locks = locksWith({
+      'id:1': { id: 1, username: 'admin', name: 'Ada Admin' },
+      'id:2': { id: 2, username: 'clerk', name: '' },
+      'id:3': { id: 3, username: 'x', name: 'x@example.org' },
+      'id:4': { id: 4, username: 'y@example.org', name: 'y@example.org' },
+      'u:legacy': { id: 9, username: 'legacy' },
+    });
+    expect(await locks.lockHolderName('1')).toBe('Ada Admin');
+    expect(await locks.lockHolderName('2')).toBe('clerk');
+    expect(await locks.lockHolderName('3')).toBe('x');
+    expect(await locks.lockHolderName('4')).toBeNull();
+    expect(await locks.lockHolderName('legacy')).toBe('legacy');
+    expect(await locks.lockHolderName('404')).toBeNull();
+    expect(await locks.lockHolderName(null)).toBeNull();
+  });
+
+  it('lockHolderName: a failed lookup gives null, never throws', async () => {
+    const locks = new RecordsLocks({
+      db: {
+        getUserById: vi.fn().mockRejectedValue(new Error('db down')),
+        getUserByUsername: vi.fn(),
+      } as any,
+    });
+    expect(await locks.lockHolderName('1')).toBeNull();
+  });
+});
+
 describe('RecordsService orchestrator — public API surface (W2-T8 characterization)', () => {
   // The orchestrator delegates every public method to a collaborator via
   // `...args` passthrough. Calling them with a stub CivicPress would require
@@ -262,9 +307,10 @@ describe('RecordsService orchestrator — public API surface (W2-T8 characteriza
     'releaseLock',
     'getLock',
     'refreshLock',
+    'lockHolderName',
   ] as const;
 
-  it('exposes all 23 expected public methods on the prototype', () => {
+  it('exposes all 24 expected public methods on the prototype', () => {
     for (const name of expectedMethods) {
       expect(typeof (RecordsService.prototype as any)[name]).toBe('function');
     }

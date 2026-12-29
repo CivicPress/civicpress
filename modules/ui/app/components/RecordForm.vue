@@ -142,11 +142,40 @@ if (import.meta.client) {
 const autosaveStatus = ref<'idle' | 'saving' | 'saved' | 'error'>('idle');
 const lastSaved = ref<Date | null>(null);
 
-// Lock state
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const lockInfo = ref<any>(null);
-const isLocked = computed(() => lockInfo.value?.locked || false);
-const lockedBy = computed(() => lockInfo.value?.lockedBy || null);
+// Edit lock (advisory). Created here in setup; started once the record has
+// loaded (see onMounted), never in collaborative mode, where Yjs merges
+// everyone's edits and a lock would shut the second collaborator out.
+const recordLock = useRecordLock({
+  recordId: () => form.id,
+  onLockLost: () => {
+    toast.add({
+      title: t('messages.lockLost'),
+      description: t('messages.lockLostDesc'),
+      color: 'error',
+    });
+  },
+  onLockError: (error) => {
+    // A lock held by someone else shows the notice below; anything else
+    // leaves the editor usable (the lock is advisory).
+    console.warn('Record lock:', error.message);
+  },
+});
+const startLock = () => {
+  if (props.isEditing && form.id && !props.collaborativeMode) {
+    void recordLock.start();
+  }
+};
+// Locked = held by SOMEONE ELSE. The person's own lock never disables
+// anything.
+const isLocked = computed(
+  () => !props.collaborativeMode && recordLock.lockedByOther.value
+);
+const lockHolder = computed(
+  () =>
+    recordLock.lockInfo.value.lockedByName ||
+    recordLock.lockInfo.value.lockedBy ||
+    ''
+);
 
 // Record metadata for YAML display
 const recordAuthor = ref<string>('');
@@ -169,44 +198,6 @@ const draftSync = useDraftSync(form, {
 const previewContent = computed(() => {
   return prependTitleToMarkdown(form.title || '', form.markdownBody || '');
 });
-
-// Initialize lock (only in edit mode) - moved to after form.id is set
-let lockComposable: ReturnType<typeof useRecordLock> | null = null;
-const initializeLock = () => {
-  if (props.isEditing && form.id) {
-    lockComposable = useRecordLock({
-      recordId: form.id,
-      onLockAcquired: () => {
-        console.log('Lock acquired');
-      },
-      onLockLost: () => {
-        toast.add({
-          title: t('messages.lockLost'),
-          description: t('messages.lockLostDesc'),
-          color: 'error',
-        });
-      },
-      onLockError: (error) => {
-        if (error.message.includes('locked by')) {
-          toast.add({
-            title: t('messages.recordLocked'),
-            description: error.message,
-            color: 'neutral',
-          });
-        }
-      },
-    });
-    watch(
-      () => lockComposable?.lockInfo,
-      (newLockInfo) => {
-        if (newLockInfo) {
-          lockInfo.value = newLockInfo;
-        }
-      },
-      { immediate: true, deep: true }
-    );
-  }
-};
 
 // Fetch allowed transitions
 let transitionsFetched = false;
@@ -322,8 +313,8 @@ onMounted(async () => {
 
         await fetchAllowedTransitions();
 
-        // Initialize lock after record is loaded
-        initializeLock();
+        // Take the edit lock now that the record id is known.
+        startLock();
       }
     } catch (err) {
       console.error('Failed to load record:', err);
@@ -385,8 +376,8 @@ onMounted(async () => {
         // The version of this copy is unknown: its saves carry none.
         draftSync.markSynced();
 
-        // Initialize lock after fallback data is set
-        initializeLock();
+        // Take the edit lock now that the record id is known.
+        startLock();
       }
     }
   } else if (props.recordType) {
@@ -425,6 +416,8 @@ const autosave = useAutosave(form, {
   collaborativeMode: props.collaborativeMode,
   onSave: async () => {
     if (!props.isEditing || !form.id) return;
+    // Someone else holds the lock: do not save over their work.
+    if (isLocked.value) return;
     // Every autosave, blur-save and retry passes here: nothing is sent while a
     // conflict is unresolved, while publishing, or when nothing changed.
     const save = draftSync.beginSave();
@@ -535,7 +528,7 @@ watch(
 
 // Action handlers (extracted to composable in Phase 2d for ui-008)
 const {
-  handleSaveDraft,
+  handleSaveDraft: saveDraftAction,
   handlePublish,
   handleDelete,
   handleDeleteUnpublishedChanges,
@@ -553,7 +546,6 @@ const {
   isDraft,
   hasUnpublishedChanges,
   autosave,
-  lockComposable: () => lockComposable, // capture-time getter — lockComposable is reassignable
   autosaveStatus,
   lastSaved,
   recordAuthor,
@@ -565,6 +557,13 @@ const {
   savedStatus,
   revertRefusedStatus,
 });
+
+// Save. Not while someone else holds the lock (the person's own lock never
+// blocks it).
+const handleSaveDraft = async () => {
+  if (isLocked.value) return;
+  await saveDraftAction();
+};
 
 // Conflict notice, choice 1: replace the form with the saved version (the
 // person's unsaved text is given up).
@@ -668,6 +667,8 @@ onUnmounted(() => {
     document.removeEventListener('mouseup', stopResize);
   }
   autosave.stop();
+  recordLock.stop();
+  void recordLock.releaseLock();
 });
 
 // Handle template loading
@@ -747,7 +748,7 @@ defineExpose({
     <!-- Lock Warning. UAlert is w-full: the spacing sits on a wrapper, as for
          the conflict notice below. -->
     <div
-      v-if="isLocked && lockedBy && lockedBy !== authStore.user?.username"
+      v-if="isLocked"
       data-testid="record-lock-notice-wrapper"
       class="px-4 pt-4"
     >
@@ -755,8 +756,12 @@ defineExpose({
         data-testid="record-lock-notice"
         color="neutral"
         variant="soft"
-        :title="`Record locked by ${lockedBy}`"
-        description="You cannot edit this record while it's locked by another user."
+        :title="
+          lockHolder
+            ? t('messages.recordLockedBy', { name: lockHolder })
+            : t('messages.recordLocked')
+        "
+        :description="t('messages.recordLockedDesc')"
         icon="i-lucide-lock"
       />
     </div>

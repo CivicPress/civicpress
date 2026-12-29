@@ -227,6 +227,11 @@ export class RecordsService {
   ): ReturnType<RecordsLocks['releaseLock']> {
     return this.locks.releaseLock(...args);
   }
+  async lockHolderName(
+    ...args: Parameters<RecordsLocks['lockHolderName']>
+  ): ReturnType<RecordsLocks['lockHolderName']> {
+    return this.locks.lockHolderName(...args);
+  }
   async getLock(
     ...args: Parameters<RecordsLocks['getLock']>
   ): ReturnType<RecordsLocks['getLock']> {

@@ -14,6 +14,7 @@ import {
 } from '../../utils/api-logger.js';
 import { handleRecordsValidationError } from './handlers-common.js';
 import { auditFor, actorOf } from '../../utils/audit.js';
+import { lockHolderKey } from '../../services/records-service/locks.js';
 
 export function registerLockRoutes(
   router: Router,
@@ -59,6 +60,9 @@ export function registerLockRoutes(
 
         if (!acquired) {
           const lock = await recordsService.getLock(id);
+          const lockedByName = await recordsService.lockHolderName(
+            lock?.locked_by
+          );
           await auditFor(req).log({
             source: 'api',
             actor: actorOf(req),
@@ -74,15 +78,32 @@ export function registerLockRoutes(
             {
               details: {
                 lockedBy: lock?.locked_by,
+                lockedByName,
+                lockedAt: lock?.locked_at,
                 expiresAt: lock?.expires_at,
+                heldByMe: false,
               },
             }
           );
         }
 
-        sendSuccess({ locked: true, recordId: id }, req, res, {
-          operation: 'acquire_lock',
-        });
+        const lock = await recordsService.getLock(id);
+        sendSuccess(
+          {
+            locked: true,
+            recordId: id,
+            heldByMe: true,
+            lockedBy: lock?.locked_by ?? lockHolderKey(user),
+            lockedByName: await recordsService.lockHolderName(
+              lock?.locked_by ?? lockHolderKey(user)
+            ),
+            lockedAt: lock?.locked_at ?? null,
+            expiresAt: lock?.expires_at ?? null,
+          },
+          req,
+          res,
+          { operation: 'acquire_lock' }
+        );
       } catch (error) {
         handleApiError(
           'acquire_lock',
@@ -168,12 +189,22 @@ export function registerLockRoutes(
 
       try {
         const { id } = req.params;
+        const user = req.user;
+        if (!user) {
+          throw new HttpError(401, 'User authentication required');
+        }
         const lock = await recordsService.getLock(id);
 
         sendSuccess(
           {
             locked: !!lock,
+            // Whether the caller holds it: the UI must never treat its own
+            // lock as someone else's (locked_by is a user id, not a name).
+            heldByMe: !!lock && lock.locked_by === lockHolderKey(user),
             lockedBy: lock?.locked_by || null,
+            lockedByName: lock
+              ? await recordsService.lockHolderName(lock.locked_by)
+              : null,
             lockedAt: lock?.locked_at || null,
             expiresAt: lock?.expires_at || null,
           },

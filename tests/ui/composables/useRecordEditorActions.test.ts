@@ -38,7 +38,6 @@ function makeDeps(
     isDraft,
     hasUnpublishedChanges: ref(false),
     autosave,
-    lockComposable: () => null,
     autosaveStatus: ref('idle'),
     lastSaved: ref(null),
     recordAuthor: ref(''),

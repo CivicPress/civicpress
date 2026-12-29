@@ -5,7 +5,6 @@ import type {
   RecordExportResponse,
 } from '~/types/api-responses';
 import type { useAutosave } from '~/composables/useAutosave';
-import type { useRecordLock } from '~/composables/useRecordLock';
 import {
   useDraftSync,
   statusTransitionRefusal,
@@ -75,7 +74,6 @@ export interface UseRecordEditorActionsDeps {
   isDraft: Ref<boolean>;
   hasUnpublishedChanges: Ref<boolean>;
   autosave: ReturnType<typeof useAutosave>;
-  lockComposable: () => ReturnType<typeof useRecordLock> | null;
   // Additional state shared with the SFC.
   autosaveStatus: Ref<'idle' | 'saving' | 'saved' | 'error'>;
   lastSaved: Ref<Date | null>;

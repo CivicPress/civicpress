@@ -1,225 +1,303 @@
-import { ref, onMounted, onUnmounted, getCurrentInstance } from 'vue';
+import { ref, computed } from 'vue';
 import type { ApiResponse } from '~/utils/api-response';
 import type { RecordLockResponse } from '~/types/api-responses';
 import { useNuxtApp } from '#app';
 
-interface LockInfo {
+/**
+ * Advisory edit lock on a record (the server does not refuse a save from
+ * someone who does not hold it; the draft-version check guards lost updates).
+ *
+ * Lifecycle is explicit: call `start()` once the record id is known and
+ * `stop()` + `releaseLock()` when the editor goes away. The composable does
+ * not hook into the component lifecycle itself, because its caller creates it
+ * in setup but only knows the record id after an await.
+ *
+ * A lock you hold yourself is never "locked": `lockedByOther` is the only
+ * thing an editor should disable on.
+ */
+
+export interface LockInfo {
   locked: boolean;
+  /** The server's holder key: a user id as a string (older rows: a username). */
   lockedBy: string | null;
+  /** Display name or username of the holder, when the server could find it. */
+  lockedByName: string | null;
   lockedAt: string | null;
   expiresAt: string | null;
+  /** The current user holds this lock. */
+  heldByMe: boolean;
 }
 
 interface UseRecordLockOptions {
-  recordId: string;
+  /** The record id, or a getter for it (read on every request). */
+  recordId: string | (() => string | null | undefined);
   lockDurationMinutes?: number;
+  /** How often to renew a held lock, or look again at someone else's. */
   pollIntervalMs?: number;
   onLockAcquired?: () => void;
+  /** A lock this user held is gone (expired and taken, or removed). */
   onLockLost?: () => void;
   onLockError?: (error: Error) => void;
 }
 
+/** The plain object $civicApi throws on an HTTP error (plugins/01-civicApi). */
+interface CivicApiError {
+  status?: number;
+  errorCode?: string;
+  message?: string;
+  data?: {
+    error?: {
+      code?: string;
+      message?: string;
+      details?: Partial<RecordLockResponse>;
+    };
+  };
+}
+
+const UNLOCKED: LockInfo = {
+  locked: false,
+  lockedBy: null,
+  lockedByName: null,
+  lockedAt: null,
+  expiresAt: null,
+  heldByMe: false,
+};
+
+// Lock failures are explained by the editor (banner, lock-lost toast), and a
+// contended lock is looked at every poll: no generic "Request failed" toast.
+const QUIET = { suppressErrorToast: true } as const;
+
 export function useRecordLock(options: UseRecordLockOptions) {
   const {
-    recordId,
     lockDurationMinutes: _lockDurationMinutes = 30,
-    pollIntervalMs = 30000, // 30 seconds
+    pollIntervalMs = 30000,
     onLockAcquired,
     onLockLost,
     onLockError,
   } = options;
 
-  const lockInfo = ref<LockInfo>({
-    locked: false,
-    lockedBy: null,
-    lockedAt: null,
-    expiresAt: null,
-  });
-
+  const lockInfo = ref<LockInfo>({ ...UNLOCKED });
+  const lockedByOther = computed(
+    () => lockInfo.value.locked && !lockInfo.value.heldByMe
+  );
   const isAcquiring = ref(false);
   const error = ref<Error | null>(null);
-  let pollInterval: ReturnType<typeof setInterval> | null = null;
-  let refreshInterval: ReturnType<typeof setInterval> | null = null;
 
   const $civicApi = useNuxtApp().$civicApi;
 
-  // Acquire lock
-  const acquireLock = async () => {
-    if (!recordId) return false;
+  let timer: ReturnType<typeof setInterval> | null = null;
+  let started = false;
+  // Only the newest answer may set lockInfo: a slow GET must not overwrite
+  // a later successful acquire.
+  let generation = 0;
+  let pendingAcquire: Promise<boolean> | null = null;
+  // The server may hold a lock for us (a POST succeeded and no DELETE since).
+  let serverMayHoldMine = false;
 
+  const resolveId = (): string | null => {
+    const id =
+      typeof options.recordId === 'function'
+        ? options.recordId()
+        : options.recordId;
+    return id ? String(id) : null;
+  };
+  const lockUrl = (id: string) => `/api/v1/records/${id}/lock`;
+
+  /** Does a holder key name the current user? Ids and usernames both count. */
+  const isMe = (lockedBy: string | null | undefined): boolean => {
+    if (!lockedBy) return false;
+    const user = useAuthStore().user;
+    if (!user) return false;
+    return (
+      (user.id !== undefined &&
+        user.id !== null &&
+        lockedBy === String(user.id)) ||
+      (!!user.username && lockedBy === user.username)
+    );
+  };
+
+  const toLockInfo = (
+    data: Partial<RecordLockResponse> | undefined,
+    fallbackHeldByMe?: boolean
+  ): LockInfo => {
+    const locked = !!data?.locked;
+    if (!locked) return { ...UNLOCKED };
+    const lockedBy = data?.lockedBy ?? null;
+    const heldByMe =
+      typeof data?.heldByMe === 'boolean'
+        ? data.heldByMe
+        : (fallbackHeldByMe ?? isMe(lockedBy));
+    return {
+      locked: true,
+      lockedBy,
+      lockedByName: data?.lockedByName ?? null,
+      lockedAt: data?.lockedAt ?? null,
+      expiresAt: data?.expiresAt ?? null,
+      heldByMe,
+    };
+  };
+
+  /** Set lockInfo; tell the caller if a lock this user held is gone. */
+  const apply = (next: LockInfo) => {
+    const wasMine = lockInfo.value.locked && lockInfo.value.heldByMe;
+    lockInfo.value = next;
+    if (wasMine && !next.heldByMe && onLockLost) onLockLost();
+  };
+
+  const isLockConflict = (err: unknown): err is CivicApiError => {
+    const e = err as CivicApiError | null;
+    return (
+      !!e &&
+      (e.status === 409 ||
+        e.errorCode === 'RECORD_LOCKED' ||
+        e.data?.error?.code === 'RECORD_LOCKED')
+    );
+  };
+
+  const holderLabel = (info: LockInfo) =>
+    info.lockedByName || info.lockedBy || 'another user';
+
+  /**
+   * POST the lock (also renews one already held). `notify` fires the
+   * acquired/error callbacks; a renewal stays quiet.
+   */
+  const postLock = async (notify: boolean): Promise<boolean> => {
+    const id = resolveId();
+    if (!id) return false;
+    const gen = ++generation;
     isAcquiring.value = true;
-    error.value = null;
-
     try {
-      const response = (await $civicApi(`/api/v1/records/${recordId}/lock`, {
+      const response = (await $civicApi(lockUrl(id), {
         method: 'POST',
+        ...QUIET,
       })) as ApiResponse<RecordLockResponse>;
-
-      if (response?.success) {
-        await checkLock();
-        if (onLockAcquired) {
-          onLockAcquired();
-        }
-        return true;
+      if (!response?.success) return false;
+      serverMayHoldMine = true;
+      if (gen === generation) {
+        // A success means this user holds it, whatever the answer carries.
+        apply({
+          ...toLockInfo({ locked: true, ...response.data }, true),
+          heldByMe: true,
+        });
       }
-      return false;
+      error.value = null;
+      if (notify && onLockAcquired) onLockAcquired();
+      return true;
     } catch (err) {
-      const lockError = err instanceof Error ? err : new Error(String(err));
+      if (isLockConflict(err)) {
+        const details = err.data?.error?.details;
+        const next = toLockInfo({ ...details, locked: true }, false);
+        // A 409 is never this user's own lock.
+        next.heldByMe = false;
+        serverMayHoldMine = false;
+        if (gen === generation) apply(next);
+        const lockError = new Error(`Record is locked by ${holderLabel(next)}`);
+        error.value = lockError;
+        if (notify && onLockError) onLockError(lockError);
+        return false;
+      }
+      const lockError =
+        err instanceof Error
+          ? err
+          : new Error(
+              (err as CivicApiError | null)?.message || 'Failed to acquire lock'
+            );
       error.value = lockError;
-
-      // Check if it's a lock conflict
-      const e = err as { statusCode?: number; data?: RecordLockResponse };
-      if (e?.statusCode === 409) {
-        const lockData = e.data;
-        if (lockData) {
-          lockInfo.value = {
-            locked: true,
-            lockedBy: lockData.lockedBy || null,
-            lockedAt: lockData.lockedAt || null,
-            expiresAt: lockData.expiresAt || null,
-          };
-        }
-      }
-
-      if (onLockError) {
-        onLockError(lockError);
-      }
+      if (notify && onLockError) onLockError(lockError);
       return false;
     } finally {
       isAcquiring.value = false;
     }
   };
 
-  // Release lock
+  const acquireLock = (): Promise<boolean> => {
+    const p = postLock(true);
+    pendingAcquire = p;
+    void p.finally(() => {
+      if (pendingAcquire === p) pendingAcquire = null;
+    });
+    return p;
+  };
+
   const releaseLock = async () => {
-    if (!recordId) return;
-
+    const id = resolveId();
+    if (!id) return;
+    // An acquire still in flight may yet take the lock: wait for it.
+    if (pendingAcquire) await pendingAcquire.catch(() => false);
+    if (!serverMayHoldMine && !lockInfo.value.heldByMe) return;
+    ++generation;
     try {
-      await $civicApi(`/api/v1/records/${recordId}/lock`, {
-        method: 'DELETE',
-      });
-
-      lockInfo.value = {
-        locked: false,
-        lockedBy: null,
-        lockedAt: null,
-        expiresAt: null,
-      };
+      await $civicApi(lockUrl(id), { method: 'DELETE', ...QUIET });
+      serverMayHoldMine = false;
+      lockInfo.value = { ...UNLOCKED };
     } catch (err) {
       console.error('Failed to release lock:', err);
     }
   };
 
-  // Check lock status
   const checkLock = async () => {
-    if (!recordId) return;
-
+    const id = resolveId();
+    if (!id) return;
+    const gen = ++generation;
     try {
-      const response = (await $civicApi(
-        `/api/v1/records/${recordId}/lock`
-      )) as ApiResponse<RecordLockResponse>;
-
-      if (response?.success && response?.data) {
-        const data = response.data;
-        const wasLocked = lockInfo.value.locked;
-        const authStore = useAuthStore();
-        const wasLockedByMe =
-          lockInfo.value.lockedBy ===
-          (authStore.user?.username || authStore.user?.id?.toString());
-
-        lockInfo.value = {
-          locked: data.locked || false,
-          lockedBy: data.lockedBy ?? null,
-          lockedAt: data.lockedAt ?? null,
-          expiresAt: data.expiresAt ?? null,
-        };
-
-        // Check if we lost the lock
-        if (wasLocked && wasLockedByMe && !data.locked) {
-          if (onLockLost) {
-            onLockLost();
-          }
-        }
-      }
+      const response = (await $civicApi(lockUrl(id), {
+        ...QUIET,
+      })) as ApiResponse<RecordLockResponse>;
+      if (!response?.success || !response?.data) return;
+      if (gen !== generation) return;
+      const next = toLockInfo(response.data);
+      apply(next);
+      if (!next.heldByMe) serverMayHoldMine = false;
+      // Someone else's lock is gone: take it.
+      if (started && !next.locked) await acquireLock();
     } catch (err) {
       console.error('Failed to check lock:', err);
     }
   };
 
-  // Refresh lock (extend expiration)
+  /** Renew the lock. Only ever for a lock this user holds. */
   const refreshLock = async () => {
-    if (!recordId || !lockInfo.value.locked) return;
+    if (!resolveId() || !lockInfo.value.heldByMe) return;
+    await postLock(false);
+  };
 
-    try {
-      await $civicApi(`/api/v1/records/${recordId}/lock`, {
-        method: 'POST',
-      });
-      await checkLock();
-    } catch (err) {
-      console.error('Failed to refresh lock:', err);
+  const tick = async () => {
+    if (lockInfo.value.heldByMe) await refreshLock();
+    else if (lockInfo.value.locked) await checkLock();
+    else await acquireLock();
+  };
+
+  /** Take the lock now and keep it (or keep trying for it) until stop(). */
+  const start = async (): Promise<boolean> => {
+    if (started) return lockInfo.value.heldByMe;
+    started = true;
+    if (!timer) {
+      timer = setInterval(() => {
+        void tick();
+      }, pollIntervalMs);
+    }
+    return acquireLock();
+  };
+
+  /** Stop renewing and polling. Does not release: call releaseLock(). */
+  const stop = () => {
+    started = false;
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
     }
   };
-
-  // Start polling for lock status
-  const startPolling = () => {
-    if (pollInterval) return;
-
-    pollInterval = setInterval(() => {
-      checkLock();
-    }, pollIntervalMs);
-  };
-
-  // Stop polling
-  const stopPolling = () => {
-    if (pollInterval) {
-      clearInterval(pollInterval);
-      pollInterval = null;
-    }
-  };
-
-  // Start refreshing lock
-  const startRefreshing = () => {
-    if (refreshInterval) return;
-
-    refreshInterval = setInterval(() => {
-      refreshLock();
-    }, pollIntervalMs);
-  };
-
-  // Stop refreshing
-  const stopRefreshing = () => {
-    if (refreshInterval) {
-      clearInterval(refreshInterval);
-      refreshInterval = null;
-    }
-  };
-
-  // Initialize on mount (only if in component context)
-  const instance = getCurrentInstance();
-  if (instance) {
-    onMounted(async () => {
-      await acquireLock();
-      startPolling();
-      startRefreshing();
-    });
-
-    // Cleanup on unmount
-    onUnmounted(async () => {
-      stopPolling();
-      stopRefreshing();
-      await releaseLock();
-    });
-  }
 
   return {
     lockInfo,
+    lockedByOther,
     isAcquiring,
     error,
     acquireLock,
     releaseLock,
     checkLock,
     refreshLock,
-    startPolling,
-    stopPolling,
+    start,
+    stop,
   };
 }

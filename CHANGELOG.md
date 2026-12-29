@@ -290,6 +290,26 @@ database guarantee rather than a convention.
 
 ### Fixed
 
+- **Record edit locking works, and never against your own lock** (UI test
+  2026-12-29). The editor never took a lock at all: the lock was set up after
+  the record loaded, past an `await`, so its mount/unmount hooks never
+  registered and no `/lock` request was ever sent; the form also read the lock
+  through a Ref inside a ref, so "locked" was always false, and a `409` was
+  never recognised. Fixing only those would have disabled the editor for the
+  person holding the lock, because the server keys locks by user id and the form
+  compared usernames. Now the editor takes the lock once the record has loaded,
+  renews it, releases it on close, and while someone else holds it shows
+  **"Record locked by &lt;name&gt;"**, disables editing, Save and autosave, and
+  takes the lock once it is free. Your own lock never disables anything.
+  Collaborative mode takes no lock. `GET` and `POST /api/v1/records/:id/lock`
+  now also answer `heldByMe` and `lockedByName` (a display name or username,
+  never an email), as does the `409 RECORD_LOCKED` `error.details`. An expired
+  lock no longer reads as held until the UTC date changes. Lock requests no
+  longer raise the generic "Request failed" toast (`$civicApi` gained a
+  `suppressErrorToast` option). The lock stays advisory: the server still
+  accepts a save from someone who does not hold it. See docs/specs/records.md
+  "Edit locks".
+
 - **A direct record update can no longer set or remove server-owned fields.**
   `PUT /api/v1/records/:id` passed `metadata` and `attachedFiles` straight to
   the record, so any `records:edit` holder could write `metadata.capture` — and
