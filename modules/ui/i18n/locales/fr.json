@@ -108,6 +108,7 @@
     "description": "Description",
     "type": "Type",
     "status": "Statut",
+    "role": "Rôle",
     "title": "Titre",
     "content": "Contenu",
     "tags": "Mots-clés",
@@ -118,6 +119,7 @@
     "optional": "Optionnel",
     "success": "Succès",
     "failed": "Échec",
+    "warning": "Avertissement",
     "copied": "Copié",
     "copy": "Copier",
     "close": "Fermer",
@@ -127,6 +129,7 @@
     "submit": "Soumettre",
     "reset": "Réinitialiser",
     "filter": "Filtrer",
+    "apply": "Appliquer",
     "filters": "Filtres",
     "sort": "Trier",
     "actions": "Actions",
@@ -447,7 +450,15 @@
       "created_at": "Créé le",
       "updated_at": "Mis à jour le",
       "source": "Source",
-      "reference": "Référence"
+      "reference": "Référence",
+      "approval_date": "Date d'approbation",
+      "effective_date": "Date d'entrée en vigueur",
+      "publication_date": "Date de publication",
+      "review_date": "Date de révision",
+      "expiry_date": "Date d'expiration",
+      "disposition_date": "Date de sort final",
+      "scheduled_start": "Début prévu",
+      "scheduled_end": "Fin prévue"
     },
     "noAdditionalMetadata": "Aucune métadonnée supplémentaire",
     "noContentAvailable": "Aucun contenu disponible pour ce document.",
@@ -613,7 +624,8 @@
       "untitled": "Brouillon sans titre",
       "badge": {
         "draftVersion": "Version de brouillon",
-        "unpublished": "Non publié"
+        "unpublished": "Non publié",
+        "internal": "Interne"
       },
       "empty": {
         "title": "Aucun brouillon pour le moment",
@@ -733,6 +745,11 @@
       "descriptionRequired": "La description est requise",
       "contentRequired": "Le contenu est requis",
       "sridRequired": "Le SRID doit être un entier positif"
+    },
+    "empty": {
+      "title": "Aucun fichier de géographie pour le moment",
+      "description": "Les zones, frontières, districts, installations et routes s'afficheront ici dès leur ajout.",
+      "howToAdd": "Pour ajouter le premier, créez un fichier de géographie. Donnez-lui un nom, une description et une catégorie, puis collez ses données GeoJSON."
     },
     "categories": {
       "all": "Toutes les catégories",
@@ -1441,7 +1458,8 @@
         "search": "Recherche",
         "config": "Configuration",
         "filesystem": "Système de fichiers",
-        "system": "Système"
+        "system": "Système",
+        "cache": "Cache"
       },
       "checks": "Vérifications",
       "issues": "{count} problème | {count} problèmes",
@@ -1476,7 +1494,8 @@
     "session": "Séance",
     "regulation": "Règlement",
     "directive": "Directive",
-    "guideline": "Ligne directrice"
+    "guideline": "Ligne directrice",
+    "meeting": "Réunion"
   },
   "statuses": {
     "draft": "Brouillon",
