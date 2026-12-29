@@ -1,0 +1,91 @@
+# UI test findings: handoff to the VM session (2026-12-28)
+
+**For:** the Claude session running in the VM. **Ask:** fix bugs 1-4 on this
+branch (`fix/ui-test-2026-12-28`), one commit per bug, and push. The Mac session
+will pull and retest in the browser. The smaller issues are optional; check with
+the user first.
+
+Tested by hand in Chrome against the VM instance, as guest and as `test-clerk`.
+No code was changed.
+
+File and line references were checked against `feat/bb-live-session-controls` at
+`ceb4d191`, which this branch is based on. "Observed" was seen in the browser.
+"Likely cause" comes from reading the code and still needs confirming.
+
+## Fix these
+
+### 1. A stale tab silently overwrites saved draft work (data loss)
+
+- **Steps:** open the same draft in tabs A and B. Add a line in B and wait for
+  "Saved just now". Without reloading A, add a line there and wait for its
+  autosave. Reload B.
+- **Observed:** B's line is gone. Neither tab showed a warning.
+- **Expected:** a save based on an outdated version is rejected, and the editor
+  tells the user without discarding their text.
+- **Where:** autosave `PUT /api/v1/records/:id/draft`, in
+  `modules/ui/app/components/RecordForm.vue` (`useAutosave`, about line 353).
+  The request body carries no version or last-known `updated_at`.
+- **Suggested fix:** send the last-known version, return 409 on mismatch, and
+  show a conflict message. Check explicit Save as well as autosave.
+- **Not tested:** two different users. Record locking (`useRecordLock.ts`) may
+  cover that case. Collaborative mode was off.
+
+### 2. Records search loses typed characters
+
+- **Steps:** load `/records` fresh and type `zoning` in the search box.
+- **Observed:** only `z` remains, and Enter requests `/search?q=z`. 3 of 3 fresh
+  loads, including with separate keypresses.
+- **Likely cause:** the first character flips `isSearching`, so
+  `RecordSearch.vue` emits `sortChange: relevance`. The handler in
+  `pages/records/index.vue` (about lines 394-401) calls `updateURL()` with
+  `search=z`. The `route.query` watcher (about line 270) then runs
+  `restoreFromURL()` and puts `z` back over the newer input.
+- **Also check:** `pages/records/[type]/index.vue` has a similar `sort-change`
+  handler (not tested).
+- Searching only on Enter is intentional. Keep that.
+
+### 3. Bulleted lists render as numbered lists
+
+- **Steps:** open `/records/bylaw/noise-ordinance`, section 3.2.
+- **Observed:** `-` bullets in the source show as 1, 2.
+- **Cause:** `modules/ui/app/assets/css/main.css` (about line 104) sets
+  `list-style: decimal` on `.prose ul` together with `.prose ol`. Use `disc` for
+  `ul`.
+
+### 4. Raw YAML panel fails when the UI is not opened on localhost
+
+- **Steps:** edit a draft from another machine and open Raw YAML in the sidebar.
+- **Observed:** "Error: Failed to fetch". The request goes to
+  `http://localhost:3000/api/v1/records/:id/frontmatter`.
+- **Likely cause:** `modules/ui/app/composables/useRecordSidebar.ts` (about
+  lines 346-348) uses `civicApiUrl || 'http://localhost:3000'`, so an empty
+  (same origin) value falls back to localhost. Other API calls use the same
+  origin and work.
+
+## Smaller issues (optional)
+
+- Home page "Latest Public Records" includes drafts when signed in. Guests do
+  not see them. `pages/index.vue` requests `/records?limit=5` with no status
+  filter.
+- A saved draft shows "Not saved" after a reload.
+- A body starting with its own `# Title` ends up with the title twice, in the
+  saved draft and the preview (`prependTitleToMarkdown`).
+- Dark mode: the search suggestions dropdown stays white, with near-invisible
+  titles, and the editor's line-number column stays white.
+- The record page heading and breadcrumb show the record ID instead of the
+  title.
+- The list and the record page show different dates: Sep 1, 2026 and Aug 10,
+  2024 for Noise Ordinance.
+- Record list previews show raw Markdown.
+- Geography with no files says "No geography files match your filters".
+- The profile page shows the raw key `common.role`.
+
+## Not tested
+
+Collaborative editor (off on the instance; `NUXT_PUBLIC_REALTIME_ENABLED` is
+opt-in), publishing, attachments, templates, and the other accounts.
+
+## Leftover test data
+
+Unpublished draft "UI TEST" (`record-1798501019708`). The user will delete it;
+do not publish it.
