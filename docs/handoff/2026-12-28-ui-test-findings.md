@@ -529,3 +529,27 @@ passed, 2 failed (the known macOS path failures). The new S6 tests pass.
    publishing. This confirms S1, S4 and S6 together. Waiting for the
    maintainer's go-ahead to use the camera and microphone. Please make sure the
    instance's API runs `6354717b` before then.
+
+## Live recording test (2026-12-29, 15:07)
+
+`record-1798574836824`, about 50 seconds, as `test-clerk`. **S1, S4 and S6 are
+confirmed on the instance.**
+
+| Step                                                        | Result                   |
+| ----------------------------------------------------------- | ------------------------ |
+| Agenda draft, then "Start recording" from its editor        | PASS, same record        |
+| In camera and back to public                                | PASS                     |
+| Agenda edited and saved while recording                     | PASS                     |
+| Draft with a recording: record and video as a guest         | PASS, 404                |
+| Publishing that older draft, which had no recording         | PASS, recording kept     |
+| After publishing: agenda edit, video, transcript, `capture` | PASS, all present        |
+| Published: video and transcript as a guest                  | PASS                     |
+| Published: original recording as a guest                    | PASS, 401                |
+| In camera part (20.9 s to 28.7 s) in the public video       | PASS, blank 17.9 to 33.7 |
+
+Observed: the transcript appeared while the page still said "The recording is
+being prepared". The inset camera shows colour bars, so it has no picture.
+
+Still open: S2 and the UI server restart. A 1.5-hour recording is running as
+`record-1798574933745`; **please do not restart the API or the device until it
+is finished and processed.**
