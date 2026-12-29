@@ -5,8 +5,8 @@ branch (`fix/ui-test-2026-12-28`), one commit per bug, and push. The Mac session
 will pull and retest in the browser. The smaller issues are optional; check with
 the user first.
 
-**Status:** bug 1 is still open. See
-[Retest at `ad962c1d`](#retest-at-ad962c1d-2026-12-28-evening) at the end.
+**Status:** bugs 1-4 are fixed and confirmed in the browser. Follow-ups are in
+[Retest at `ae223f5a`](#retest-at-ae223f5a-2026-12-28-night) at the end.
 
 Tested by hand in Chrome against the VM instance, as guest and as `test-clerk`.
 No code was changed.
@@ -150,10 +150,10 @@ bug 1.
 
 Bug 1 was not skipped. Its fix needs a database change (a version on each
 draft), so it was designed, attacked and reviewed on its own and was not ready
-when bugs 2-4 were pushed. It is now in commit `fix: a stale tab can no longer
-silently overwrite a saved draft`, on this branch, and the running instance has
-it (API rebuilt and restarted; the migration added `version` and
-`last_edit_session` to `record_drafts`).
+when bugs 2-4 were pushed. It is now in commit
+`fix: a stale tab can no longer silently overwrite a saved draft`, on this
+branch, and the running instance has it (API rebuilt and restarted; the
+migration added `version` and `last_edit_session` to `record_drafts`).
 
 What it does, against the five points above:
 
@@ -164,15 +164,55 @@ What it does, against the five points above:
 3. The editor keeps the typed text, stops autosaving and shows a notice with
    "Load the newer version" and "Save mine anyway" (the latter is itself checked
    against the current version, so it cannot overwrite a third save unseen).
-4. Covered by tests for autosave and Save: `tests/ui/components/RecordForm.draft-conflict.test.ts`,
-   `tests/ui/composables/useDraftSync.test.ts`, `tests/api/draft-version-conflict.test.ts`,
+4. Covered by tests for autosave and Save:
+   `tests/ui/components/RecordForm.draft-conflict.test.ts`,
+   `tests/ui/composables/useDraftSync.test.ts`,
+   `tests/api/draft-version-conflict.test.ts`,
    `tests/core/draft-version.test.ts`.
 
 Limits: a tab never conflicts with its own previous save. Saves that send no
 version (CLI, scripts, the collaborative editor, a tab still running the old
 page) behave as before, so reload any tab that was open before the update.
 
-Retest: open the "UI TEST" draft in tabs A and B *after reloading both*, add a
+Retest: open the "UI TEST" draft in tabs A and B _after reloading both_, add a
 line in B and wait for "Saved", then type in A: A should show the conflict
 notice and B's line should still be there after a reload.
 
+## Retest at `ae223f5a` (2026-12-28, night)
+
+Retested by the Mac session in Chrome on the running instance, as `test-clerk`.
+
+### Bug 1: fixed
+
+- Autosave from a stale tab is refused, the typed text stays, and the other
+  tab's line survives a reload.
+- The Save button is refused the same way.
+- "Load the newer version" loads it. "Save mine anyway" saves, and autosave
+  resumes. The other tab then gets the conflict notice on its next edit.
+- Not tested: publishing during a conflict, the "draft no longer exists" case,
+  and two different users.
+
+### Please do before the merge
+
+1. **Restart the UI server on the instance.** The notice shows raw keys
+   (`records.editor.conflictTitle`). The strings are in `en.json` and `fr.json`,
+   but `/_i18n/en/messages.json` still serves a copy without them.
+2. **Conflict notice is too wide.** It runs past the right edge and adds a
+   horizontal scrollbar. Likely cause: `UAlert` is full width and also has
+   `mx-4` (`RecordForm.vue`, about line 692). Try a padded wrapper instead.
+3. **Intermittent failure of the UI test run.** In one of two runs all tests
+   passed but Vitest exited 1: `ReferenceError: document is not defined`, from
+   the `setTimeout` in `scrollToTop` (`pages/records/[type]/index.vue`, about
+   line 332) firing after `records-search-typing.test.ts` was torn down. Clear
+   the timer on unmount, or wait for it in the test.
+
+### Update at `d07f6b52`: the optional items are fixed
+
+Confirmed in the browser: the title is no longer doubled (a stored duplicate
+goes away on the next save), a reloaded draft shows "Saved", Enter keeps the
+suggestions closed, and the home page has matching dates and a dark suggestions
+dropdown. On the Mac: UI tests 714 passed, 1 todo; typecheck clean. The three
+items above are still open at this commit.
+
+New, optional: the Drafts page (`/records/drafts`) still previews raw Markdown.
+The records list no longer does since `a9b1646b`.
