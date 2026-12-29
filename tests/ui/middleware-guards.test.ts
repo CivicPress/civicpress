@@ -11,9 +11,10 @@ import { denyAccess } from '../../modules/ui/app/utils/denyAccess';
 vi.stubGlobal('denyAccess', denyAccess);
 // The app's translator, switchable per test.
 let translations: Record<string, string> = {};
-vi.stubGlobal('useNuxtApp', () => ({
+const withTranslator = () => ({
   $i18n: { t: (key: string) => translations[key] ?? key },
-}));
+});
+vi.stubGlobal('useNuxtApp', withTranslator);
 vi.stubGlobal('navigateTo', (path: string) => path);
 // Ensure shim is present before dynamic imports use it
 // @ts-ignore
@@ -25,6 +26,10 @@ globalThis.useAuthStore = useAuthStore;
 describe('Route middleware guards', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
+    // One test takes the translator away; the next one, in whatever order
+    // `--sequence.shuffle` picks, gets it back.
+    translations = {};
+    vi.stubGlobal('useNuxtApp', withTranslator);
   });
 
   it('require-users-manage redirects when missing permission', async () => {
