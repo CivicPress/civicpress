@@ -1,5 +1,5 @@
-@import "tailwindcss";
-@import "@nuxt/ui";
+@import 'tailwindcss';
+@import '@nuxt/ui';
 
 /* Prevent iOS Safari auto-zoom on input focus */
 /* iOS Safari automatically zooms inputs when font-size < 16px */
@@ -101,11 +101,21 @@ body {
   margin-top: 0.5rem;
   margin-bottom: 0.5rem;
   padding-left: 1.5rem;
-  list-style: decimal;
+}
+
+/* Tailwind's reset strips list markers. Each kind of list sets its own, on the
+   list itself, so a list nested inside the other kind still shows its own. */
+.markdown-content .prose ul {
+  list-style: disc;
 }
 
 .markdown-content .prose ol {
   list-style: decimal;
+}
+
+/* Task lists ("- [ ] item"): the checkbox stands in for the bullet. */
+.markdown-content .prose ul > li:has(> input[type='checkbox']) {
+  list-style: none;
 }
 
 .markdown-content .prose li {
@@ -119,7 +129,7 @@ body {
   margin: 1rem 0;
   font-style: italic;
   color: #6b7280;
-} 
+}
 
 @layer components {
   .markdown-content ol {
@@ -148,4 +158,4 @@ body {
     border-color: theme('colors.gray.200');
     border-top-width: 1px;
   }
-} 
+}
