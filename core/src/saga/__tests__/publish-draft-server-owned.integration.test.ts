@@ -639,6 +639,45 @@ describe('PublishDraftSaga keeps server-owned record fields', () => {
     expect(s.file).toContain('public_file: late-public');
   });
 
+  it('a guarded user update does not revert a transcript write-back that landed after its read', async () => {
+    await publishedSession();
+    await serverWrites();
+    // The transcription write-back does not take capture:<id>; model it
+    // landing between updateRecordFromUserInput's read and its updateRecord.
+    const original = rm.updateRecord.bind(rm);
+    let raced = false;
+    rm.updateRecord = (async (id, request, u) => {
+      if (!raced) {
+        raced = true;
+        await original(
+          id,
+          {
+            metadata: {
+              transcript_status: 'reviewed',
+              topics: [{ title: 'Late' }],
+            },
+          },
+          u
+        );
+      }
+      return original(id, request, u);
+    }) as typeof rm.updateRecord;
+    try {
+      await rm.updateRecordFromUserInput(
+        ID,
+        { metadata: { tags: ['edited'] } },
+        user
+      );
+    } finally {
+      rm.updateRecord = original;
+    }
+    const s = await stored();
+    expect(raced).toBe(true);
+    expect(s.metadata.tags).toEqual(['edited']);
+    expect(s.metadata.transcript_status).toBe('reviewed');
+    expect(s.metadata.topics).toEqual([{ title: 'Late' }]);
+  });
+
   it('internal writers stay unguarded: mergeCapture and the transcription write-back still write server-owned fields', async () => {
     await publishedSession();
     await serverWrites();

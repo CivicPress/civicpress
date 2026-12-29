@@ -141,8 +141,10 @@ export class RecordsListing {
     }
 
     // Update record with new status. Only the status keys: updateRecord
-    // merges metadata shallowly, and re-sending the snapshot read above would
-    // revert a capture/transcript write that landed since.
+    // merges metadata shallowly, and the guard (guardServerOwnedFieldsOnUpdate)
+    // passes on only the keys a request sends, so every other key keeps its
+    // CURRENT stored value — a capture/transcript write that landed since the
+    // read above is not reverted.
     const request: UpdateRecordRequest = {
       status: newStatus,
       metadata: {

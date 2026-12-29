@@ -152,7 +152,12 @@ status change `POST /api/v1/records/:id/status` — goes through
   absent), and an assigned `document_number`; a request may set
   `document_number` only while the record has none. `topics` and
   `minutes_status` follow the request when it sends the key. Other keys under
-  `media` follow the request, as the shallow merge always did.
+  `media` follow the request, as the shallow merge always did. Only the keys the
+  request sends are written: every other key keeps its current stored value, so
+  a write by an unlocked internal writer (the transcription write-back) that
+  lands while the update runs is not reverted. A request that sends `media` is
+  the exception for `media.transcript*`: those come back from the record as it
+  was read.
 - `attachedFiles`, when sent, replaces the list, except that the attachment
   `capture.public_file` names is re-appended. Not sending `metadata` or
   `attachedFiles` leaves them untouched.

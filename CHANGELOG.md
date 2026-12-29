@@ -322,10 +322,12 @@ database guarantee rather than a convention.
   the ignored values dropped silently. It also reads and writes under the
   `capture:<id>` lock the capture writers take, so a capture write landing
   mid-update is no longer reverted; a lock that stays busy past the acquire
-  budget answers `409 SAGA_LOCK_ERROR`. `POST /records/:id/status` now writes
-  only its status keys instead of re-sending the whole metadata it read, for the
-  same reason. Internal writers (BroadcastBox, transcription, file sync) are
-  unchanged. See docs/specs/records.md "Server-owned fields".
+  budget answers `409 SAGA_LOCK_ERROR`. The update writes only the metadata keys
+  the request sends, and `POST /records/:id/status` only its status keys instead
+  of re-sending the whole metadata it read, so a transcript write-back landing
+  mid-update is not reverted either. Internal writers (BroadcastBox,
+  transcription, file sync) are unchanged. See docs/specs/records.md
+  "Server-owned fields".
 
 - **Publishing a draft keeps the transcript's draft minutes the draft never
   saw.** The transcription service seeds `topics` and `minutes_status: draft`

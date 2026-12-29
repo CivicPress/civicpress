@@ -243,9 +243,16 @@ export function keepServerOwnedFields(
  * merges metadata and replaces attachedFiles wholesale, so:
  *
  * - `incoming.metadata` undefined stays undefined (keep every key). Else the
- *   result is the full merged metadata (`{...record, ...incoming}`) with the
- *   rules applied — a full object, so restoring `media.transcript` cannot
- *   replace the record's other `media` keys.
+ *   rules are applied to the merged metadata (`{...record, ...incoming}`)
+ *   and ONLY the top-level keys the request sent are returned, so the
+ *   shallow merge leaves every other key at its CURRENT stored value — not
+ *   at the value `existing` held, which a writer that landed since (e.g. the
+ *   transcription write-back) may have changed. A sent key whose whole value
+ *   the record keeps (`capture`, `transcript_status`, an assigned
+ *   `document_number`) or that the rules strip is dropped for the same
+ *   reason. A sent parent of a server-owned path (`media`) is returned with
+ *   the record's server-owned values restored in it, so the merge cannot
+ *   lose `media.transcript`.
  * - `incoming.attachedFiles` undefined stays undefined (keep the list). Else
  *   it is the request's list plus any attachment the kept metadata's
  *   SERVER_OWNED_ATTACHMENT_REFERENCES name (the public recording).
@@ -257,18 +264,30 @@ export function guardServerOwnedFieldsOnUpdate(
   const recordMeta = parse(existing.metadata);
   const baseMeta: Obj = isObj(recordMeta) ? recordMeta : {};
 
+  let merged: Obj | undefined;
   let metadata: Obj | undefined;
   if (isObj(incoming.metadata)) {
-    metadata = keepServerOwnedFields(existing, {
+    merged = keepServerOwnedFields(existing, {
       metadata: { ...baseMeta, ...incoming.metadata },
       attachedFiles: [],
     }).metadata;
+    // Top-level keys whose whole value is the record's while it holds one.
+    const recordOwned = new Set(
+      [...SERVER_OWNED_METADATA_PATHS, ...RECORD_KEPT_METADATA_PATHS].filter(
+        (p) => !p.includes('.') && baseMeta[p] !== undefined
+      )
+    );
+    metadata = {};
+    for (const key of Object.keys(incoming.metadata)) {
+      if (recordOwned.has(key) || !(key in merged)) continue;
+      metadata[key] = merged[key];
+    }
   }
 
   let attachedFiles: Attachment[] | undefined;
   if (Array.isArray(incoming.attachedFiles)) {
     attachedFiles = keepServerOwnedFields(existing, {
-      metadata: metadata ?? baseMeta,
+      metadata: merged ?? baseMeta,
       attachedFiles: incoming.attachedFiles,
     }).attachedFiles;
   }

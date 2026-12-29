@@ -270,8 +270,9 @@ describe('guardServerOwnedFieldsOnUpdate (PUT /records/:id, a partial update)', 
         tags: ['edited'],
       },
     });
+    // Only the keys the request sent: capture and transcript_status are the
+    // record's whole value, so they are dropped (the stored value stays).
     expect(out.metadata).toEqual({
-      ...recordMeta,
       tags: ['edited'],
       // The request's media replaces the record's (a shallow merge) except
       // the server-owned keys, which come back from the record.
@@ -283,12 +284,14 @@ describe('guardServerOwnedFieldsOnUpdate (PUT /records/:id, a partial update)', 
     });
   });
 
-  it('a request without media keeps all of the record media (no sibling key lost)', () => {
+  it('returns only the keys the request sent, so a write since the read is not reverted', () => {
+    // updateRecord shallow-merges over the CURRENT row: a key not sent keeps
+    // whatever a worker (the transcription write-back) stored after `record`
+    // was read; re-sending the snapshot would put the old value back.
     const out = guardServerOwnedFieldsOnUpdate(record, {
       metadata: { tags: ['edited'] },
     });
-    expect(out.metadata?.media).toEqual(recordMeta.media);
-    expect(out.metadata?.tags).toEqual(['edited']);
+    expect(out.metadata).toEqual({ tags: ['edited'] });
   });
 
   it('strips a capture the request adds to a record that has none', () => {
@@ -302,15 +305,17 @@ describe('guardServerOwnedFieldsOnUpdate (PUT /records/:id, a partial update)', 
         },
       }
     );
-    expect(out.metadata).toEqual({ tags: ['x'] });
+    // All three stripped, none sent back: the stored row keeps none.
+    expect(out.metadata).toEqual({});
   });
 
   it("keeps the record's document_number, and accepts one while the record has none", () => {
+    // The record holds one: dropped, so the stored number stays.
     expect(
       guardServerOwnedFieldsOnUpdate(record, {
         metadata: { document_number: 'X-1' },
-      }).metadata?.document_number
-    ).toBe('BL-2026-001');
+      }).metadata
+    ).toEqual({});
     expect(
       guardServerOwnedFieldsOnUpdate(
         { metadata: { tags: [] } },
@@ -323,8 +328,9 @@ describe('guardServerOwnedFieldsOnUpdate (PUT /records/:id, a partial update)', 
     const kept = guardServerOwnedFieldsOnUpdate(record, {
       metadata: { tags: ['e'] },
     }).metadata;
-    expect(kept?.topics).toEqual([{ title: 'Seeded' }]);
-    expect(kept?.minutes_status).toBe('draft');
+    // Not sent: not returned, so the stored value stays.
+    expect(kept).not.toHaveProperty('topics');
+    expect(kept).not.toHaveProperty('minutes_status');
     const cleared = guardServerOwnedFieldsOnUpdate(record, {
       metadata: { topics: [], minutes_status: null },
     }).metadata;
@@ -373,7 +379,7 @@ describe('guardServerOwnedFieldsOnUpdate (PUT /records/:id, a partial update)', 
       metadata: { capture: { public_file: null } },
       attachedFiles: [],
     });
-    expect(out.metadata?.capture).toEqual(recordMeta.capture);
+    expect(out.metadata).toEqual({});
     expect(ids(out.attachedFiles)).toEqual(['pub']);
   });
 
@@ -387,7 +393,7 @@ describe('guardServerOwnedFieldsOnUpdate (PUT /records/:id, a partial update)', 
       },
       { ...incoming, attachedFiles: [] }
     );
-    expect(out.metadata?.capture).toEqual(recordMeta.capture);
+    expect(out.metadata).toEqual({});
     expect(ids(out.attachedFiles)).toEqual(['pub']);
     expect(JSON.stringify(recordMeta)).toBe(before);
     expect(incoming.metadata.capture).toEqual({ av_file: 'x' });
