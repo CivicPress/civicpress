@@ -5,6 +5,7 @@ import DeviceSourcesDialog from './_components/DeviceSourcesDialog.vue';
 // this file below would otherwise suppress the auto-import of useBroadcastBox.
 import {
   useBroadcastBox,
+  pipCameraId,
   type BroadcastDevice,
   type BroadcastSession,
   type CaptureSource,
@@ -152,9 +153,14 @@ const onSourcesSaved = (confirmed: {
       pick(d.capabilities?.audioSourceObjects, confirmed.audio) ??
       d.activeSources?.audio,
   };
-  d.pipConfig = confirmed.pip
-    ? { configured: true, ...confirmed.pip }
-    : { ...d.pipConfig, configured: false };
+  // A new layout replaces the stored one; moving the camera off 'pip' turns
+  // the layout off. A save that left the camera alone (microphone only)
+  // keeps the layout the device already has.
+  if (confirmed.pip) {
+    d.pipConfig = { configured: true, ...confirmed.pip };
+  } else if (confirmed.video && confirmed.video !== 'pip') {
+    d.pipConfig = { ...d.pipConfig, configured: false };
+  }
 };
 // A device that was revoked or retired is history: nothing to point a
 // camera at, nothing to rename.
@@ -169,12 +175,13 @@ const sourcesSummary = (d: BroadcastDevice) => {
   const byId = (id: string | null | undefined) =>
     d.capabilities?.videoSourceObjects?.find((s) => s.identifier === id) ??
     (id ? { identifier: id } : null);
-  const pip = d.pipConfig;
+  const main = pipCameraId(d.pipConfig?.mainSource);
+  const inset = pipCameraId(d.pipConfig?.pipSource);
   const video =
-    pip?.configured && pip.mainSource && pip.pipSource
+    d.pipConfig?.configured && main && inset
       ? t('settings.broadcastBox.sources.rowPip', {
-          main: sourceName(byId(pip.mainSource)),
-          inset: sourceName(byId(pip.pipSource)),
+          main: sourceName(byId(main)),
+          inset: sourceName(byId(inset)),
         })
       : sourceName(d.activeSources?.video);
   return [video, sourceName(d.activeSources?.audio)]

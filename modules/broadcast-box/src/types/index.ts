@@ -407,10 +407,11 @@ export interface PiPConfiguration {
     | 'bottom_left'
     | 'bottom_right'
     | 'center';
-  size: {
-    width: number; // PiP window width in pixels
-    height: number; // PiP window height in pixels
-  };
+  /**
+   * Inset size as a fraction of the frame, as the box reports it and as
+   * set_pip takes it (`pipSize`, 0.1-0.9). Not pixels.
+   */
+  size: number;
 }
 
 /**

@@ -35,12 +35,17 @@ export interface BroadcastDevice {
     audioSourceObjects?: CaptureSource[];
     pipSupported?: boolean;
   };
-  /** The picture-in-picture layout the appliance last reported. */
+  /**
+   * The picture-in-picture layout the appliance last reported. The server
+   * stores each camera as a source object; right after a save this page holds
+   * the identifiers it sent. Read a camera with `pipCameraId`.
+   */
   pipConfig?: {
     configured?: boolean;
-    mainSource?: string | null;
-    pipSource?: string | null;
+    mainSource?: string | CaptureSource | null;
+    pipSource?: string | CaptureSource | null;
     position?: PipPosition;
+    /** Inset width as a fraction of the picture, as the appliance reports it. */
     size?: number;
   };
   /** What it is set to record from, as last reported by the appliance. */
@@ -48,6 +53,15 @@ export interface BroadcastDevice {
     video?: CaptureSource | null;
     audio?: CaptureSource | null;
   };
+}
+
+/** The identifier of one camera of a stored picture-in-picture layout. */
+export function pipCameraId(
+  camera: string | CaptureSource | null | undefined
+): string | undefined {
+  if (typeof camera === 'string') return camera || undefined;
+  const id = camera?.identifier;
+  return typeof id === 'string' && id ? id : undefined;
 }
 
 export type PipPosition =
