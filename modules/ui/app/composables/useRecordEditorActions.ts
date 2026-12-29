@@ -447,6 +447,8 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
         });
 
         form.status = 'draft';
+        // The Status field's options are built from the saved status.
+        if (deps.savedStatus) deps.savedStatus.value = 'draft';
         isDraft.value = true;
 
         // Start autosave after unpublishing (now it's a draft)
@@ -463,6 +465,7 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
             if (refreshResponse?.success && refreshResponse?.data) {
               const data = refreshResponse.data;
               form.status = data.status;
+              if (deps.savedStatus) deps.savedStatus.value = data.status;
               emit('saved', data);
             }
           } catch (err) {
@@ -501,6 +504,7 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
         });
 
         form.status = 'archived';
+        if (deps.savedStatus) deps.savedStatus.value = 'archived';
 
         // Refresh record data
         if (props.isEditing && form.id) {
@@ -511,6 +515,7 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
             if (refreshResponse?.success && refreshResponse?.data) {
               const data = refreshResponse.data;
               form.status = data.status;
+              if (deps.savedStatus) deps.savedStatus.value = data.status;
               emit('saved', data);
             }
           } catch (err) {
