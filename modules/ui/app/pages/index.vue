@@ -157,11 +157,15 @@ const fetchOrganizationInfo = async () => {
   }
 };
 
-// Fetch recent records (public)
+// Fetch the latest PUBLIC records. `public=true` asks the API for the list an
+// anonymous reader gets. Without it the answer depends on who is signed in: a
+// clerk or an admin was sent every status they may see, drafts included, under
+// a heading that says "public". Which statuses are public is the instance's
+// configuration and the API applies it — no status names here.
 const fetchRecentRecords = async () => {
   try {
     const response = (await $civicApi(
-      '/api/v1/records?limit=5'
+      '/api/v1/records?limit=5&public=true'
     )) as ApiResponse<{ records?: unknown[] }>;
     if (response.success) {
       recentRecords.value = (response.data.records ||
