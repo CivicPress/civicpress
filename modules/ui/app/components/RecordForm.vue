@@ -160,7 +160,11 @@ const recordLock = useRecordLock({
     console.warn('Record lock:', error.message);
   },
 });
+// Set on unmount: the record loads over several awaits, and a lock taken
+// after the editor is gone would be renewed every 30 s by nobody's form.
+let unmounted = false;
 const startLock = () => {
+  if (unmounted) return;
   if (props.isEditing && form.id && !props.collaborativeMode) {
     void recordLock.start();
   }
@@ -662,6 +666,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  unmounted = true;
   if (import.meta.client) {
     document.removeEventListener('mousemove', handleResize);
     document.removeEventListener('mouseup', stopResize);

@@ -228,6 +228,44 @@ describe('useRecordLock', () => {
     expect(calls('DELETE')).toHaveLength(1);
   });
 
+  it('release waits for a renewal still in flight before the DELETE', async () => {
+    // A renewal the server handles after the DELETE would re-create the lock
+    // (30 min) for a tab that has left the editor.
+    const order: string[] = [];
+    let resolveRenewal: ((v: unknown) => void) | null = null;
+    let posts = 0;
+    server({
+      post: () => {
+        posts += 1;
+        const answer = {
+          success: true,
+          data: { locked: true, heldByMe: true },
+        };
+        if (posts === 1) return answer;
+        return new Promise((r) => {
+          resolveRenewal = (v) => {
+            order.push('renewal');
+            r(v);
+          };
+        });
+      },
+      del: () => {
+        order.push('delete');
+        return { success: true, data: { locked: false } };
+      },
+    });
+    const lock = useRecordLock({ recordId: 'r1' });
+    await lock.acquireLock();
+    const renewing = lock.refreshLock();
+    const released = lock.releaseLock();
+    await Promise.resolve();
+    expect(calls('DELETE')).toHaveLength(0);
+    resolveRenewal!({ success: true, data: { locked: true, heldByMe: true } });
+    await renewing;
+    await released;
+    expect(order).toEqual(['renewal', 'delete']);
+  });
+
   it('reads the record id lazily from a getter', async () => {
     let id = '';
     server({

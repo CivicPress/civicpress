@@ -90,7 +90,7 @@ export function useRecordLock(options: UseRecordLockOptions) {
   // Only the newest answer may set lockInfo: a slow GET must not overwrite
   // a later successful acquire.
   let generation = 0;
-  let pendingAcquire: Promise<boolean> | null = null;
+  let pendingPost: Promise<boolean> | null = null;
   // The server may hold a lock for us (a POST succeeded and no DELETE since).
   let serverMayHoldMine = false;
 
@@ -210,20 +210,23 @@ export function useRecordLock(options: UseRecordLockOptions) {
     }
   };
 
-  const acquireLock = (): Promise<boolean> => {
-    const p = postLock(true);
-    pendingAcquire = p;
+  // Every lock POST in flight — acquire AND renewal: releaseLock waits for
+  // it, or a renewal the server handles after the DELETE re-creates the lock.
+  const trackPost = (p: Promise<boolean>): Promise<boolean> => {
+    pendingPost = p;
     void p.finally(() => {
-      if (pendingAcquire === p) pendingAcquire = null;
+      if (pendingPost === p) pendingPost = null;
     });
     return p;
   };
 
+  const acquireLock = (): Promise<boolean> => trackPost(postLock(true));
+
   const releaseLock = async () => {
     const id = resolveId();
     if (!id) return;
-    // An acquire still in flight may yet take the lock: wait for it.
-    if (pendingAcquire) await pendingAcquire.catch(() => false);
+    // A POST still in flight (acquire or renewal) may yet take the lock.
+    if (pendingPost) await pendingPost.catch(() => false);
     if (!serverMayHoldMine && !lockInfo.value.heldByMe) return;
     ++generation;
     try {
@@ -258,7 +261,7 @@ export function useRecordLock(options: UseRecordLockOptions) {
   /** Renew the lock. Only ever for a lock this user holds. */
   const refreshLock = async () => {
     if (!resolveId() || !lockInfo.value.heldByMe) return;
-    await postLock(false);
+    await trackPost(postLock(false));
   };
 
   const tick = async () => {

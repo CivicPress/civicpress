@@ -302,3 +302,26 @@ describe('RecordForm: edit lock', () => {
     expect(lockMode.last.start).not.toHaveBeenCalled();
   });
 });
+
+describe('RecordForm lock: leaving while the record still loads', () => {
+  it('takes no lock once the editor is gone', async () => {
+    let resolveLoad!: (v: unknown) => void;
+    const server = fakeServer();
+    const base = civicApiMock.getMockImplementation()!;
+    civicApiMock.mockImplementation(async (url: string, opts: any = {}) => {
+      if (url.endsWith('?edit=true')) {
+        return new Promise((r) => (resolveLoad = r));
+      }
+      return base(url, opts);
+    });
+    const w = mountForm();
+    await flushPromises();
+    expect(resolveLoad).toBeTypeOf('function');
+    w.unmount();
+    resolveLoad({ success: true, data: { ...draftRecord } });
+    await flushPromises();
+    await flushPromises();
+    expect(lockMode.last.start).not.toHaveBeenCalled();
+    expect(server.lockCalls).not.toContain('POST');
+  });
+});
