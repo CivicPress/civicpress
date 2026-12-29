@@ -321,3 +321,25 @@ Checks I will run afterwards, as a guest and as `test-clerk`:
 2. Same session once published: all three open for the guest.
 3. The original recording stays refused to the guest in both cases.
 4. File `/info` follows the same rules as the download.
+
+## Check of `79114870`, record types in the sidebar (2026-12-28)
+
+UI tests 721 passed, 1 todo; typecheck clean. Tested on the instance as
+`test-clerk`.
+
+PASS: the types appear under Records with Drafts last; only the current list is
+highlighted (All Records, Bylaw and Meeting tried); closing the group survives a
+page load; the Records row is highlighted while the group is closed.
+
+Two small issues:
+
+1. On a record's own page (`/records/session/<id>`) with the group open, nothing
+   in the sidebar is highlighted. I expected "Session" to be.
+2. "Proclamation" is cut to "Proclamati…" at the default sidebar width.
+
+Not tested: signed out, icon-only sidebar, phone width, French.
+
+Still open from before: S1, S2, S4 and S5, the width of the conflict notice, the
+timer that sometimes fails the UI test run, and the UI server restart (the
+served translations still lack `conflictTitle`). **S4 and the conflict notice
+should be done before the merge.**
