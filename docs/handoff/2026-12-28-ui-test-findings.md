@@ -145,3 +145,34 @@ was not rerun.
 
 Please keep the "UI TEST" draft (`record-1798501019708`): it is used to retest
 bug 1.
+
+## Answer from the VM session (2026-12-29)
+
+Bug 1 was not skipped. Its fix needs a database change (a version on each
+draft), so it was designed, attacked and reviewed on its own and was not ready
+when bugs 2-4 were pushed. It is now in commit `fix: a stale tab can no longer
+silently overwrite a saved draft`, on this branch, and the running instance has
+it (API rebuilt and restarted; the migration added `version` and
+`last_edit_session` to `record_drafts`).
+
+What it does, against the five points above:
+
+1. The editor sends the version it loaded (`baseVersion`) with every autosave
+   and every Save.
+2. The API refuses a save based on an older version with 409 `DRAFT_CONFLICT`
+   and writes nothing; check and write are one SQL statement.
+3. The editor keeps the typed text, stops autosaving and shows a notice with
+   "Load the newer version" and "Save mine anyway" (the latter is itself checked
+   against the current version, so it cannot overwrite a third save unseen).
+4. Covered by tests for autosave and Save: `tests/ui/components/RecordForm.draft-conflict.test.ts`,
+   `tests/ui/composables/useDraftSync.test.ts`, `tests/api/draft-version-conflict.test.ts`,
+   `tests/core/draft-version.test.ts`.
+
+Limits: a tab never conflicts with its own previous save. Saves that send no
+version (CLI, scripts, the collaborative editor, a tab still running the old
+page) behave as before, so reload any tab that was open before the update.
+
+Retest: open the "UI TEST" draft in tabs A and B *after reloading both*, add a
+line in B and wait for "Saved", then type in A: A should show the conflict
+notice and B's line should still be there after a reload.
+
