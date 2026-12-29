@@ -463,3 +463,48 @@ this before the merge.**
 3. S2 on older configurations.
 4. UI server restart: the served translations still lack `conflictTitle`.
 5. One real recording into an agenda, which I can combine with the S4 checks.
+
+## Retest at `1f26a892`, S4 (2026-12-29, 01:00)
+
+**S4 is fixed on the instance**, tested on sessions that were already there. No
+new recording was made. File ids were taken from the pages or requests as
+`test-clerk`, so a 404 is not caused by a wrong id.
+
+| File                                    | Guest | `test-clerk`  |
+| --------------------------------------- | ----- | ------------- |
+| Draft session: video                    | 404   | opens         |
+| Draft session: transcript               | 404   | opens         |
+| Agenda draft: attached photo            | 404   | not opened    |
+| Published session: video and transcript | opens | not rechecked |
+| Published session: original recording   | 401   | not checked   |
+
+`/info` follows the same rules, a byte range request on the draft video and
+photo is refused too, and so is a bad token on the draft transcript. Listing the
+`recordings`, `transcripts`, `attachments` and `sessions` folders gives a
+guest 401. Only one session is published on the instance, and its files open.
+
+Not tested: a self-registered account with the `public` role, archived records,
+and one session followed through recording, draft and publication.
+
+I read the access check and found nothing wrong with it.
+
+**On the Mac.** Build and typecheck clean; UI tests 777 passed, 1 todo. Server:
+2,476 passed, 4 failed. Two are the known macOS path failures. The other two
+passed when I reran their files (36 of 36), and are worth adding to the known
+intermittent ones:
+
+- `password-recovery.test.ts`, "rejects an invalid notification id"
+- `security-features.test.ts`, "should allow admin to cancel any email change"
+
+**New, minor (S7).** The draft session "Status visibility check" from 2026-12-12
+still shows "The transcript is being prepared", with a spinner. After 17 days it
+probably never will be. The page should give up at some point and say there is
+no transcript.
+
+### Still open before the merge
+
+1. S6, publishing an agenda edited during the meeting can drop the recording.
+2. S2, the publish dialog contradicts the server on this instance.
+3. UI server restart: the served translations still lack `conflictTitle`.
+4. One real recording into an agenda, through to publication. Waiting for the
+   maintainer's go-ahead to use the camera and microphone.
