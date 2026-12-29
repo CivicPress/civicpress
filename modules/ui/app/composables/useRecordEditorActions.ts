@@ -6,7 +6,10 @@ import type {
 } from '~/types/api-responses';
 import type { useAutosave } from '~/composables/useAutosave';
 import type { useRecordLock } from '~/composables/useRecordLock';
-import { useDraftSync } from '~/composables/useDraftSync';
+import {
+  useDraftSync,
+  statusTransitionRefusal,
+} from '~/composables/useDraftSync';
 import type { DraftSave, DraftSync } from '~/composables/useDraftSync';
 import {
   extractTitleFromMarkdown,
@@ -89,6 +92,17 @@ export interface UseRecordEditorActionsDeps {
    * it, saves carry no version and behave as before.
    */
   draftSync?: DraftSync;
+  /**
+   * The status the server holds (S2). Optional: kept in step after a save
+   * when given.
+   */
+  savedStatus?: Ref<string>;
+  /**
+   * A save was refused with 403 INVALID_STATUS_TRANSITION: show the reason
+   * and put the Status field back. Optional: without it the refusal is a
+   * plain "Save failed".
+   */
+  revertRefusedStatus?: (reason: string) => void;
 }
 
 /**
@@ -143,6 +157,9 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
           body: save.body,
         })) as ApiResponse<RecordResponse>;
         save.done(response?.data);
+        if (deps.savedStatus && typeof save.body.status === 'string') {
+          deps.savedStatus.value = save.body.status;
+        }
       } else {
         // Create new draft
         const response = (await $civicApi('/api/v1/records', {
@@ -223,6 +240,7 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
             // Update form with the latest data from the server
             form.type = data.type;
             form.status = data.status; // Legal status (stored in YAML + DB)
+            if (deps.savedStatus) deps.savedStatus.value = data.status;
             // Preserve workflowState if API returns a valid value, otherwise keep current form value
             // This prevents resetting to 'draft' if the API returns null/undefined
             if (
@@ -288,6 +306,12 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
           description: t('records.editor.conflictUseNotice'),
           color: 'warning',
         });
+        return;
+      }
+      const refusal = statusTransitionRefusal(err);
+      if (refusal !== null && deps.revertRefusedStatus) {
+        deps.revertRefusedStatus(refusal);
+        autosaveStatus.value = 'idle';
         return;
       }
       toast.add({

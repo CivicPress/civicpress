@@ -43,6 +43,10 @@ interface Props {
   metadata?: Record<string, any>;
   disabled?: boolean;
   isEditing?: boolean;
+  /** The status the server holds (see useRecordSidebar). */
+  savedStatus?: string;
+  /** The moves GET /transitions lists from the saved status. */
+  allowedTransitions?: string[];
 }
 
 const props = withDefaults(defineProps<Props>(), {

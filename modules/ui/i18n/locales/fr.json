@@ -545,6 +545,8 @@
       "conflictSaveMine": "Enregistrer la mienne quand même",
       "conflictSaveMineAsNew": "Enregistrer la mienne comme nouveau brouillon",
       "conflictUseNotice": "Vos modifications n’ont pas été enregistrées. Utilisez les boutons de l’avis affiché au-dessus de l’éditeur pour choisir la suite.",
+      "statusRefusedTitle": "Statut rétabli",
+      "statusRefused": "{reason} Le champ Statut est revenu à {status}.",
       "conflictPublishBlockedTitle": "Non publié",
       "conflictPublishBlocked": "Choisissez d’abord, dans l’avis affiché au-dessus de l’éditeur, de charger l’autre version ou d’enregistrer la vôtre. Vous pourrez ensuite publier.",
       "conflictLoadFailed": "L’autre version n’a pas pu être chargée. Votre texte n’a pas été modifié.",

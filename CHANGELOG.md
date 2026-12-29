@@ -86,6 +86,11 @@ database guarantee rather than a convention.
   `civic doctor` reports the missing transition with the edges to add, and
   validating the file returns it as a warning.
 
+  In the editor, the **Status field** now offers only the saved status plus the
+  moves `/transitions` lists from it (a new record: its initial status), so it
+  can no longer pick what the server refuses; a save refused with
+  `INVALID_STATUS_TRANSITION` shows the reason and puts the field back.
+
   Setting **`expired`** by hand now needs a transition into it too (none ships;
   e.g. `published: [archived, expired]` plus the grant). Nothing in CivicPress
   sets `expired` itself.

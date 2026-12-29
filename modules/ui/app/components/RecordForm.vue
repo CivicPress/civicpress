@@ -14,7 +14,10 @@ import {
   prependTitleToMarkdown,
 } from '~/composables/recordMarkdown';
 import { useRecordEditorActions } from '~/composables/useRecordEditorActions';
-import { useDraftSync } from '~/composables/useDraftSync';
+import {
+  useDraftSync,
+  statusTransitionRefusal,
+} from '~/composables/useDraftSync';
 
 // Props
 interface Props {
@@ -113,6 +116,9 @@ const previewWidth = ref(
 );
 const isResizing = ref(false);
 const allowedTransitions = ref<string[]>([]);
+// The status the server holds; the Status field offers it plus
+// allowedTransitions. A new record: its initial status.
+const savedStatus = ref<string>(form.status);
 const isDraft = ref(false);
 const hasUnpublishedChanges = ref(false); // Track if there's an unpublished draft for a published record
 const showSidebar = ref(false);
@@ -203,8 +209,10 @@ const initializeLock = () => {
 };
 
 // Fetch allowed transitions
+let transitionsFetched = false;
 const fetchAllowedTransitions = async () => {
   if (!props.isEditing || !props.record?.id) return;
+  transitionsFetched = true;
 
   try {
     const response = (await $civicApi(
@@ -233,6 +241,7 @@ const applyServerRecord = (data: any) => {
   form.id = data.id;
   form.type = data.type;
   form.status = data.status; // Legal status (stored in YAML + DB)
+  savedStatus.value = data.status;
   // Initialize workflowState from API, default to 'draft' only if not provided
   form.workflowState =
     data.workflowState !== undefined && data.workflowState !== null
@@ -333,6 +342,7 @@ onMounted(async () => {
         form.id = r.id;
         form.type = r.type;
         form.status = r.status; // Legal status (stored in YAML + DB)
+        savedStatus.value = r.status;
         // Initialize workflowState from props, default to 'draft' only if not provided
         form.workflowState =
           r.workflowState !== undefined && r.workflowState !== null
@@ -428,6 +438,9 @@ const autosave = useAutosave(form, {
         body: save.body,
       })) as ApiResponse;
       save.done(response?.data);
+      if (typeof save.body.status === 'string') {
+        savedStatus.value = save.body.status;
+      }
 
       // Changed while the save was in flight: not saved yet.
       if (props.collaborativeMode || draftSync.isClean()) {
@@ -451,6 +464,16 @@ const autosave = useAutosave(form, {
         autosaveStatus.value = draftSync.conflict.value ? 'error' : 'idle';
         return;
       }
+      // The role may not move the record to that status: say why and put
+      // the field back. The change to the form re-triggers autosave, which
+      // saves everything else; retrying the refused status would not help.
+      const refusal = statusTransitionRefusal(err);
+      if (refusal !== null) {
+        revertRefusedStatus(refusal);
+        autosaveStatus.value = 'idle';
+        unsavedSinceSaved = true;
+        return;
+      }
       autosaveStatus.value = 'error';
       throw err;
     }
@@ -463,6 +486,25 @@ const autosave = useAutosave(form, {
 const startAutosave = () => {
   autosave.start();
 };
+
+// A save was refused with 403 INVALID_STATUS_TRANSITION.
+const revertRefusedStatus = (reason: string) => {
+  form.status = savedStatus.value;
+  toast.add({
+    title: t('records.editor.statusRefusedTitle'),
+    description: t('records.editor.statusRefused', {
+      reason,
+      status: savedStatus.value,
+    }),
+    color: 'warning',
+  });
+};
+
+// The moves on offer depend on the saved status: ask again when a save or a
+// reload changes it (the first load asks by itself).
+watch(savedStatus, () => {
+  if (transitionsFetched) void fetchAllowedTransitions();
+});
 
 // Editor blur → immediate save flush. In collaborative mode this is the
 // primary client-side backstop (the change-driven autosave watcher is off);
@@ -520,6 +562,8 @@ const {
   sidebarRef,
   startAutosave,
   draftSync,
+  savedStatus,
+  revertRefusedStatus,
 });
 
 // Conflict notice, choice 1: replace the form with the saved version (the
@@ -897,6 +941,8 @@ defineExpose({
           :metadata="form.metadata"
           :disabled="saving || isLocked"
           :is-editing="isEditing"
+          :saved-status="savedStatus"
+          :allowed-transitions="allowedTransitions"
           @update:attached-files="form.attachedFiles = $event"
           @update:linked-records="form.linkedRecords = $event"
           @update:linked-geography-files="form.linkedGeographyFiles = $event"

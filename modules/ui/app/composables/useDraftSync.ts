@@ -62,6 +62,21 @@ export function draftConflictVersion(err: unknown): number | null {
   return typeof v === 'number' && Number.isInteger(v) ? v : null;
 }
 
+/**
+ * The server's reason when $civicApi threw a 403 INVALID_STATUS_TRANSITION
+ * (the role may not move the record to the status it sent), else null.
+ */
+export function statusTransitionRefusal(err: unknown): string | null {
+  if (!err || typeof err !== 'object') return null;
+  const e = err as ThrownApiError & {
+    message?: string;
+    data?: { error?: { message?: string } };
+  };
+  const code = e.errorCode ?? e.data?.error?.code;
+  if (code !== 'INVALID_STATUS_TRANSITION') return null;
+  return e.data?.error?.message || e.message || 'Status change not allowed';
+}
+
 // crypto.randomUUID is undefined on plain-http origins (a LAN address);
 // getRandomValues is available everywhere.
 function newEditSession(): string {

@@ -26,6 +26,13 @@ export interface RecordSidebarProps {
     description?: string;
   }>;
   isEditing?: boolean;
+  /**
+   * The status the server holds for this record (the editor's `status` is the
+   * field's current value). For a record not saved yet: its initial status.
+   */
+  savedStatus?: string;
+  /** GET /api/v1/records/:id/transitions for the saved status ([] when new). */
+  allowedTransitions?: string[];
 }
 
 export type RecordSidebarEmit = {
@@ -98,13 +105,30 @@ export function useRecordSidebar(deps: UseRecordSidebarDeps) {
     },
   });
 
-  // Status options for selection (transform to match USelectMenu format)
+  // Status options: only what the server will accept — the saved status plus
+  // the moves GET /transitions lists from it (S2, 2026-12-29). Every record
+  // status used to be offered, so the field could pick a status the server
+  // then refused, or (before the server gated public statuses) one that let
+  // the record be published without review while the publish dialog said it
+  // could not be made public.
   const statusOptions = computed<SelectOption[]>(() => {
-    return (recordStatusOptions() as SelectOption[]).map((option) => ({
-      value: option.value,
-      label: option.label,
-      icon: option.icon,
-    }));
+    const saved = props.savedStatus ?? props.status;
+    const offered = new Set<string>([
+      ...(saved ? [saved] : []),
+      ...(props.allowedTransitions ?? []),
+    ]);
+    const known = (recordStatusOptions() as SelectOption[])
+      .filter((option) => offered.has(option.value))
+      .map((option) => ({
+        value: option.value,
+        label: option.label,
+        icon: option.icon,
+      }));
+    // A workflow status with no record-status entry still has to be choosable.
+    const unknown = [...offered]
+      .filter((value) => !known.some((option) => option.value === value))
+      .map((value) => ({ value, label: value }));
+    return [...known, ...unknown];
   });
 
   const selectedStatus = computed({

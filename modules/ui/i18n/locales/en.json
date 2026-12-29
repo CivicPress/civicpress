@@ -561,6 +561,8 @@
       "conflictSaveMine": "Save mine anyway",
       "conflictSaveMineAsNew": "Save mine as a new draft",
       "conflictUseNotice": "Your changes were not saved. Use the buttons in the notice above the editor to choose what happens next.",
+      "statusRefusedTitle": "Status put back",
+      "statusRefused": "{reason} The Status field is back to {status}.",
       "conflictPublishBlockedTitle": "Not published",
       "conflictPublishBlocked": "First choose, in the notice above the editor, whether to load the other version or save yours. You can publish after that.",
       "conflictLoadFailed": "The other version could not be loaded. Your text has not been changed.",
