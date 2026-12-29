@@ -64,6 +64,7 @@ const NavStub = defineComponent({
 
 let sidebarCollapsed = false;
 let routePath = '/';
+let routeQuery: Record<string, string> = {};
 const stubs = {
   UDashboardGroup: { template: '<div><slot /></div>' },
   UDashboardSidebar: defineComponent({
@@ -111,7 +112,8 @@ beforeEach(() => {
   recordTypesFails = false;
   sidebarCollapsed = false;
   routePath = '/';
-  (global as any).useRoute = () => ({ path: routePath });
+  routeQuery = {};
+  (global as any).useRoute = () => ({ path: routePath, query: routeQuery });
   civicApi.mockClear();
   toastAdd.mockClear();
   auth = { isLoggedIn: false, hasPermission: () => false };
@@ -259,5 +261,100 @@ describe('default layout sidebar: the Records group', () => {
     primaryMenu(w).vm.$emit('update:modelValue', []);
     await flushPromises();
     expect(recordsGroup(w).active).toBe(false);
+  });
+});
+
+// Check of 79114870 (2026-12-28): on a record's own page the router does not
+// count /records/session as active (the record page is a sibling route, not a
+// child), so nothing in the open group was highlighted.
+describe('default layout sidebar: the entry of the current type', () => {
+  const activeEntries = async () => {
+    const w = await mountLayout();
+    return (recordsGroup(w).children as any[])
+      .filter((c) => c.active)
+      .map((c) => c.to);
+  };
+
+  it.each([
+    ['/records/session', {}],
+    ['/records/session/', {}],
+    ['/records/session/rec-1', {}],
+    ['/records/session/rec-1/edit', {}],
+    ['/records/session/rec-1/raw', {}],
+    ['/records/session/new', {}],
+    ['/records/new', { type: 'session' }],
+  ])('%s %o highlights Session only', async (path, query) => {
+    routePath = path;
+    routeQuery = query as Record<string, string>;
+    expect(await activeEntries()).toEqual(['/records/session']);
+  });
+
+  it.each([
+    ['/records', {}],
+    ['/records/new', {}],
+    ['/records/sessions', {}],
+    ['/records/drafts', {}],
+    ['/geography', {}],
+  ])('%s highlights no type entry', async (path, query) => {
+    routePath = path;
+    routeQuery = query as Record<string, string>;
+    expect(await activeEntries()).toEqual([]);
+  });
+
+  it('a type called "drafts" or "new" never lights up on those pages', async () => {
+    const extra = ['drafts', 'new'].map((key, i) => ({
+      key,
+      label: key,
+      description: '',
+      source: 'core',
+      priority: 100 + i,
+    }));
+    RECORD_TYPES.push(...extra);
+    auth = { isLoggedIn: true, hasPermission: () => true };
+    try {
+      for (const path of ['/records/drafts', '/records/new']) {
+        routePath = path;
+        const w = await mountLayout();
+        const types = (recordsGroup(w).children as any[]).filter(
+          (c) => c.label !== 'navigation.records.drafts'
+        );
+        expect(types.filter((c) => c.active)).toEqual([]);
+        w.unmount();
+        wrapper = undefined;
+      }
+    } finally {
+      RECORD_TYPES.splice(RECORD_TYPES.length - extra.length);
+    }
+  });
+});
+
+// Check of 79114870: "Proclamation" was cut to "Proclamati…" at the default
+// sidebar width. The entries under Records get less padding and a narrower
+// indent, and carry their full name as a tooltip for whatever still does not
+// fit (French "Tous les registres", a narrowed sidebar).
+describe('default layout sidebar: long names under Records', () => {
+  it('every entry carries its full name as a tooltip and the tighter padding', async () => {
+    auth = { isLoggedIn: true, hasPermission: () => true };
+    const w = await mountLayout();
+    const children = recordsGroup(w).children as any[];
+    expect(children.length).toBe(LISTED.length + 2);
+    for (const c of children) {
+      expect(c.title).toBe(c.label);
+      expect(c.ui?.link).toBe('px-1.5');
+    }
+  });
+
+  it('narrows the indent of the open group, but not of the icon-only popover', async () => {
+    let w = await mountLayout();
+    expect(recordsGroup(w).ui?.childList).toBe('ms-3');
+    w.unmount();
+    wrapper = undefined;
+
+    sidebarCollapsed = true;
+    w = await mountLayout();
+    const { useAppStore } = await import('~/stores/app');
+    useAppStore().sidebarCollapsed = true;
+    await flushPromises();
+    expect(recordsGroup(w).ui?.childList).toBeUndefined();
   });
 });

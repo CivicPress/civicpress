@@ -31,6 +31,31 @@ const onRecordsPage = computed(
   () => route.path === '/records' || route.path.startsWith('/records/')
 );
 
+// The record-type entry to highlight. The router alone only highlights
+// /records/<type> itself: a record's page (/records/<type>/<id>, its edit and
+// raw pages, /records/<type>/new) is a sibling route, not a child. The
+// generic create page tells the type in ?type=. drafts and new are pages of
+// their own, never a type's.
+const RECORDS_PAGES = new Set(['drafts', 'new']);
+const currentRecordType = computed<string | null>(() => {
+  const segment = route.path.split('/')[2];
+  if (route.path.split('/')[1] !== 'records' || !segment) return null;
+  if (segment === 'new') {
+    const type = route.query?.type;
+    return typeof type === 'string' && !RECORDS_PAGES.has(type) ? type : null;
+  }
+  return RECORDS_PAGES.has(segment) ? null : segment;
+});
+
+// Entries under Records: a little less padding than the default, so a name
+// like "Proclamation" fits the default sidebar width, and the full name as a
+// tooltip for whatever still does not (a narrowed sidebar, longer names).
+const recordsChild = (item: NavigationMenuItem): NavigationMenuItem => ({
+  ...item,
+  title: item.label,
+  ui: { link: 'px-1.5' },
+});
+
 const links = computed<NavigationMenuItem[][]>(() => {
   const primary: NavigationMenuItem[] = [
     {
@@ -45,6 +70,9 @@ const links = computed<NavigationMenuItem[][]>(() => {
       active:
         onRecordsPage.value &&
         (appStore.sidebarCollapsed || !appStore.recordsNavOpen),
+      // A narrower indent in the open group (default ms-5); the icon-only
+      // sidebar's popover list keeps its own layout.
+      ui: appStore.sidebarCollapsed ? undefined : { childList: 'ms-3' },
       children: [
         {
           label: t('records.allRecords'),
@@ -62,6 +90,7 @@ const links = computed<NavigationMenuItem[][]>(() => {
             label: getRecordTypeLabel(type.key),
             icon: getRecordTypeIcon(type.key),
             to: `/records/${type.key}`,
+            active: currentRecordType.value === type.key,
           })),
         ...(authStore.isLoggedIn && authStore.hasPermission('records:edit')
           ? [
@@ -72,7 +101,7 @@ const links = computed<NavigationMenuItem[][]>(() => {
               },
             ]
           : []),
-      ],
+      ].map(recordsChild),
     },
     {
       label: t('geography.title'),
