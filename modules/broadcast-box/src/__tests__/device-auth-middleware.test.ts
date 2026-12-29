@@ -128,6 +128,63 @@ describe('deviceAuthMiddleware', () => {
     });
   });
 
+  // Token renewal needs to know how old the presented token is and which
+  // signing key the device registered, so the gate hands on what it has just
+  // validated and read instead of making the route do both a second time.
+  it("attaches the token's issue time and expiry and the row's public key", async () => {
+    const publicKey =
+      '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAf5iFfDYRUgG+Ni7fP5dEys7DJ+YbdaNvuErqO1pw2fA=\n-----END PUBLIC KEY-----\n';
+    deviceAuth.validateToken.mockResolvedValue({
+      deviceUuid: 'uuid-1',
+      iat: 1798502400,
+      exp: 1798502400 + 91 * 24 * 60 * 60,
+    });
+    deviceManager.getDeviceByUuid.mockResolvedValue({
+      ...activeDevice,
+      publicKey,
+    });
+    const req: any = { headers: { authorization: 'Bearer good' } };
+    const res = makeRes();
+    const next = vi.fn();
+    await mw(req, res, next);
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(req.device).toEqual({
+      deviceId: 'device-1',
+      deviceUuid: 'uuid-1',
+      organizationId: 'org-1',
+      tokenIssuedAt: 1798502400,
+      tokenExpiresAt: 1798502400 + 91 * 24 * 60 * 60,
+      publicKey,
+    });
+  });
+
+  it('never puts the public key of a refused device into the answer', async () => {
+    const publicKey =
+      '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAf5iFfDYRUgG+Ni7fP5dEys7DJ+YbdaNvuErqO1pw2fA=\n-----END PUBLIC KEY-----\n';
+    deviceAuth.validateToken.mockResolvedValue({
+      deviceUuid: 'uuid-1',
+      iat: 1798502400,
+      exp: 1798502400 + 91 * 24 * 60 * 60,
+    });
+    deviceManager.getDeviceByUuid.mockResolvedValue({
+      ...activeDevice,
+      status: 'suspended',
+      publicKey,
+    });
+    const req: any = { headers: { authorization: 'Bearer good' } };
+    const res = makeRes();
+    const next = vi.fn();
+    await mw(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(req.device).toBeUndefined();
+    const answered = JSON.stringify(res.json.mock.calls);
+    expect(answered).toContain('INVALID_STATUS');
+    expect(answered).not.toContain('PUBLIC KEY');
+    expect(answered).not.toContain('MCowBQYDK2VwAyEA');
+  });
+
   it('accepts an enrolled (not yet active) device', async () => {
     deviceAuth.validateToken.mockResolvedValue({ deviceUuid: 'uuid-1' });
     deviceManager.getDeviceByUuid.mockResolvedValue({

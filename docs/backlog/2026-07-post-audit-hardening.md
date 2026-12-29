@@ -2713,7 +2713,15 @@ Narrative and reproduction detail:
       on 2026-12-28 after fifteen days away. PARTLY DONE 2026-12-28 — the
       lifetime is 90 days instead of 7 (maintainer's decision: 90 days plus
       renewal), so an absence has to be three months long before it locks a box
-      out. Renewal itself is still open.
+      out. RENEWAL BUILT 2026-12-29, not merged or installed: server branch
+      `feat/bb-device-token-renewal` (`POST /device-token/renew` under
+      `/api/v1/broadcast-box`, behind the device token; the box signs a
+      120-second server challenge with its enrollment Ed25519 key; tokens last
+      91 days; the old token is never retired; `refreshToken` is deleted; a
+      revoked device can no longer be switched back on), device branch
+      `feat/device-token-renewal` (hourly check). Still to do: merge, install,
+      and the live proof on the appliance. A device row without a signing key
+      cannot renew (403 `SIGNING_KEY_REQUIRED`) and needs one re-enrolment.
 - [ ] **`sources.set` accepts an audio source the device cannot open, then
       records from a fallback without saying so** (device
       `command_handler.py:1767`, "Using fallback audio source"). The ack says
@@ -2836,13 +2844,14 @@ configured microphone and completed). Not yet merged to the device repo's
       "Unknown command type"** — the device now answers it with its current
       status (device repo branch `feat/get-status-command`, pushed, not
       installed).
-- [ ] **Device token refresh needs a design before code**: the server can rotate
-      (`refreshToken`, revokes the old token) but no route exposes it and the
-      device never asks. Rotation can lock a device out if the reply is lost
-      after the old token is revoked, and automatic re-enrolment is deliberately
-      disabled (one-time codes). Proposal to discuss: an authenticated HTTP
-      refresh the device calls when under 48 h remain, with the old token
-      honoured for a short overlap instead of revoked at once.
+- [x] **Device token refresh needs a design before code**: the server could
+      rotate (`refreshToken`, revoked the old token) but no route exposed it and
+      the device never asked. Rotation can lock a device out if the reply is
+      lost after the old token is revoked, and automatic re-enrolment is
+      deliberately disabled (one-time codes). DESIGNED 2026-12-29 and built (see
+      "Device tokens expire and nothing renews them" above): `refreshToken` is
+      deleted, renewal never revokes the old token (it runs out on its own
+      date), and a token alone cannot be renewed without the device key.
 
 ### Open — the appliance's local config UI (device repo)
 

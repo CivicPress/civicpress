@@ -115,6 +115,21 @@ modules/broadcast-box/
 - [x] UploadProcessor service (chunked uploads, hash verification)
 - [x] Upload API endpoints (POST /uploads, POST /uploads/:id/chunks, POST
       /uploads/:id/finalize)
+- [x] Device token renewal (POST /device-token/renew, 2026-12-29). Like the
+      uploads, it authenticates with the device bearer token, but it needs no
+      storage. Body `{}` answers `not_due` (token under 20 h old) or
+      `proof_required` with a challenge. Body `{challenge, signature}`, where
+      the signature is the device's Ed25519 signature over
+      `civicpress-broadcast-box/device-token-renew/v1` LF challenge LF token,
+      answers `renewed: true` with a new 91-day token. The old token is never
+      retired. Refusals: 403 `SIGNING_KEY_REQUIRED` / `INVALID_PROOF`, 429
+      `RENEWAL_RATE_LIMITED` (12 issues per device per 24 h). Every answer of
+      the route, the device middleware's 401s included, is
+      `Cache-Control: no-store`. Two answers on the path come from the API in
+      front of the module and are not: 400 `MALFORMED_JSON` for a body that is
+      not JSON, and the general rate limiter's 429. Neither holds a token. Any
+      other path or method under `/device-token` answers the API's JSON 404. See
+      `src/api/device-token.ts`.
 - [x] Integration with Storage Manager (UUID storage)
 - [x] Temporary storage in `.system-data/tmp/uploads/`
 

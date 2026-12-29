@@ -2,11 +2,17 @@
  * Device Token Denylist (FA-BB-006)
  *
  * Token-level revocation for device bearer tokens. Device-STATUS checks
- * (revoked/suspended) already cut off a whole device, but until now a single
- * leaked token could not be killed: refresh minted a new token while the old
- * one stayed valid until it expired. Revoked `jti`s are persisted here and
- * checked on every validation; rows expire with the token itself so the
- * table stays small.
+ * (revoked/suspended) cut off a whole device; this list can name ONE token
+ * (its `jti`), for `DeviceAuthService.revokeToken()`. Revoked `jti`s are
+ * persisted here and checked on every validation; rows expire with the token
+ * itself so the table stays small.
+ *
+ * What writes to it: only an explicit `revokeToken()`, and nothing in
+ * production calls that today, so the list is read on every validation but
+ * empty. Token renewal (device-token-renewal.ts) never writes to it: a
+ * renewed box's previous token stays valid to its own expiry by design (a
+ * lost reply or a restored backup must never strand a box). The kill switch
+ * for a device is revoking its row, which is final.
  */
 
 import type { DatabaseService, Logger } from '@civicpress/core';

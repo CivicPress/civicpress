@@ -10,16 +10,59 @@
 
 import type { Logger, AuthService, AuthUser } from '@civicpress/core';
 import { coreWarn, coreInfo, coreDebug } from '@civicpress/core';
-import type { DeviceAuthService, DeviceTokenPayload } from './device-auth.js';
+import type { DeviceAuthService } from './device-auth.js';
 import type { DeviceManager } from './device-manager.js';
 
+/** A device that connects with less than this left on its token is warned about. */
+const TOKEN_EXPIRY_WARNING_DAYS = 14;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 /**
- * Device authentication result
+ * Device authentication result.
+ *
+ * The identity is always the device ROW's (not the token's). The three
+ * optional fields serve token renewal, so that the route validates once and
+ * reads the row once: the validated token's own `iat`/`exp` and the signing
+ * key the row registered at enrollment. They are for decisions on the server
+ * only. Readers copy the identity fields they need (uploads read `deviceId`,
+ * the WebSocket handler builds its own AuthResult from the three identity
+ * fields); never serialise this object into a response, a frame or a log.
  */
 export interface AuthenticatedDeviceConnection {
   deviceId: string;
   deviceUuid: string;
   organizationId: string;
+  /** When the presented token was issued (its `iat`, Unix seconds). */
+  tokenIssuedAt?: number;
+  /** When the presented token expires (its `exp`, Unix seconds). */
+  tokenExpiresAt?: number;
+  /** The device row's Ed25519 public key (PEM/SPKI), when one is registered. */
+  publicKey?: string;
+}
+
+/** A finite number, or undefined. Token claims are passed on only as such. */
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? value
+    : undefined;
+}
+
+/** Unix seconds as an ISO 8601 date, or undefined when no date can hold it. */
+function isoFromUnixSeconds(seconds: number | undefined): string | undefined {
+  if (seconds === undefined) {
+    return undefined;
+  }
+  const date = new Date(seconds * 1000);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
+}
+
+/** '13 days left', '1 day left', 'less than 1 day left'. */
+function describeDaysLeft(daysLeft: number): string {
+  if (daysLeft < 1) {
+    return 'less than 1 day left';
+  }
+  return daysLeft === 1 ? '1 day left' : `${daysLeft} days left`;
 }
 
 /**
@@ -73,14 +116,16 @@ export class DevicePermissionError extends Error {
  * device, and verify it is in a status that may connect or upload
  * (`active` / `enrolled`). Both the WebSocket path
  * (`authenticateDeviceConnection`, which additionally matches the URL device
- * UUID) and the HTTP upload path (`deviceAuthMiddleware`) build on this, so the
- * "what counts as an authenticated device" rule has a single source of truth.
+ * UUID) and the HTTP device routes (`deviceAuthMiddleware`: uploads, token
+ * renewal) build on this, so the "what counts as an authenticated device" rule
+ * has a single source of truth.
  *
  * @param token - Device authentication token (the bearer credential)
  * @param deviceAuthService - Device authentication service
  * @param deviceManager - Device manager service
  * @param logger - Logger instance
- * @returns Authenticated device connection info
+ * @returns The device row's identity, plus the validated token's issue time
+ *   and expiry and the row's public key when present (for token renewal)
  * @throws DeviceAuthenticationError if authentication fails
  */
 export async function authenticateDeviceToken(
@@ -123,11 +168,24 @@ export async function authenticateDeviceToken(
     );
   }
 
-  return {
+  const connection: AuthenticatedDeviceConnection = {
     deviceId: device.id,
     deviceUuid: device.deviceUuid,
     organizationId: device.organizationId,
   };
+  // Extras for token renewal, set only when present (see the interface).
+  const issuedAt = finiteNumber(tokenPayload.iat);
+  if (issuedAt !== undefined) {
+    connection.tokenIssuedAt = issuedAt;
+  }
+  const expiresAt = finiteNumber(tokenPayload.exp);
+  if (expiresAt !== undefined) {
+    connection.tokenExpiresAt = expiresAt;
+  }
+  if (typeof device.publicKey === 'string' && device.publicKey !== '') {
+    connection.publicKey = device.publicKey;
+  }
+  return connection;
 }
 
 /**
@@ -177,15 +235,51 @@ export async function authenticateDeviceConnection(
       tokenDeviceUuid: connection.deviceUuid,
       urlDeviceUuid: deviceUuid,
     });
-    throw new DeviceAuthenticationError('Device UUID mismatch', 'UUID_MISMATCH');
+    throw new DeviceAuthenticationError(
+      'Device UUID mismatch',
+      'UUID_MISMATCH'
+    );
   }
 
-  coreInfo('Device WebSocket connection authenticated', {
-    operation: 'broadcast-box:ws-auth:device:success',
-    deviceId: connection.deviceId,
-    deviceUuid: connection.deviceUuid,
-    organizationId: connection.organizationId,
-  });
+  // The logger prints the message text only, so what an operator needs (which
+  // device, until when its token runs) goes into the text as well.
+  const shortId = connection.deviceId.slice(0, 8);
+  const expiresIso = isoFromUnixSeconds(connection.tokenExpiresAt);
+  coreInfo(
+    `Device WebSocket connection authenticated: device ${shortId}, ${
+      expiresIso ? `token expires ${expiresIso}` : 'token expiry unknown'
+    }`,
+    {
+      operation: 'broadcast-box:ws-auth:device:success',
+      deviceId: connection.deviceId,
+      deviceUuid: connection.deviceUuid,
+      organizationId: connection.organizationId,
+      tokenExpiresAt: expiresIso ?? null,
+    }
+  );
+
+  // A box whose renewal works always connects with about 90 days left; one
+  // that connects with less than 14 needs attention (firmware without
+  // renewal, a missing signing key, refused renewals) before it is locked
+  // out. The warning changes nothing about who is admitted.
+  if (expiresIso && connection.tokenExpiresAt !== undefined) {
+    const msLeft = connection.tokenExpiresAt * 1000 - Date.now();
+    if (msLeft < TOKEN_EXPIRY_WARNING_DAYS * DAY_MS) {
+      const daysLeft = Math.max(0, Math.floor(msLeft / DAY_MS));
+      coreWarn(
+        `Device connected with a token that expires soon: device ${shortId}, ${describeDaysLeft(
+          daysLeft
+        )}, expires ${expiresIso}`,
+        {
+          operation: 'broadcast-box:ws-auth:device:token-expires-soon',
+          deviceId: connection.deviceId,
+          deviceUuid: connection.deviceUuid,
+          expiresAt: expiresIso,
+          daysLeft,
+        }
+      );
+    }
+  }
 
   return connection;
 }

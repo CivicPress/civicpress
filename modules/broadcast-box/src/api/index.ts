@@ -14,6 +14,8 @@ import type { UploadProcessor } from '../services/upload-processor.js';
 import { createDevicesRouter } from './devices.js';
 import { createSessionsRouter } from './sessions.js';
 import { createUploadsRouter } from './uploads.js';
+import { createDeviceTokenRouter } from './device-token.js';
+import { DeviceTokenRenewalService } from '../services/device-token-renewal.js';
 import { DeviceRegistrationRateLimiter } from '../middleware/rate-limiter.js';
 import { clientIp } from '../utils/client-ip.js';
 import { deviceAuthMiddleware } from '../middleware/device-auth.js';
@@ -269,4 +271,26 @@ export async function registerBroadcastBoxRoutes(
       uploadsRouter
     );
   }
+
+  // Device token renewal - a device surface like uploads (device bearer
+  // token via deviceAuthMiddleware), but mounted OUTSIDE the uploads block:
+  // it needs no storage, and a box must be able to renew on an instance
+  // without it. ONE renewal service per process (its allowance and refusal
+  // throttle live in it). The router applies Cache-Control: no-store and then
+  // the device middleware to POST /renew only, so the middleware's 401s carry
+  // no-store too (uploads keep their headers unchanged), and every other path
+  // under this prefix falls through to the API's JSON 404.
+  const tokenRenewal = new DeviceTokenRenewalService(
+    deviceAuth,
+    deviceManager,
+    logger
+  );
+  app.use(
+    '/api/v1/broadcast-box/device-token',
+    createDeviceTokenRouter(
+      tokenRenewal,
+      deviceAuthMiddleware(deviceAuth, deviceManager, logger),
+      logger
+    )
+  );
 }
