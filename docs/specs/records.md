@@ -234,7 +234,9 @@ username). `heldByMe` compares the caller against it with the same key.
 email address; it is `null` when the user cannot be found.
 
 The editor takes the lock once the record has loaded, renews it every 30
-seconds, releases it when the editor closes, and — while someone else holds it —
+seconds, releases it when the editor closes (after any lock request still in
+flight; an editor closed before the record loaded takes none), and — while
+someone else holds it —
 looks again every 30 seconds and takes it once it is free. Only a lock held by
 **someone else** disables the editor, Save and autosave and shows a "Record
 locked by …" notice naming the holder; a person's own lock never does. In
