@@ -3,6 +3,8 @@ import { defineStore } from 'pinia';
 export interface AppState {
   sidebarOpen: boolean;
   sidebarCollapsed: boolean;
+  // The Records group of the sidebar navigation: open unless the user closed it.
+  recordsNavOpen: boolean;
   theme: 'light' | 'dark' | 'system';
   notifications: Array<{
     id: string;
@@ -19,6 +21,7 @@ export const useAppStore = defineStore('app', {
     let initialState: AppState = {
       sidebarOpen: false,
       sidebarCollapsed: false,
+      recordsNavOpen: true,
       theme: 'system',
       notifications: [],
     };
@@ -39,6 +42,7 @@ export const useAppStore = defineStore('app', {
             // is hidden but still swallows the first click. Never restore it.
             sidebarOpen: false,
             sidebarCollapsed: parsedState.sidebarCollapsed ?? false,
+            recordsNavOpen: parsedState.recordsNavOpen !== false,
             theme: parsedState.theme ?? 'system',
             notifications: [], // Always start with empty notifications
           };
@@ -67,6 +71,7 @@ export const useAppStore = defineStore('app', {
         try {
           const stateToSave = {
             sidebarCollapsed: this.sidebarCollapsed,
+            recordsNavOpen: this.recordsNavOpen,
             theme: this.theme,
             // Don't save notifications - they're temporary
           };
@@ -94,6 +99,11 @@ export const useAppStore = defineStore('app', {
 
     setSidebarCollapsed(collapsed: boolean) {
       this.sidebarCollapsed = collapsed;
+      this.saveAppState();
+    },
+
+    setRecordsNavOpen(open: boolean) {
+      this.recordsNavOpen = open;
       this.saveAppState();
     },
 
@@ -142,6 +152,7 @@ export const useAppStore = defineStore('app', {
     clearAppState() {
       this.sidebarOpen = false;
       this.sidebarCollapsed = false;
+      this.recordsNavOpen = true;
       this.theme = 'system';
       this.notifications = [];
 
