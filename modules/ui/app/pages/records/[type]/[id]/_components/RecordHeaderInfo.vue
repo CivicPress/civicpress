@@ -1,21 +1,48 @@
 <script setup lang="ts">
 import type { CivicRecord } from '~/stores/records';
 import { useAuthStore } from '~/stores/auth';
+import {
+  LAST_UPDATED_LABEL_KEY,
+  formatRecordDate,
+  recordDates,
+} from '~/utils/record-dates';
 
 interface Props {
   record: CivicRecord;
   statusDisplay: string;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  formatDate: (input: any) => string;
+  formatDate: (
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    input: any,
+    options?: Intl.DateTimeFormatOptions
+  ) => string;
   getTypeIcon: (type: string) => string;
   /** Translated name of a record type; the raw type key is shown without it. */
   getTypeLabel?: (type: string) => string;
+  /**
+   * Name of a metadata field, as the Additional Information panel shows it;
+   * the field's key, made readable, is shown without it.
+   */
+  getMetadataFieldLabel?: (key: string) => string;
 }
 
 const props = defineProps<Props>();
 
 const { t } = useI18n();
 const authStore = useAuthStore();
+
+// Every date the record has, each under its name. The last update carries
+// the label, and the value, the record list shows for this record.
+const dates = computed(() =>
+  recordDates(props.record).map(({ key, value }) => ({
+    key,
+    label:
+      key === 'updated_at'
+        ? t(LAST_UPDATED_LABEL_KEY)
+        : (props.getMetadataFieldLabel?.(key) ??
+          key.charAt(0).toUpperCase() + key.slice(1).replace(/_/g, ' ')),
+    text: formatRecordDate(value, props.formatDate),
+  }))
+);
 </script>
 
 <template>
@@ -37,10 +64,6 @@ const authStore = useAuthStore();
         <span class="uppercase tracking-wide" data-testid="record-type">{{
           props.getTypeLabel?.(record.type) || record.type
         }}</span>
-      </span>
-      <span class="inline-flex items-center gap-2">
-        <UIcon name="i-lucide-calendar" class="w-4 h-4 text-gray-500" />
-        {{ formatDate(record.created_at) }}
       </span>
       <span v-if="record.author" class="inline-flex items-center gap-2">
         <UIcon name="i-lucide-user" class="w-4 h-4 text-gray-500" />
@@ -66,6 +89,22 @@ const authStore = useAuthStore();
         {{ t('records.unpublishedChanges') }}
       </UBadge>
     </div>
+
+    <dl
+      v-if="dates.length > 0"
+      data-testid="record-dates"
+      class="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-gray-600 dark:text-gray-400"
+    >
+      <div
+        v-for="date in dates"
+        :key="date.key"
+        :data-testid="`record-date-${date.key}`"
+        class="inline-flex items-center gap-1"
+      >
+        <dt class="font-medium">{{ date.label }}{{ t('common.colon') }}</dt>
+        <dd>{{ date.text }}</dd>
+      </div>
+    </dl>
 
     <div
       v-if="record.metadata?.tags && record.metadata.tags.length > 0"
