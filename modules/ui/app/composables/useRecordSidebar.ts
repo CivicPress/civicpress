@@ -342,10 +342,11 @@ export function useRecordSidebar(deps: UseRecordSidebarDeps) {
     try {
       // API returns plain text YAML, not JSON
       // Use fetch directly since $civicApi expects JSON responses
+      // An empty civicApiUrl means same origin (the UI served through its
+      // proxy), as for every other API call: the address must stay relative.
       const runtimeConfig = useRuntimeConfig();
       const apiBase =
-        (runtimeConfig.public as { civicApiUrl?: string })?.civicApiUrl ||
-        'http://localhost:3000';
+        (runtimeConfig.public as { civicApiUrl?: string })?.civicApiUrl || '';
       const authStore = useAuthStore();
 
       const response = await fetch(
@@ -436,8 +437,7 @@ export function useRecordSidebar(deps: UseRecordSidebarDeps) {
         label: t('records.editor.relations'),
         value: 'relations',
         icon: 'i-lucide-link',
-        count:
-          linkedRecords.length + linkedGeographyFiles.length || undefined,
+        count: linkedRecords.length + linkedGeographyFiles.length || undefined,
       },
       {
         label: t('records.editor.activity'),
