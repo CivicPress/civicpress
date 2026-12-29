@@ -336,10 +336,11 @@ describe('RecordForm: stale draft saves (bug 1)', () => {
     expect(vm.form.attachedFiles).toHaveLength(1);
     expect(notice(w).exists()).toBe(false);
 
-    // Loading must not save by itself, and must not leave 'saving'.
+    // Loading must not save by itself, and must not leave 'saving': the
+    // loaded draft is what the server holds, so it shows saved.
     await settle(10000);
     expect(server.puts).toHaveLength(1);
-    expect(status(w)).toBe('idle');
+    expect(status(w)).toBe('saved');
 
     vm.form.markdownBody = 'Line one.\n\nLine from B.\n\nThen mine.';
     await settle(2000);

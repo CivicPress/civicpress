@@ -219,6 +219,9 @@ const fetchAllowedTransitions = async () => {
   }
 };
 
+// "Not saved" came from a change to a saved form (see the watch below).
+let unsavedSinceSaved = false;
+
 // Copy a GET ?edit=true answer into the form (load and "Load the newer
 // version"), and record which draft version it is.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -261,7 +264,37 @@ const applyServerRecord = (data: any) => {
     data.updated_at || data.updated || new Date().toISOString();
 
   draftSync.noteLoaded(data);
+  unsavedSinceSaved = false;
+
+  // A loaded draft is saved as it stands: say so instead of "Not saved".
+  if (isDraft.value) {
+    const savedAt = new Date(data.last_draft_saved_at || data.updated_at || '');
+    autosaveStatus.value = 'saved';
+    lastSaved.value = Number.isNaN(savedAt.getTime()) ? null : savedAt;
+  }
 };
+
+// A change after the last load or save shows "Not saved" until it is saved,
+// and undoing it goes back to "Saved". (Collaborative mode: the realtime
+// server writes the text back instead.)
+watch(
+  form,
+  () => {
+    if (props.collaborativeMode) return;
+    if (autosaveStatus.value === 'saved' && !draftSync.isClean()) {
+      autosaveStatus.value = 'idle';
+      unsavedSinceSaved = true;
+    } else if (
+      autosaveStatus.value === 'idle' &&
+      unsavedSinceSaved &&
+      draftSync.isClean()
+    ) {
+      autosaveStatus.value = 'saved';
+      unsavedSinceSaved = false;
+    }
+  },
+  { deep: true }
+);
 
 // Initialize form
 onMounted(async () => {
@@ -396,7 +429,13 @@ const autosave = useAutosave(form, {
       })) as ApiResponse;
       save.done(response?.data);
 
-      autosaveStatus.value = 'saved';
+      // Changed while the save was in flight: not saved yet.
+      if (props.collaborativeMode || draftSync.isClean()) {
+        autosaveStatus.value = 'saved';
+      } else {
+        autosaveStatus.value = 'idle';
+        unsavedSinceSaved = true;
+      }
       lastSaved.value = new Date();
 
       // Refresh YAML in sidebar if it's loaded (after autosave)
@@ -495,7 +534,8 @@ const loadOtherVersion = async () => {
       throw new Error('No record in the answer');
     }
     applyServerRecord(response.data);
-    autosaveStatus.value = 'idle';
+    // A loaded draft shows saved (applyServerRecord); otherwise neutral.
+    if (!response.data.isDraft) autosaveStatus.value = 'idle';
     if (response.data.isDraft) {
       emit('saved', response.data);
     }
