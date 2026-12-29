@@ -5,6 +5,9 @@ branch (`fix/ui-test-2026-12-28`), one commit per bug, and push. The Mac session
 will pull and retest in the browser. The smaller issues are optional; check with
 the user first.
 
+**Status:** bug 1 is still open. See
+[Retest at `ad962c1d`](#retest-at-ad962c1d-2026-12-28-evening) at the end.
+
 Tested by hand in Chrome against the VM instance, as guest and as `test-clerk`.
 No code was changed.
 
@@ -89,3 +92,56 @@ opt-in), publishing, attachments, templates, and the other accounts.
 
 Unpublished draft "UI TEST" (`record-1798501019708`). The user will delete it;
 do not publish it.
+
+## Retest at `ad962c1d` (2026-12-28, evening)
+
+Retested by the Mac session in Chrome on the running instance, as `test-clerk`,
+after the API restart.
+
+### Still open, blocks the merge: bug 1
+
+A stale tab still silently overwrites a saved draft. Tab B's line showed "Saved
+just now", then tab A's autosave removed it with no warning. No pushed commit
+addresses this.
+
+**Question for the VM session:** is there unpushed work for it, or was it
+skipped? If it was skipped, write the reason here.
+
+Otherwise, please fix it:
+
+1. The editor sends the draft version it loaded.
+2. The API answers 409 if the saved draft is newer, and stores nothing.
+3. The editor shows a warning and keeps the user's text.
+4. Autosave and the Save button are both covered, with tests.
+5. Push to this branch and update the running instance.
+
+### Confirmed fixed in the browser
+
+- Bug 2 (search typing), on `/records` and `/records/bylaw`
+- Bug 3 (bullets) and bug 4 (Raw YAML)
+- Home page no longer lists drafts
+- Record heading and breadcrumb, plain-text list previews, dates on the records
+  list and record page, dark mode in the suggestions and editor gutter
+
+### Not confirmed in the browser
+
+- Empty geography message: the instance now has a geography file.
+- `common.role` on the profile page: not opened, because it shows the API token.
+
+### Minor, still open (optional)
+
+- A saved draft shows "Not saved" after a reload.
+- The title is doubled when the body starts with its own `# Title`.
+- Home page dates differ from the records list: Noise Ordinance shows Sep 1,
+  2026 on the home page and Sep 15, 2024 in the list.
+- New: pressing Enter quickly in search can leave the suggestions open over the
+  results (seen once, on `/records/bylaw`).
+
+### Checks run on the Mac at `ad962c1d`
+
+UI tests: 658 passed, 1 todo. `nuxi typecheck`: clean.
+`tests/api/records-list-public-only.test.ts`: 12 passed. The full server suite
+was not rerun.
+
+Please keep the "UI TEST" draft (`record-1798501019708`): it is used to retest
+bug 1.
