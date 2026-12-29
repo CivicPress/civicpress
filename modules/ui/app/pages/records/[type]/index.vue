@@ -325,9 +325,14 @@ const loadRecordsFromState = async () => {
 };
 
 // Scroll to top helper - scrolls the scrollable pane inside the dashboard panel
+// The pending scroll is dropped when the page goes away: a reader who has left
+// must not be scrolled, and the timer must not outlive the page's DOM.
+let scrollTimer: ReturnType<typeof setTimeout> | undefined;
+onUnmounted(() => clearTimeout(scrollTimer));
 const scrollToTop = () => {
   // Use a small delay to ensure DOM updates are complete before scrolling
-  setTimeout(() => {
+  clearTimeout(scrollTimer);
+  scrollTimer = setTimeout(() => {
     // Find the scrollable container (the div with overflow-y-auto inside dashboard panel)
     const dashboardPanel = document.querySelector('[id^="dashboard-panel"]');
     if (dashboardPanel) {

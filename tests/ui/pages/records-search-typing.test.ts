@@ -346,6 +346,8 @@ afterEach(() => {
 
 // The store refuses to repeat a search it ran in the last 200 ms, and it
 // remembers that across tests: each test searches for a word of its own.
+// Two tests that shared one passed in file order and failed when shuffled
+// (`--sequence.shuffle`): the second one's search was never sent.
 
 describe.each([
   ['/records', AllRecordsPage, '/records'],
@@ -534,7 +536,7 @@ describe.each([
 
   it('sorts a search another way when asked', async () => {
     const records = await open(page, path);
-    await records.type('culvert');
+    await records.type('pothole');
     await records.pressEnter();
     await records.settle();
     api.mockClear();
@@ -545,10 +547,10 @@ describe.each([
     });
     await records.settle();
 
-    expect(searchedFor()).toEqual(['culvert']);
+    expect(searchedFor()).toEqual(['pothole']);
     expect(searchRequests()[0]).toContain('sort=updated_desc');
     expect(records.router.currentRoute.value.query).toMatchObject({
-      search: 'culvert',
+      search: 'pothole',
       sort: 'updated_desc',
     });
   });
@@ -666,16 +668,16 @@ describe.each([
       query: { ...records.router.currentRoute.value.query, search: text },
     });
 
-    // A search of the reader's own: the page writes ?search=harbour.
-    await records.type('harbour');
+    // A search of the reader's own: the page writes ?search=marina.
+    await records.type('marina');
     await records.pressEnter();
     await records.settle();
-    expect(records.router.currentRoute.value.query.search).toBe('harbour');
+    expect(records.router.currentRoute.value.query.search).toBe('marina');
 
     // A link elsewhere on the same page, then another search of their own.
-    void records.router.push(withSearch('library'));
+    void records.router.push(withSearch('archive'));
     await records.settle();
-    expect(records.shown()).toBe('library');
+    expect(records.shown()).toBe('archive');
     await records.box().setValue('museum');
     await records.pressEnter();
     await records.settle();
@@ -683,13 +685,32 @@ describe.each([
 
     records.router.back();
     await records.settle();
-    expect(records.router.currentRoute.value.query.search).toBe('harbour');
-    expect(records.shown()).toBe('harbour');
+    expect(records.router.currentRoute.value.query.search).toBe('marina');
+    expect(records.shown()).toBe('marina');
 
     records.router.forward();
     await records.settle();
     expect(records.router.currentRoute.value.query.search).toBe('museum');
     expect(records.shown()).toBe('museum');
+  });
+
+  // A change of page scrolls back to the top 100 ms later. A reader who has
+  // left by then must not be scrolled, and a test that has ended must not
+  // reach for a `document` its environment has already taken away: Vitest
+  // then exits 1 with "document is not defined" after every test passed.
+  it('scrolls nothing once the reader has left the page', async () => {
+    const records = await open(page, path);
+    records.list().vm.$emit('pageChange', 2);
+    await records.settle();
+    const scrolled = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      opened.splice(opened.indexOf(records.wrapper), 1);
+      records.wrapper.unmount();
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(scrolled).not.toHaveBeenCalled();
+    } finally {
+      scrolled.mockRestore();
+    }
   });
 
   it('opens an address that carries a search with that search in the box', async () => {
