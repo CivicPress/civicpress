@@ -579,3 +579,21 @@ there. Its content is the maintainer's choice, so please ask them.
 
 **The 1.5-hour recording is still running** (1:10 at 16:19). Please hold the API
 and device restarts until I note here that it is processed.
+
+## Maintainer decision: publishing on the test instance (2026-12-29)
+
+**Clerks publish directly.** On the instance, `workflows.yml` should allow
+`draft → published` and grant it to the clerk, as the shipped default does
+(clerk, from `draft`: `proposed` and `published`).
+
+Please do this in the instance's own file:
+
+1. Look at the file first and compare it with the shipped one. If it was never
+   edited, `civic config:reset workflows` is enough. If it was, add only the
+   missing transitions and grants, and keep a copy of the old file.
+2. Restart the API **only after I note here that the 1.5-hour recording is
+   processed**.
+3. Run `civic doctor` and note the result here.
+
+I will then check that `test-clerk` is offered "make it public" in the Save and
+Publish dialog, and can publish from it.
