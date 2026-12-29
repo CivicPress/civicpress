@@ -597,3 +597,29 @@ Please do this in the instance's own file:
 
 I will then check that `test-clerk` is offered "make it public" in the Save and
 Publish dialog, and can publish from it.
+
+## URGENT: the API is down during the long upload (2026-12-29, 17:52)
+
+The 2 h 35 min recording (`record-1798574933745`) was stopped at 17:44 and began
+uploading. By 17:51 the API refused connections on its port, and it still did at
+17:53. The machine and the UI server answer. I do not know whether it crashed or
+was stopped.
+
+**Please protect the recording first.** Do not delete anything in the upload
+folder or on the device, and do not clear or re-create the database.
+
+1. Copy the end of the API log and the system log (memory, disk) **before**
+   restarting, and note the cause here.
+2. Check free disk space. `finalizeUpload` writes a combined copy next to the
+   chunks, then a third copy into storage, so it briefly needs about three times
+   the size of the recording.
+3. Look at the upload's row in the database before restarting. `finalizeUpload`
+   sets it to `processing` first and refuses any upload that is not `uploading`.
+   If the API stopped in between, **a retry from the device will be refused**
+   and the recording would stay stuck although all its chunks are there. (From
+   reading the code, not observed.)
+4. Restart the API and check that the device resumes. Mind the open
+   `workflows.yml` change: publishing needs it on the new code.
+
+Whatever the cause, an upload interrupted by an API restart should be able to
+resume. A council meeting is exactly this long.
