@@ -135,6 +135,26 @@ const createEditorState = (content: string) => {
           outline: 'none',
         },
       }),
+      // Dark mode. An editor without a dark theme of its own (`&light`: the
+      // default, `theme="light"`) gets CodeMirror's light-page gutter
+      // (#f5f5f5, #6c6c6c numbers, #ddd edge), while the rest of this editor
+      // is transparent and takes the page's colours. On a dark page (`.dark`
+      // on <html>, the class Tailwind's `dark:` follows) that left the
+      // line-number column white, so paint it from the @nuxt/ui theme tokens
+      // there. `:where()` adds no specificity: an editor theme that styles
+      // the gutter still wins. A light page keeps CodeMirror's gutter, and
+      // the One Dark theme (`theme="dark"`) its own.
+      EditorView.baseTheme({
+        ':where(.dark) &light .cm-gutters': {
+          backgroundColor: 'var(--ui-bg-muted)',
+          color: 'var(--ui-text-muted)',
+          borderColor: 'var(--ui-border)',
+        },
+        ':where(.dark) &light .cm-activeLineGutter': {
+          backgroundColor: 'var(--ui-bg-accented)',
+          color: 'var(--ui-text-toned)',
+        },
+      }),
       disabledCompartment.of(EditorState.readOnly.of(props.disabled)),
     ],
   });

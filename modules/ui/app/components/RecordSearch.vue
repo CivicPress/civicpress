@@ -468,10 +468,10 @@ onUnmounted(() => {
               inputHasFocus &&
               (suggestionWords.length > 0 || suggestionTitles.length > 0)
             "
-            class="absolute top-full left-0 right-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-lg z-50 max-h-60 overflow-y-auto search-suggestions-dropdown"
+            class="absolute top-full left-0 right-0 mt-1 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-lg shadow-lg z-50 max-h-60 overflow-y-auto search-suggestions-dropdown"
           >
             <div class="p-2">
-              <div class="text-xs text-gray-500 mb-2 px-2">
+              <div class="text-xs text-gray-500 dark:text-gray-400 mb-2 px-2">
                 <UIcon name="i-lucide-lightbulb" class="w-3 h-3 inline mr-1" />
                 {{ t('records.filters.suggestions') }}
               </div>
@@ -482,7 +482,7 @@ onUnmounted(() => {
                   <button
                     v-for="word in suggestionWords"
                     :key="`word-${word}`"
-                    class="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 transition-colors"
+                    class="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-200 hover:bg-blue-100 dark:hover:bg-blue-900/40 border border-blue-200 dark:border-blue-800 transition-colors"
                     @click="handleSuggestionClick(word)"
                   >
                     <UIcon name="i-lucide-hash" class="w-3 h-3" />
@@ -494,7 +494,7 @@ onUnmounted(() => {
               <!-- Separator between words and titles -->
               <div
                 v-if="suggestionWords.length > 0 && suggestionTitles.length > 0"
-                class="border-t border-gray-200 my-2"
+                class="border-t border-gray-200 dark:border-gray-800 my-2"
               />
 
               <!-- Title Suggestions (with icons) -->
@@ -502,7 +502,7 @@ onUnmounted(() => {
                 <div
                   v-for="title in suggestionTitles"
                   :key="`title-${title}`"
-                  class="px-3 py-2 hover:bg-gray-100 rounded cursor-pointer text-sm"
+                  class="px-3 py-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded cursor-pointer text-sm"
                   @click="handleSuggestionClick(title)"
                 >
                   <UIcon
@@ -523,9 +523,11 @@ onUnmounted(() => {
               searchQuery &&
               searchQuery.trim().length >= 2
             "
-            class="absolute top-full left-0 right-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-lg z-50 p-3"
+            class="absolute top-full left-0 right-0 mt-1 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-lg shadow-lg z-50 p-3"
           >
-            <div class="flex items-center justify-center text-sm text-gray-500">
+            <div
+              class="flex items-center justify-center text-sm text-gray-500 dark:text-gray-400"
+            >
               <UIcon
                 name="i-lucide-loader-2"
                 class="w-4 h-4 animate-spin mr-2"
