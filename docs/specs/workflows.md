@@ -276,6 +276,12 @@ from a status is offered nothing, matching what the server accepts. The editor's
 Status field offers the record's saved status plus that list (a new record: its
 initial status only).
 
+Known limitation: for a published record with an unpublished draft, the list is
+judged from the PUBLISHED status (the publish view), while a draft save is
+judged from the draft's own status. When the two differ, the Status field can
+offer a move the draft save refuses (shown as a refusal toast, the field
+reverts) or leave out one it would accept. UX only; the server guard decides.
+
 **Publish.** Publishing lands the record at the requested status (or the draft's
 own status when none is given), gated the same way. The move is judged from the
 published record's status, or from the initial status for a first publish (the
