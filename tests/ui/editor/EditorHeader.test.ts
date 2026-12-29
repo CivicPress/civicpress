@@ -470,6 +470,198 @@ describe('EditorHeader — what "published" means comes from configuration', () 
     });
   });
 
+  /**
+   * S2 (UI test, 2026-12-28): "Save and Publish" on a recorded session
+   * published it in its current status, Draft, so the public never saw it
+   * unless the Status field had been changed first. The dialog said so, but
+   * offered no way to fix it. It now offers the public statuses the server
+   * says this user may move the record to (GET /records/:id/transitions is the
+   * workflow AND the role), picked by default; the server still checks the
+   * status on publish.
+   */
+  describe('"Save and Publish" on a record that is not public', () => {
+    const URadioGroup = defineComponent({
+      name: 'URadioGroup',
+      props: {
+        modelValue: { type: String, default: undefined },
+        items: { type: Array, default: () => [] },
+      },
+      emits: ['update:modelValue'],
+      template: '<div class="radio-stub" />',
+    });
+
+    const mountWithRadio = (props: Record<string, unknown>) =>
+      mount(EditorHeader, {
+        props: { title: 'Test Record', isEditing: true, ...props },
+        global: {
+          stubs: {
+            UButton: { template: '<button><slot /></button>' },
+            UBadge: true,
+            UIcon: true,
+            UInput: true,
+            UDropdownMenu,
+            UModal,
+            URadioGroup,
+          },
+          mocks: { $t: (key: string) => key },
+        },
+      });
+
+    const saveAndPublish = async (
+      wrapper: ReturnType<typeof mountWithRadio>
+    ) => {
+      (
+        wrapper
+          .findAllComponents(UDropdownMenu)[0]
+          .props('items') as MenuItem[][]
+      )
+        .flat()
+        .find((item) => item.label === 'records.editor.saveAndPublish')!
+        .onClick!();
+      await nextTick();
+    };
+
+    const choice = (wrapper: ReturnType<typeof mountWithRadio>) =>
+      wrapper.findComponent(URadioGroup);
+
+    const confirm = (wrapper: ReturnType<typeof mountWithRadio>) =>
+      (wrapper.vm as unknown as { confirmPublish(): void }).confirmPublish();
+
+    it('offers to make it public, and picks that by default', async () => {
+      const wrapper = mountWithRadio({
+        status: 'draft',
+        allowedTransitions: ['proposed', 'published', 'archived'],
+      });
+      await saveAndPublish(wrapper);
+
+      expect(choice(wrapper).exists()).toBe(true);
+      expect(
+        (choice(wrapper).props('items') as Array<{ value: string }>).map(
+          (i) => i.value
+        )
+      ).toEqual(['published', 'draft']);
+      expect(choice(wrapper).props('modelValue')).toBe('published');
+      // The dialog describes the status it will publish in.
+      const text = dialog(wrapper, 'records.editor.publishRecord');
+      expect(text).toContain('records.editor.changesPubliclyVisible');
+
+      confirm(wrapper);
+      expect(wrapper.emitted('publish')).toEqual([['published']]);
+    });
+
+    // RecordForm fetches the transitions when it mounts. Opened before they
+    // arrive, the dialog had set the record's own status (Draft) and kept
+    // it: Publish then did exactly what S2 reported.
+    it('picks the public status when the transitions arrive with the dialog open', async () => {
+      const wrapper = mountWithRadio({
+        status: 'draft',
+        allowedTransitions: [],
+      });
+      await saveAndPublish(wrapper);
+      expect(choice(wrapper).exists()).toBe(false);
+
+      await wrapper.setProps({ allowedTransitions: ['proposed', 'published'] });
+
+      expect(choice(wrapper).exists()).toBe(true);
+      expect(choice(wrapper).props('modelValue')).toBe('published');
+      confirm(wrapper);
+      expect(wrapper.emitted('publish')).toEqual([['published']]);
+    });
+
+    it('keeps a choice made in the dialog when the transitions change', async () => {
+      const wrapper = mountWithRadio({
+        status: 'draft',
+        allowedTransitions: ['published'],
+      });
+      await saveAndPublish(wrapper);
+      choice(wrapper).vm.$emit('update:modelValue', 'draft');
+      await nextTick();
+
+      await wrapper.setProps({
+        allowedTransitions: ['published', 'proposed'],
+      });
+
+      confirm(wrapper);
+      expect(wrapper.emitted('publish')).toEqual([['draft']]);
+    });
+
+    it('still publishes in the current status when that is chosen', async () => {
+      const wrapper = mountWithRadio({
+        status: 'draft',
+        allowedTransitions: ['published'],
+      });
+      await saveAndPublish(wrapper);
+
+      choice(wrapper).vm.$emit('update:modelValue', 'draft');
+      await nextTick();
+      expect(dialog(wrapper, 'records.editor.publishRecord')).toContain(
+        'records.editor.changesNotPubliclyVisible'
+      );
+
+      confirm(wrapper);
+      expect(wrapper.emitted('publish')).toEqual([['draft']]);
+    });
+
+    it('offers only public statuses the workflow and role allow', async () => {
+      // archived is public by default but has its own item and dialog;
+      // `expired` is public but not reachable here.
+      const wrapper = mountWithRadio({
+        status: 'approved',
+        allowedTransitions: ['published', 'archived'],
+      });
+      await saveAndPublish(wrapper);
+
+      expect(
+        (choice(wrapper).props('items') as Array<{ value: string }>).map(
+          (i) => i.value
+        )
+      ).toEqual(['published', 'approved']);
+    });
+
+    it('says so when this user cannot make it public from here', async () => {
+      const wrapper = mountWithRadio({
+        status: 'proposed',
+        allowedTransitions: ['reviewed'],
+      });
+      await saveAndPublish(wrapper);
+
+      expect(choice(wrapper).exists()).toBe(false);
+      const text = dialog(wrapper, 'records.editor.publishRecord');
+      expect(text).toContain('records.editor.publishNoPublicStatusAllowed');
+      confirm(wrapper);
+      expect(wrapper.emitted('publish')).toEqual([['proposed']]);
+    });
+
+    it('asks nothing when the record is already public', async () => {
+      const wrapper = mountWithRadio({
+        status: 'published',
+        allowedTransitions: ['archived'],
+      });
+      await saveAndPublish(wrapper);
+
+      expect(choice(wrapper).exists()).toBe(false);
+      expect(dialog(wrapper, 'records.editor.publishRecord')).not.toContain(
+        'records.editor.publishNoPublicStatusAllowed'
+      );
+      confirm(wrapper);
+      expect(wrapper.emitted('publish')).toEqual([['published']]);
+    });
+
+    it('asks nothing when a status was picked from the menu', async () => {
+      const wrapper = mountWithRadio({
+        status: 'draft',
+        allowedTransitions: ['proposed', 'published'],
+      });
+      menuOf(wrapper).find((item) => item.label.includes('"Proposed"'))!
+        .onClick!();
+      await nextTick();
+
+      expect(choice(wrapper).exists()).toBe(false);
+      confirm(wrapper);
+      expect(wrapper.emitted('publish')).toEqual([['proposed']]);
+    });
+  });
+
   describe('the archive dialog', () => {
     it('says an archived record stays public, which is the default', () => {
       // It used to say "not publicly accessible" unconditionally — false

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useRecordStatuses } from '~/composables/useRecordStatuses';
 import { useTypedI18n } from '~/composables/useTypedI18n';
 
@@ -93,6 +93,68 @@ const publishMakesPublic = computed(() =>
   isPublicStatus(publishTargetStatus.value.toLowerCase())
 );
 
+// "Save and Publish" publishes in the record's own status, so a record still
+// in a status that is not public (a recorded session is a Draft) was committed
+// and stayed invisible unless the Status field had been changed first. The
+// dialog offers the public statuses this user may move the record to instead.
+// `allowedTransitions` is the server's answer for this record and this user —
+// the workflow graph and the role's can_transition — and the publish endpoint
+// checks the status again, so nothing is offered that the server would not
+// accept. `archived` keeps its own item and dialog.
+const publishingInOwnStatus = ref(false);
+
+const publicTargets = computed(() =>
+  availableTransitions.value.filter((option) => {
+    const status = option.value.toLowerCase();
+    return status !== 'archived' && isPublicStatus(status);
+  })
+);
+
+const offerPublicStatus = computed(
+  () =>
+    publishingInOwnStatus.value &&
+    !isPublished.value &&
+    publicTargets.value.length > 0
+);
+
+// RecordForm fetches the transitions when it mounts. If "Save and Publish"
+// was opened before they arrived, the dialog holds the record's own status:
+// pick the public one once it is known. A choice made in the dialog stays
+// (the choice is only shown once the targets are there).
+watch(publicTargets, (targets, before) => {
+  if (
+    showPublishModal.value &&
+    publishingInOwnStatus.value &&
+    !isPublished.value &&
+    (before?.length ?? 0) === 0 &&
+    targets.length > 0 &&
+    selectedPublishStatus.value === props.status
+  ) {
+    selectedPublishStatus.value = targets[0]!.value;
+  }
+});
+
+// No public status within reach: say so rather than publish silently.
+const noPublicStatusAllowed = computed(
+  () =>
+    publishingInOwnStatus.value &&
+    !isPublished.value &&
+    publicTargets.value.length === 0
+);
+
+const publishStatusChoices = computed(() => [
+  ...publicTargets.value.map((option) => ({
+    label: t('records.editor.publishMakePublicAs', { status: option.label }),
+    value: option.value,
+  })),
+  {
+    label: t('records.editor.publishKeepStatus', {
+      status: getRecordStatusLabel(props.status),
+    }),
+    value: props.status,
+  },
+]);
+
 // `archived` is public by default — a repealed bylaw stays part of the public
 // record — but an instance may configure otherwise.
 const archivedIsPublic = computed(() => isPublicStatus('archived'));
@@ -114,7 +176,10 @@ const dropdownItems = computed(() => {
       label: t('records.editor.saveAndPublish'),
       icon: 'i-lucide-send',
       onClick: () => {
-        selectedPublishStatus.value = props.status;
+        publishingInOwnStatus.value = true;
+        selectedPublishStatus.value = offerPublicStatus.value
+          ? publicTargets.value[0]!.value
+          : props.status;
         showPublishModal.value = true;
       },
     });
@@ -187,6 +252,7 @@ const dropdownItems = computed(() => {
       label: t('records.editor.changeStatusTo', { status: option.label }),
       icon: option.icon || 'i-lucide-circle',
       onClick: () => {
+        publishingInOwnStatus.value = false;
         selectedPublishStatus.value = option.value;
         showPublishModal.value = true;
       },
@@ -246,6 +312,7 @@ const confirmPublish = () => {
   emit('publish', selectedPublishStatus.value || undefined);
   showPublishModal.value = false;
   selectedPublishStatus.value = null;
+  publishingInOwnStatus.value = false;
 };
 
 const confirmUnpublish = () => {
@@ -413,6 +480,20 @@ const formatTime = (date: Date) => {
                     status: getRecordStatusLabel(publishTargetStatus),
                   })
             }}
+          </p>
+          <URadioGroup
+            v-if="offerPublicStatus"
+            :model-value="publishTargetStatus"
+            @update:model-value="selectedPublishStatus = String($event)"
+            :legend="t('records.editor.publishStatusChoice')"
+            :items="publishStatusChoices"
+            value-key="value"
+          />
+          <p
+            v-else-if="noPublicStatusAllowed"
+            class="text-sm text-gray-600 dark:text-gray-400"
+          >
+            {{ t('records.editor.publishNoPublicStatusAllowed') }}
           </p>
           <div
             class="bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-lg p-4"
