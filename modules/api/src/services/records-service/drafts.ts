@@ -217,10 +217,12 @@ export class RecordsDrafts {
         markdown_body: data.markdownBody || null,
         metadata: data.metadata ? JSON.stringify(data.metadata) : null,
         geography: data.geography ? JSON.stringify(data.geography) : null,
-        attached_files:
-          data.attachedFiles && data.attachedFiles.length > 0
-            ? JSON.stringify(data.attachedFiles)
-            : null,
+        // An empty list is stored as '[]', not NULL: NULL means "no list"
+        // and publishing it over a record keeps the record's attachments,
+        // while '[]' is the clerk removing them all (server-owned-fields).
+        attached_files: Array.isArray(data.attachedFiles)
+          ? JSON.stringify(data.attachedFiles)
+          : null,
         linked_records:
           data.linkedRecords && data.linkedRecords.length > 0
             ? JSON.stringify(data.linkedRecords)

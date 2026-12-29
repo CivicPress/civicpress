@@ -687,69 +687,63 @@ export class RecordManager {
     } = {}
   ): Promise<Record<string, unknown> | null> {
     const { ResourceLockManager } = await import('../saga/resource-lock.js');
-    const { SagaLockError } = await import('../saga/errors.js');
+    const { serverOwnedFieldsLockKey } =
+      await import('./server-owned-fields.js');
     const lockManager = new ResourceLockManager(this.db);
-    const lockKey = `capture:${id}`;
-    const holderId = `merge-capture-${Date.now()}-${Math.random()
-      .toString(36)
-      .slice(2)}`;
 
-    // Bounded acquire: capture merges are one record update each, but that
-    // update commits through the serialized git index, so N racing writers
-    // legitimately queue for N full update durations (seconds each under
-    // load). Budget generously and still give up loudly rather than write
-    // unlocked.
-    const maxAttempts = 60;
-    for (let attempt = 1; ; attempt++) {
-      try {
-        // External (non-saga) acquisition: writes the saga_states stub the
-        // lock row's enforced FK requires.
-        await lockManager.acquireExternalLock(lockKey, holderId, 30_000);
-        break;
-      } catch (error) {
-        if (error instanceof SagaLockError && attempt < maxAttempts) {
-          await new Promise((r) => setTimeout(r, 250));
-          continue;
-        }
-        throw error;
-      }
+    // Bounded acquire (withExternalLock: 60 × 250 ms): capture merges are one
+    // record update each, but that update commits through the serialized git
+    // index, so N racing writers legitimately queue for N full update
+    // durations (seconds each under load). Budget generously and still give
+    // up loudly rather than write unlocked. Publishing a draft over the record
+    // takes the same lock (PublishDraftSaga), so neither overwrites the other.
+    return lockManager.withExternalLock(
+      serverOwnedFieldsLockKey(id),
+      'merge-capture',
+      () => this.mergeCaptureLocked(id, partialCapture, user, options)
+    );
+  }
+
+  private async mergeCaptureLocked(
+    id: string,
+    partialCapture: Record<string, unknown>,
+    user: AuthUser,
+    options: {
+      precondition?: (existingCapture: Record<string, unknown>) => boolean;
+      appendAttachedFile?: { id: string } & Record<string, unknown>;
+    }
+  ): Promise<Record<string, unknown> | null> {
+    const record = await this.getRecord(id);
+    if (!record) {
+      throw new Error(`Record not found: ${id}`);
+    }
+    // Extension fields may surface top-level after parse.
+    const existing: Record<string, unknown> =
+      (record.metadata?.capture as Record<string, unknown> | undefined) ??
+      ((record as unknown as Record<string, unknown>).capture as
+        | Record<string, unknown>
+        | undefined) ??
+      {};
+
+    if (options.precondition && !options.precondition(existing)) {
+      return null;
     }
 
-    try {
-      const record = await this.getRecord(id);
-      if (!record) {
-        throw new Error(`Record not found: ${id}`);
+    const merged = { ...existing, ...partialCapture };
+    const request: UpdateRecordRequest = {
+      metadata: { capture: merged },
+    };
+    if (options.appendAttachedFile) {
+      const attached = record.attachedFiles ?? [];
+      if (!attached.some((f) => f?.id === options.appendAttachedFile!.id)) {
+        request.attachedFiles = [
+          ...attached,
+          options.appendAttachedFile,
+        ] as RecordData['attachedFiles'];
       }
-      // Extension fields may surface top-level after parse.
-      const existing: Record<string, unknown> =
-        (record.metadata?.capture as Record<string, unknown> | undefined) ??
-        ((record as unknown as Record<string, unknown>).capture as
-          | Record<string, unknown>
-          | undefined) ??
-        {};
-
-      if (options.precondition && !options.precondition(existing)) {
-        return null;
-      }
-
-      const merged = { ...existing, ...partialCapture };
-      const request: UpdateRecordRequest = {
-        metadata: { capture: merged },
-      };
-      if (options.appendAttachedFile) {
-        const attached = record.attachedFiles ?? [];
-        if (!attached.some((f) => f?.id === options.appendAttachedFile!.id)) {
-          request.attachedFiles = [
-            ...attached,
-            options.appendAttachedFile,
-          ] as RecordData['attachedFiles'];
-        }
-      }
-      await this.updateRecord(id, request, user);
-      return merged;
-    } finally {
-      await lockManager.releaseExternalLock(lockKey, holderId).catch(() => {});
     }
+    await this.updateRecord(id, request, user);
+    return merged;
   }
 
   /**

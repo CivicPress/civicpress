@@ -94,6 +94,56 @@ Status transitions:
 - Transitions validated by workflow rules
 - Status change history tracked
 
+## Server-owned fields
+
+Some frontmatter is written onto the **record** by the server, not by the
+editor, and can land while a clerk already has a draft open:
+
+| Field                   | Written by                                                                                                                                                      |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capture`               | BroadcastBox — upload finalize (`av_file`, `redaction_status`), the device manifest (timing, `segments`), the redaction worker (`public_file`, latch, attempts) |
+| `transcript_status`     | Transcription service (the transcript's trust label)                                                                                                            |
+| `media.transcript`      | Transcription service (path of the WebVTT artifact)                                                                                                             |
+| `media.transcript_data` | Transcription service (the structured transcript)                                                                                                               |
+| `document_number`       | Core, at first publish (legal register number)                                                                                                                  |
+
+When a draft is published:
+
+- `capture`, `transcript_status`, `media.transcript` and `media.transcript_data`
+  are **never taken from the draft** — not over an existing record, and not on a
+  first publish. Where the record holds them, the record's value is kept; where
+  it does not, they stay absent. A draft keeps no copy of what it was created
+  from, so it cannot tell a deliberate change from a stale one; no editor
+  surface edits them; and the workers trust them (the redaction worker
+  publishes whatever `capture.av_file` names). They change only through their
+  own server paths, such as the redaction override.
+- `document_number` keeps the record's value once the record has one. A first
+  publish may supply its own (validated by document numbering).
+- The draft's other fields replace the record's as before, including other keys
+  under `media` (`livestream`, `minutes`, …).
+
+Attachments follow the draft, except an attachment the server added that a
+server-owned field still points at: today the public 'Recording' entry whose id
+is `capture.public_file`. It is kept even when the draft's list lacks it
+(de-duplicated by id). Any other attachment the clerk removed in the editor
+stays removed, and an empty list removes them all. A draft that holds no
+attachment list at all keeps the record's.
+
+The publish reads and writes the record under the same `capture:<id>` lock as
+`RecordManager.mergeCapture`, and re-reads the row before it writes the record
+file, so a server write that lands during the publish is neither overwritten nor
+missing from the file.
+
+The list lives in one place, `core/src/records/server-owned-fields.ts`; a new
+server-side writer adds its paths there.
+
+Known limitation: the transcription service also writes draft structured minutes
+(`topics`, `minutes_status: draft`) onto the record. Those are meant to be edited
+by the clerk, so they are not server-owned: a draft taken before transcription
+finished replaces them when published, and the draft minutes are lost (the
+transcript itself is kept). Telling a deliberate edit from a stale copy would
+need a snapshot of the record on the draft row.
+
 ## Record Types
 
 Supported record types:
