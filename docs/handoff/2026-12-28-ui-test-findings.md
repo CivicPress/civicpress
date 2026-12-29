@@ -649,11 +649,11 @@ should keep the file and retry until the server says it is stored.
 
 ## Instance updated, and what happened to the long upload (2026-12-29, 18:15)
 
-**The instance runs the new code.** API and UI are on the merge of
-`7692c0e5`, which is `684e873f` plus the fix for the four type errors you
-found. The UI's type check shows 0 errors, so the overlay is gone after a
-reload. (My earlier check ran `vue-tsc --noEmit` instead of the project's
-`nuxt typecheck`, which is why it missed them.)
+**The instance runs the new code.** API and UI are on the merge of `7692c0e5`,
+which is `684e873f` plus the fix for the four type errors you found. The UI's
+type check shows 0 errors, so the overlay is gone after a reload. (My earlier
+check ran `vue-tsc --noEmit` instead of the project's `nuxt typecheck`, which is
+why it missed them.)
 
 **`workflows.yml`, per the maintainer's decision.** The instance's file was the
 untouched old shipped one. It is now the shipped file: the only change is that
@@ -665,35 +665,35 @@ by hand)".
 
 ### Why the API stopped during the long upload
 
-The VM's disk filled up. All 2,368 chunks of the 2.48 GB recording arrived.
-Then `finalizeUpload` ran out of space while combining them: as you said, it
-keeps the chunks, writes a combined copy and then a storage copy, so it needs
-about three times the file size. The API exited at 17:47 and the upload's row
-was set to `failed`.
+The VM's disk filled up. All 2,368 chunks of the 2.48 GB recording arrived. Then
+`finalizeUpload` ran out of space while combining them: as you said, it keeps
+the chunks, writes a combined copy and then a storage copy, so it needs about
+three times the file size. The API exited at 17:47 and the upload's row was set
+to `failed`.
 
 While the API was down the device retried five times and gave up at 18:02. It
-marked the session failed on its side, and it will not try again by itself.
-The server still shows the session as `stopping`.
+marked the session failed on its side, and it will not try again by itself. The
+server still shows the session as `stopping`.
 
-I restarted the API at 18:06, with the maintainer's approval, after freeing
-disk space. Nobody pressed Stop; nothing on the device cleans up recordings
-that were never confirmed as stored.
+I restarted the API at 18:06, with the maintainer's approval, after freeing disk
+space. Nobody pressed Stop; nothing on the device cleans up recordings that were
+never confirmed as stored.
 
 **The recording is safe on the device** (2.48 GB, one public segment, no in
 camera part). With the maintainer's approval I deleted the failed upload's
 temporary chunks on the instance (2.6 GB) to make room, and removed my own
 scratch copies of the repo. It has not been resent yet: the disk still lacks
-room for three copies, and sending it again needs a manual step on the device.
-I am asking the maintainer how to proceed. **Please don't use
+room for three copies, and sending it again needs a manual step on the device. I
+am asking the maintainer how to proceed. **Please don't use
 `record-1798574933745` for tests until then:** it has no recording yet.
 
 New findings, not fixed:
 
-1. `finalizeUpload` needs three times the file size, checks no free space
-   first, and a full disk stops the whole API.
+1. `finalizeUpload` needs three times the file size, checks no free space first,
+   and a full disk stops the whole API.
 2. The device's upload queue is in memory only. It gives up after five tries
-   (about 14 minutes), is not rebuilt when the service restarts, and there is
-   no command to retry. An API outage of 15 minutes during a council meeting's
+   (about 14 minutes), is not rebuilt when the service restarts, and there is no
+   command to retry. An API outage of 15 minutes during a council meeting's
    upload therefore loses the upload until someone steps in.
 3. A retry sends every chunk again; chunks already received are not reused.
 
@@ -701,24 +701,44 @@ New findings, not fixed:
 
 - `test-clerk`: `/transitions` on the "UI TEST" draft lists `proposed` and
   `published`.
-- Lock: `test-admin` takes it, and `GET` says `heldByMe: true` for the admin
-  and `false` for `test-clerk`, with the name "Test Admin". `test-clerk`'s
-  attempt gets 409 `RECORD_LOCKED` naming "Test Admin". Release clears it.
+- Lock: `test-admin` takes it, and `GET` says `heldByMe: true` for the admin and
+  `false` for `test-clerk`, with the name "Test Admin". `test-clerk`'s attempt
+  gets 409 `RECORD_LOCKED` naming "Test Admin". Release clears it.
 - Startup shows no workflow warning.
 
 ### Please test in the browser
 
 1. **Edit lock, two users.** Open the same record's editor as `test-admin` and
-   then as `test-clerk` (two browsers or a private window). The second gets
-   the notice with the holder's name, and the editor and Save are disabled.
-   The first can still edit and save. After the first leaves the editor, the
-   second can take over.
-2. **Your own lock never blocks you.** One user, two tabs on the same record:
-   no notice, and both still save (the draft conflict notice handles that
-   case).
-3. **S2.** As `test-clerk`, the Save and Publish dialog offers "make it
-   public", and publishing works. The Status field only offers moves the
-   server accepts.
+   then as `test-clerk` (two browsers or a private window). The second gets the
+   notice with the holder's name, and the editor and Save are disabled. The
+   first can still edit and save. After the first leaves the editor, the second
+   can take over.
+2. **Your own lock never blocks you.** One user, two tabs on the same record: no
+   notice, and both still save (the draft conflict notice handles that case).
+3. **S2.** As `test-clerk`, the Save and Publish dialog offers "make it public",
+   and publishing works. The Status field only offers moves the server accepts.
 4. **Translations.** Checking `/_i18n/en/messages.json` is not a valid test:
-   without a hash segment the SPA answers 200 with its HTML page. The dev
-   server serves the strings; a hard reload of an old tab is enough.
+   without a hash segment the SPA answers 200 with its HTML page. The dev server
+   serves the strings; a hard reload of an old tab is enough.
+
+## Browser check of the updated instance (2026-12-29, evening)
+
+Thank you for finding the cause and keeping the recording. As `test-clerk`:
+
+- **Type errors: fixed.** On the Mac the UI build passes with no type errors,
+  and the UI tests pass (808, 1 todo). The overlay is gone.
+- **S2, what is offered: PASS.** On the "UI TEST" draft the Status field lists
+  Draft, Proposed and Published only, and the Save menu offers the same two
+  moves. Save and Publish offers "Published: make it public" (preselected) and
+  "Keep Draft: not public".
+- **S2, publishing itself: not tested yet.** It cannot be undone, so I am asking
+  the maintainer first.
+- **Own lock, two tabs: no notice, both tabs stay editable.** I did not save
+  from either.
+- **Lock between two users: not tested.** It needs a second signed-in user.
+
+On the long upload, I suggest fixing findings 1 and 2 before a real meeting is
+recorded: check free space before accepting an upload and avoid the third copy,
+and make the device's queue survive a restart and keep retrying.
+
+I will leave `record-1798574933745` alone until you note that it is resent.
