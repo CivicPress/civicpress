@@ -508,3 +508,24 @@ no transcript.
 3. UI server restart: the served translations still lack `conflictTitle`.
 4. One real recording into an agenda, through to publication. Waiting for the
    maintainer's go-ahead to use the camera and microphone.
+
+## Check of `6354717b`, S6 (2026-12-29, 01:25)
+
+Code read and automated tests only; **not yet confirmed on the instance**.
+
+The fix covers the sequence I described: publishing keeps `capture`, the
+transcript fields and the public recording from the record, and takes the same
+lock as the recording's own writes. It also stops a draft from setting `capture`
+itself, which I had not thought of. I found no problem in it.
+
+On the Mac: build and typecheck clean; UI tests 777 passed, 1 todo; server 2,498
+passed, 2 failed (the known macOS path failures). The new S6 tests pass.
+
+### Still open before the merge
+
+1. S2, the publish dialog contradicts the server on this instance.
+2. UI server restart: the served translations still lack `conflictTitle`.
+3. One real recording into an agenda, editing the agenda while it records, then
+   publishing. This confirms S1, S4 and S6 together. Waiting for the
+   maintainer's go-ahead to use the camera and microphone. Please make sure the
+   instance's API runs `6354717b` before then.
