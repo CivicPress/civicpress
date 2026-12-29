@@ -216,3 +216,67 @@ items above are still open at this commit.
 
 New, optional: the Drafts page (`/records/drafts`) still previews raw Markdown.
 The records list no longer does since `a9b1646b`.
+
+## Session workflow, agenda to public (2026-12-28, late, at `5c830a50`)
+
+One run as `test-clerk`, real recording of about one minute on the test device.
+Result: a session can reach the public, but not starting from a draft agenda.
+
+| Step                                                      | Result                       |
+| --------------------------------------------------------- | ---------------------------- |
+| Write an agenda in a new Session draft                    | PASS                         |
+| Start recording on that draft                             | **FAIL**, not possible in UI |
+| Start recording from Settings, lands on the live controls | PASS                         |
+| Go in camera, reload, cancel resume, resume public, stop  | PASS                         |
+| Video and transcript on the record                        | PASS, in under a minute      |
+| In camera part hidden in the public video                 | PASS, black and silent       |
+| Guest cannot open the draft record or the original video  | PASS, 404 and 401            |
+| Add the agenda to the recorded session, publish           | PASS                         |
+| Guest sees it in the API record, list and search          | PASS                         |
+
+The in camera segment is 16.5 s to 37.9 s; the public video is blank from 13.5 s
+to 42.9 s, which matches the 3 s / 5 s padding.
+
+### S1. A recording cannot be started on an existing agenda (main gap)
+
+"Start session" asks only for a device and a title, and always creates a new
+record. With the same title as my agenda draft, I ended up with two records: the
+agenda (`record-1798517030877`, still a draft) and the recording
+(`record-1798517056069`). I had to retype the agenda.
+
+The architecture design (2026-06-20, section 4) says one meeting is one
+`session` record, with the agenda written first. The API already allows it:
+`POST /broadcast-box/sessions` takes a `civicpressSessionId` and accepts drafts.
+From reading the code only, not tried. The UI calls `/quick-start` instead.
+
+Suggestion: a "Start recording" action on a session draft, or a choice of
+existing session in the dialog.
+
+### S2. "Save and Publish" keeps the status at Draft
+
+On a recorded session, "Save and Publish" then "Publish" would leave it
+invisible to the public unless the Status field is first set to Published. The
+dialog does say so, but the button name suggests otherwise. Offering "make it
+public" in that dialog would help.
+
+### S3. Guests receive the author's email address
+
+The guest API response for a published record includes `metadata.authorEmail`,
+and the guest raw view includes the email too. Is that intended? It also
+includes the original recording's file id; the file itself is refused (401).
+
+### S4. The public video is reachable before the record is published
+
+While the record was still a draft (404 for guests), its redacted video and
+transcript files could be downloaded by a guest who has the address. A code
+comment says "A/V is public regardless", so this looks deliberate. Noted so the
+maintainer can confirm it.
+
+### S5. Small: attachment category is blank in the editor
+
+The recording has the category "Recording", but the Category field on the edit
+page is empty. The value was still there after publishing.
+
+Not tested: the guest page in a signed-out browser (only the API, and that the
+page answers 200), speech in the transcript (the room was silent), a session
+that stays public throughout, and losing the device during a recording.
