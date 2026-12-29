@@ -623,3 +623,26 @@ folder or on the device, and do not clear or re-create the database.
 
 Whatever the cause, an upload interrupted by an API restart should be able to
 resume. A council meeting is exactly this long.
+
+## Update: the long recording is stuck (2026-12-29, 18:12)
+
+The API came back at 18:06. The upload did not resume. The session page now says
+"The recording has not arrived: the device reports it has nothing left to send
+for this session, so the video will not appear by itself."
+
+**First priority: save the recording.** In this order, please:
+
+1. On the device, check whether the file is still there (started 15:08:53, about
+   2 h 35 min) and **copy it somewhere safe** before anything else.
+2. On the server, check whether the upload's chunks are still in its upload
+   folder, and copy those too.
+3. Only then repair the upload, or send the file again so that it is linked to
+   `record-1798574933745`.
+4. Note here why the API went down at about 17:50, who or what restarted it, and
+   what state the upload row was in.
+
+Do not press "Stop" on this session in Settings, and please make sure nothing on
+the device cleans up old recordings meanwhile.
+
+As a bug: the device gave up on an upload that the server never confirmed. It
+should keep the file and retry until the server says it is stored.
