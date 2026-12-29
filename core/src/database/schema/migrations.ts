@@ -477,6 +477,35 @@ export async function runAuditLogMigrations(exec: DDLExecutor): Promise<void> {
 }
 
 /**
+ * Optimistic concurrency on drafts (bug 1, 2026-12-28: a stale tab silently
+ * overwrote what another tab had saved). Drafts that exist at upgrade start at
+ * version 1 with no editor session; see DraftStore.saveDraft.
+ */
+const DRAFT_VERSION_MIGRATIONS: ColumnMigration[] = [
+  {
+    id: 'record_drafts.version',
+    table: 'record_drafts',
+    column: 'version',
+    ddl: 'ALTER TABLE record_drafts ADD COLUMN version INTEGER NOT NULL DEFAULT 1',
+    description: 'Draft version, incremented by every write',
+  },
+  {
+    id: 'record_drafts.last_edit_session',
+    table: 'record_drafts',
+    column: 'last_edit_session',
+    ddl: 'ALTER TABLE record_drafts ADD COLUMN last_edit_session TEXT',
+    description: 'Editor session that wrote the draft last (NULL if unknown)',
+  },
+];
+
+/** Add `version` + `last_edit_session` to `record_drafts` on an existing database. */
+export async function runDraftVersionMigrations(
+  exec: DDLExecutor
+): Promise<void> {
+  await ensureColumns(exec, DRAFT_VERSION_MIGRATIONS);
+}
+
+/**
  * Ledger ids of every migration that adds a COLUMN — as opposed to the data
  * backfill and the index, which have no schema state to re-derive and so
  * legitimately report `applied` on a database that has only just been created.
@@ -490,6 +519,7 @@ export const COLUMN_MIGRATION_IDS: readonly string[] = [
   ...USER_SECURITY_MIGRATIONS,
   ...SEARCH_INDEX_MIGRATIONS,
   ...AUDIT_LOG_MIGRATIONS,
+  ...DRAFT_VERSION_MIGRATIONS,
   workflowStateMigration('records'),
   workflowStateMigration('record_drafts'),
 ].map((migration) => migration.id);

@@ -460,6 +460,12 @@ class DeleteDraftStep extends BaseSagaStep<PublishDraftContext, void> {
           (backup.linked_geography_files as string | null) ?? null,
         author: String(backup.author ?? ''),
         created_by: String(backup.created_by ?? backup.author ?? ''),
+        // Same version and last editor as before the delete, so the editor
+        // that still has this draft open is not told of a conflict on its
+        // next save after a failed publish.
+        version:
+          typeof backup.version === 'number' ? backup.version : undefined,
+        last_edit_session: (backup.last_edit_session as string | null) ?? null,
       });
       coreDebug(`Restored draft ${context.draftId} after saga rollback`, {
         draftId: context.draftId,

@@ -478,6 +478,15 @@ export class DatabaseService {
     return this.drafts.updateDraft(...args);
   }
 
+  // createDraft/updateDraft stay Promise<void>: modules/realtime assigns this
+  // service to an interface with those signatures. The versioned write is a
+  // separate method.
+  async saveDraft(
+    ...args: Parameters<DraftStore['saveDraft']>
+  ): ReturnType<DraftStore['saveDraft']> {
+    return this.drafts.saveDraft(...args);
+  }
+
   async deleteDraft(
     ...args: Parameters<DraftStore['deleteDraft']>
   ): Promise<void> {

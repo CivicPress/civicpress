@@ -48,6 +48,8 @@ interface DraftOrRecord {
   commit_ref?: string;
   commit_signature?: string;
   isDraft: boolean;
+  /** Draft rows only: the version an editor's next save is based on. */
+  draftVersion?: number;
 }
 
 function parseJsonObject(
@@ -226,6 +228,7 @@ export class RecordsFrontmatterAndPublish {
                   refreshedDraft.last_draft_saved_at
                 ),
                 isDraft: true,
+                draftVersion: refreshedDraft.version,
               };
             }
           } catch (error) {
@@ -259,6 +262,7 @@ export class RecordsFrontmatterAndPublish {
           updated_at: normalizeDateString(draft.updated_at),
           last_draft_saved_at: normalizeDateString(draft.last_draft_saved_at),
           isDraft: true,
+          draftVersion: draft.version,
         };
       }
     }

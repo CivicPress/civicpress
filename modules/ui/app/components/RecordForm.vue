@@ -14,6 +14,7 @@ import {
   prependTitleToMarkdown,
 } from '~/composables/recordMarkdown';
 import { useRecordEditorActions } from '~/composables/useRecordEditorActions';
+import { useDraftSync } from '~/composables/useDraftSync';
 
 // Props
 interface Props {
@@ -151,6 +152,13 @@ const editorRef = ref<InstanceType<typeof MarkdownEditor> | null>(null);
 const editorContainerRef = ref<HTMLDivElement | null>(null);
 const sidebarRef = ref<InstanceType<typeof RecordSidebar> | null>(null);
 
+// Draft version this editor's copy is based on (bug 1: a stale tab silently
+// overwrote newer saved work). The collaborative surface sends no version:
+// Yjs merges collaborators and the snapshot writer bumps the version.
+const draftSync = useDraftSync(form, {
+  versioned: () => !props.collaborativeMode,
+});
+
 // Computed property for preview content (includes title as H1)
 const previewContent = computed(() => {
   return prependTitleToMarkdown(form.title || '', form.markdownBody || '');
@@ -211,6 +219,50 @@ const fetchAllowedTransitions = async () => {
   }
 };
 
+// Copy a GET ?edit=true answer into the form (load and "Load the newer
+// version"), and record which draft version it is.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const applyServerRecord = (data: any) => {
+  isDraft.value = data.isDraft || false;
+  // Track if there are unpublished changes (when viewing a published record with a draft)
+  hasUnpublishedChanges.value = data.hasUnpublishedChanges || false;
+
+  form.id = data.id;
+  form.type = data.type;
+  form.status = data.status; // Legal status (stored in YAML + DB)
+  // Initialize workflowState from API, default to 'draft' only if not provided
+  form.workflowState =
+    data.workflowState !== undefined && data.workflowState !== null
+      ? data.workflowState
+      : 'draft'; // Internal editorial status (DB-only, never in YAML)
+
+  // Extract title from markdown content if first line is H1, otherwise use data.title
+  const rawContent = data.markdownBody || data.content || '';
+  const extractedTitle = extractTitleFromMarkdown(rawContent);
+  form.title = extractedTitle || data.title || '';
+  form.markdownBody = extractedTitle
+    ? stripFirstLineFromMarkdown(rawContent)
+    : rawContent;
+
+  form.description = data.metadata?.description || '';
+  form.tags = data.metadata?.tags || [];
+  form.geography = data.geography;
+  form.attachedFiles = data.attachedFiles || [];
+  form.linkedRecords = data.linkedRecords || [];
+  form.linkedGeographyFiles = data.linkedGeographyFiles || [];
+  form.metadata = data.metadata || { tags: [], description: '' };
+
+  // Store metadata for YAML display
+  recordAuthor.value =
+    data.author || data.created_by || authStore.user?.username || '';
+  recordCreatedAt.value =
+    data.created_at || data.created || new Date().toISOString();
+  recordUpdatedAt.value =
+    data.updated_at || data.updated || new Date().toISOString();
+
+  draftSync.noteLoaded(data);
+};
+
 // Initialize form
 onMounted(async () => {
   await Promise.all([fetchRecordTypes(), fetchRecordStatuses()]);
@@ -224,43 +276,7 @@ onMounted(async () => {
       )) as ApiResponse;
 
       if (response?.success && response?.data) {
-        const data = response.data;
-        isDraft.value = data.isDraft || false;
-        // Track if there are unpublished changes (when viewing a published record with a draft)
-        hasUnpublishedChanges.value = data.hasUnpublishedChanges || false;
-
-        form.id = data.id;
-        form.type = data.type;
-        form.status = data.status; // Legal status (stored in YAML + DB)
-        // Initialize workflowState from API, default to 'draft' only if not provided
-        form.workflowState =
-          data.workflowState !== undefined && data.workflowState !== null
-            ? data.workflowState
-            : 'draft'; // Internal editorial status (DB-only, never in YAML)
-
-        // Extract title from markdown content if first line is H1, otherwise use data.title
-        const rawContent = data.markdownBody || data.content || '';
-        const extractedTitle = extractTitleFromMarkdown(rawContent);
-        form.title = extractedTitle || data.title || '';
-        form.markdownBody = extractedTitle
-          ? stripFirstLineFromMarkdown(rawContent)
-          : rawContent;
-
-        form.description = data.metadata?.description || '';
-        form.tags = data.metadata?.tags || [];
-        form.geography = data.geography;
-        form.attachedFiles = data.attachedFiles || [];
-        form.linkedRecords = data.linkedRecords || [];
-        form.linkedGeographyFiles = data.linkedGeographyFiles || [];
-        form.metadata = data.metadata || { tags: [], description: '' };
-
-        // Store metadata for YAML display
-        recordAuthor.value =
-          data.author || data.created_by || authStore.user?.username || '';
-        recordCreatedAt.value =
-          data.created_at || data.created || new Date().toISOString();
-        recordUpdatedAt.value =
-          data.updated_at || data.updated || new Date().toISOString();
+        applyServerRecord(response.data);
 
         await fetchAllowedTransitions();
 
@@ -323,6 +339,9 @@ onMounted(async () => {
         recordUpdatedAt.value =
           props.record.updated_at || new Date().toISOString();
 
+        // The version of this copy is unknown: its saves carry none.
+        draftSync.markSynced();
+
         // Initialize lock after fallback data is set
         initializeLock();
       }
@@ -361,31 +380,21 @@ const autosave = useAutosave(form, {
   // collaborators). The client save shifts to a defense-in-depth backstop
   // fired on editor blur (handleEditorBlur) and on explicit save. (spec §5.4)
   collaborativeMode: props.collaborativeMode,
-  onSave: async (data) => {
+  onSave: async () => {
     if (!props.isEditing || !form.id) return;
+    // Every autosave, blur-save and retry passes here: nothing is sent while a
+    // conflict is unresolved, while publishing, or when nothing changed.
+    const save = draftSync.beginSave();
+    if (!save) return;
 
     autosaveStatus.value = 'saving';
 
     try {
-      await $civicApi(`/api/v1/records/${form.id}/draft`, {
+      const response = (await $civicApi(`/api/v1/records/${form.id}/draft`, {
         method: 'PUT',
-        body: {
-          title: data.title,
-          type: data.type,
-          status: data.status, // Legal status (stored in YAML + DB)
-          workflowState: data.workflowState, // Internal editorial status (DB-only, never in YAML)
-          markdownBody: prependTitleToMarkdown(data.title, data.markdownBody),
-          metadata: {
-            ...data.metadata,
-            tags: data.tags,
-            description: data.description,
-          },
-          geography: data.geography,
-          attachedFiles: data.attachedFiles,
-          linkedRecords: data.linkedRecords,
-          linkedGeographyFiles: data.linkedGeographyFiles,
-        },
-      });
+        body: save.body,
+      })) as ApiResponse;
+      save.done(response?.data);
 
       autosaveStatus.value = 'saved';
       lastSaved.value = new Date();
@@ -398,6 +407,11 @@ const autosave = useAutosave(form, {
         sidebarRef.value.refreshYaml();
       }
     } catch (err) {
+      // A refused stale save: the notice takes over; no retries.
+      if (save.conflicted(err)) {
+        autosaveStatus.value = draftSync.conflict.value ? 'error' : 'idle';
+        return;
+      }
       autosaveStatus.value = 'error';
       throw err;
     }
@@ -466,7 +480,63 @@ const {
   editorRef,
   sidebarRef,
   startAutosave,
+  draftSync,
 });
+
+// Conflict notice, choice 1: replace the form with the saved version (the
+// person's unsaved text is given up).
+const loadOtherVersion = async () => {
+  if (!form.id) return;
+  try {
+    const response = (await $civicApi(
+      `/api/v1/records/${form.id}?edit=true`
+    )) as ApiResponse;
+    if (!response?.success || !response?.data) {
+      throw new Error('No record in the answer');
+    }
+    applyServerRecord(response.data);
+    autosaveStatus.value = 'idle';
+    if (response.data.isDraft) {
+      emit('saved', response.data);
+    }
+  } catch (err) {
+    console.error('Failed to load the other version:', err);
+    toast.add({
+      title: t('common.error'),
+      description: t('records.editor.conflictLoadFailed'),
+      color: 'error',
+    });
+  }
+};
+
+// Conflict notice, choice 2: save the person's text over the newer version.
+// Still a compare-and-swap, based on the version the server reported.
+const saveMineAnyway = async () => {
+  draftSync.rebaseOnCurrent();
+  await handleSaveDraft();
+};
+
+const conflictGone = computed(
+  () => draftSync.conflict.value?.currentVersion === null
+);
+const conflictActions = computed(() => [
+  {
+    label: conflictGone.value
+      ? t('records.editor.conflictLoadCurrent')
+      : t('records.editor.conflictLoadNewer'),
+    color: 'neutral' as const,
+    variant: 'outline' as const,
+    onClick: loadOtherVersion,
+  },
+  {
+    label: conflictGone.value
+      ? t('records.editor.conflictSaveMineAsNew')
+      : t('records.editor.conflictSaveMine'),
+    color: 'warning' as const,
+    variant: 'solid' as const,
+    onClick: saveMineAnyway,
+  },
+]);
 
 // Preview toggle
 const togglePreview = () => {
@@ -598,6 +668,27 @@ defineExpose({
       :title="`Record locked by ${lockedBy}`"
       description="You cannot edit this record while it's locked by another user."
       icon="i-lucide-lock"
+      class="mx-4 mt-4"
+    />
+
+    <!-- Draft conflict: a newer version was saved elsewhere (bug 1) -->
+    <UAlert
+      v-if="draftSync.conflict.value"
+      data-testid="draft-conflict-notice"
+      color="warning"
+      variant="soft"
+      icon="i-lucide-triangle-alert"
+      :title="
+        conflictGone
+          ? t('records.editor.conflictGoneTitle')
+          : t('records.editor.conflictTitle')
+      "
+      :description="
+        conflictGone
+          ? t('records.editor.conflictGoneDescription')
+          : t('records.editor.conflictDescription')
+      "
+      :actions="conflictActions"
       class="mx-4 mt-4"
     />
 

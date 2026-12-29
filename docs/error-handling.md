@@ -385,6 +385,9 @@ throw new NotFoundError('Resource not found');
 ### Domain-Specific Codes
 
 - `RECORD_NOT_FOUND`, `RECORD_VALIDATION_ERROR`, `RECORD_CONFLICT`
+- `DRAFT_CONFLICT` (409) - a draft save was based on an outdated version and
+  nothing was written; `details.currentVersion` is the draft's version, or
+  `null` when the draft no longer exists (`DraftConflictError`)
 - `TEMPLATE_NOT_FOUND`, `TEMPLATE_EXISTS`, `TEMPLATE_VALIDATION_ERROR`,
   `TEMPLATE_SYSTEM_ERROR`
 - `GEOGRAPHY_NOT_FOUND`, `GEOGRAPHY_VALIDATION_ERROR`

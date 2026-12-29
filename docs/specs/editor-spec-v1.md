@@ -442,6 +442,51 @@ Content-Type: application/json
 }
 ```
 
+##### Version check (stale copies)
+
+A save may say which version of the draft it is based on, so that a tab holding
+an outdated copy cannot silently overwrite newer saved work. Both body fields
+are optional:
+
+- `baseVersion` (integer ≥ 0): the draft version the sender's copy is based on.
+  `0` means "there was no draft when I loaded" (a published record opened for
+  editing). Absent or `null`: no check, the save is applied as before.
+- `editSession` (string, 1–64 characters): opaque id of one mounted editor.
+  Stored with the draft, never returned.
+
+Malformed values are answered 400 (`Invalid record data`) and nothing is
+written.
+
+`data.draftVersion` (integer) is returned by `GET /api/v1/records/:id?edit=true`
+when `isDraft` is true, by every 200 of this endpoint (the version produced by
+that write), and by `POST /api/v1/records` (201). Every write of a draft
+increments it, including saves without `baseVersion`.
+
+With `baseVersion`, the save is applied only if the draft still has that
+version, or if the same `editSession` wrote it last (so an editor never
+conflicts with its own earlier save, such as a retry whose reply was lost). The
+check and the write are one SQL statement. Otherwise nothing is written and the
+answer is:
+
+```json
+{
+  "success": false,
+  "error": {
+    "message": "Draft 'abc123' has a newer saved version",
+    "code": "DRAFT_CONFLICT",
+    "details": { "currentVersion": 1798504337092001 },
+    "correlationId": "err_..."
+  }
+}
+```
+
+(HTTP 409.) `currentVersion` is `null`, with the message
+`Draft 'abc123' no longer exists`, when the draft has been published or deleted
+since the sender loaded it and `baseVersion` is 1 or more: the draft is not
+re-created from that outdated copy. To save over the newer version on purpose,
+send the save again with `baseVersion` set to `currentVersion` (or `0` when it
+was `null`).
+
 #### POST /api/v1/records/:id/publish
 
 **Request:**

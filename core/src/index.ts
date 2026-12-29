@@ -97,6 +97,8 @@ export type {
 
 // Export database services
 export { DatabaseService } from './database/database-service.js';
+export { newDraftVersion } from './database/stores/draft-store.js';
+export type { DraftSaveGuard } from './database/stores/draft-store.js';
 export {
   DatabaseAdapter,
   DatabaseConfig,
@@ -252,6 +254,7 @@ export {
   RecordNotFoundError,
   RecordValidationError,
   RecordConflictError,
+  DraftConflictError,
   TemplateNotFoundError,
   TemplateExistsError,
   TemplateValidationError,

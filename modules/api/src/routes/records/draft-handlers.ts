@@ -7,7 +7,8 @@ import {
   authMiddleware,
 } from '../../middleware/auth.js';
 import { RecordsService } from '../../services/records-service.js';
-import { userCan } from '@civicpress/core';
+import { userCan, DraftConflictError } from '@civicpress/core';
+import type { DraftSaveGuard } from '@civicpress/core';
 import {
   sendSuccess,
   handleApiError,
@@ -155,11 +156,24 @@ export function registerDraftRoutes(
   );
 
   // PUT /api/v1/records/:id/draft - Save draft (authenticated only)
+  //
+  // Optional version check (bug 1: a stale tab silently overwrote newer saved
+  // work). `baseVersion` = the draft version the sender's copy is based on
+  // (0 = "there was no draft when I loaded"); `editSession` = opaque id of the
+  // sending editor. A save with `baseVersion` is applied only if the draft is
+  // still at that version or that editor wrote it last; otherwise 409
+  // DRAFT_CONFLICT with `details.currentVersion`, and nothing is written. A
+  // save without `baseVersion` is applied unconditionally, as before.
   router.put(
     '/:id/draft',
     authMiddleware(recordsService.getCivicPress()),
     requireRecordPermission('edit'),
     param('id').isString().notEmpty(),
+    body('baseVersion').optional({ nullable: true }).isInt({ min: 0 }).toInt(),
+    body('editSession')
+      .optional({ nullable: true })
+      .isString()
+      .isLength({ min: 1, max: 64 }),
     body('title').optional().isString(),
     body('markdownBody').optional().isString(),
     body('status').optional().isString(), // Legal status (stored in YAML + DB)
@@ -184,12 +198,19 @@ export function registerDraftRoutes(
 
       try {
         const { id } = req.params;
-        const updates = req.body;
+        const { baseVersion, editSession, ...updates } = req.body;
         const user = req.user;
 
         if (!user) {
           throw new HttpError(401, 'User authentication required');
         }
+
+        const guard: DraftSaveGuard = {
+          expectedVersion:
+            typeof baseVersion === 'number' ? baseVersion : undefined,
+          editSession:
+            typeof editSession === 'string' ? editSession : undefined,
+        };
 
         // Check if draft exists, update it; otherwise create it
         const existingDraft = await recordsService.getDraftOrRecord(id, user);
@@ -197,8 +218,17 @@ export function registerDraftRoutes(
 
         if (existingDraft?.isDraft) {
           // Update existing draft
-          draft = await recordsService.updateDraft(id, updates, user);
+          draft = await recordsService.updateDraft(id, updates, user, guard);
         } else {
+          // The sender was editing a draft (baseVersion >= 1) that has since
+          // been published or deleted: refuse rather than silently re-create
+          // it from that outdated copy.
+          if (
+            guard.expectedVersion !== undefined &&
+            guard.expectedVersion > 0
+          ) {
+            throw new DraftConflictError(id, null);
+          }
           // Create new draft (if record exists, we'll create a draft from it)
           // For now, we'll require the full data for creation
           if (!updates.title || !updates.type) {
@@ -221,7 +251,10 @@ export function registerDraftRoutes(
               linkedGeographyFiles: updates.linkedGeographyFiles,
             },
             user,
-            id // Use the ID from URL
+            id, // Use the ID from URL
+            guard.expectedVersion !== undefined
+              ? { editSession: guard.editSession }
+              : undefined
           );
         }
 

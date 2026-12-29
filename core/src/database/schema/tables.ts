@@ -181,7 +181,14 @@ export const CORE_TABLE_STATEMENTS: string[] = [
     FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
   )`,
 
-  // Record drafts table (temporary until v3 collaboration)
+  // Record drafts table (temporary until v3 collaboration).
+  //
+  // `version` + `last_edit_session`: optimistic concurrency for draft saves.
+  // Every write increments `version` and records which editor session made it
+  // (NULL for writers that send none), so a save based on an outdated copy can
+  // be refused instead of silently overwriting a newer one. See
+  // DraftStore.saveDraft. Existing databases get both columns from
+  // runDraftVersionMigrations in schema/migrations.ts.
   `CREATE TABLE IF NOT EXISTS record_drafts (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
@@ -198,7 +205,9 @@ export const CORE_TABLE_STATEMENTS: string[] = [
     created_by TEXT,
     last_draft_saved_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    version INTEGER NOT NULL DEFAULT 1,
+    last_edit_session TEXT
   )`,
 
   // Record locks table (temporary until v3 collaboration). Deliberately NO
