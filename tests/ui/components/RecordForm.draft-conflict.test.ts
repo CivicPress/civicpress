@@ -552,3 +552,49 @@ describe('RecordForm: stale draft saves (bug 1)', () => {
     expect(server.puts).toHaveLength(2);
   });
 });
+
+// Retest at ae223f5a (2026-12-28): the notice ran past the right edge and
+// added a horizontal scrollbar. UAlert is `w-full`, so a horizontal margin
+// on it makes it 100% + 2rem wide; the spacing belongs on a wrapper.
+describe('RecordForm: the conflict notice fits the editor width', () => {
+  it('has no horizontal margin of its own; a padded wrapper spaces it', async () => {
+    const { server } = fakeServer(draftRecord);
+    const w = await mountLoaded();
+    const vm = w.vm as any;
+    server.onPut = () => Promise.reject(conflictError(9));
+    vm.form.markdownBody = 'Line one.\n\nLine from A.';
+    await settle(2000);
+
+    const el = notice(w).element as HTMLElement;
+    const own = Array.from(el.classList);
+    expect(own.filter((c) => /^-?(m|mx|ms|me|ml|mr)-/.test(c))).toEqual([]);
+    expect(own).not.toContain('w-screen');
+    const wrapper = el.parentElement as HTMLElement;
+    expect(wrapper.getAttribute('data-testid')).toBe(
+      'draft-conflict-notice-wrapper'
+    );
+    expect(Array.from(wrapper.classList)).toContain('px-4');
+  });
+});
+
+// Same overflow, same cause: the "Record locked by ..." notice above it also
+// had mx-4 on a w-full UAlert.
+describe('RecordForm: the lock notice fits the editor width', () => {
+  it('has no horizontal margin of its own; a padded wrapper spaces it', async () => {
+    fakeServer(draftRecord);
+    const w = await mountLoaded();
+    // The form's own lock state, as another user's lock sets it.
+    (w.vm as any).lockInfo = { locked: true, lockedBy: 'someone-else' };
+    await flushPromises();
+
+    const el = w.find('[data-testid="record-lock-notice"]');
+    expect(el.exists()).toBe(true);
+    const own = Array.from((el.element as HTMLElement).classList);
+    expect(own.filter((c) => /^-?(m|mx|ms|me|ml|mr)-/.test(c))).toEqual([]);
+    const wrapper = (el.element as HTMLElement).parentElement as HTMLElement;
+    expect(wrapper.getAttribute('data-testid')).toBe(
+      'record-lock-notice-wrapper'
+    );
+    expect(Array.from(wrapper.classList)).toContain('px-4');
+  });
+});

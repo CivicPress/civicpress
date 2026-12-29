@@ -700,37 +700,49 @@ defineExpose({
       />
     </div>
 
-    <!-- Lock Warning -->
-    <UAlert
+    <!-- Lock Warning. UAlert is w-full: the spacing sits on a wrapper, as for
+         the conflict notice below. -->
+    <div
       v-if="isLocked && lockedBy && lockedBy !== authStore.user?.username"
-      color="neutral"
-      variant="soft"
-      :title="`Record locked by ${lockedBy}`"
-      description="You cannot edit this record while it's locked by another user."
-      icon="i-lucide-lock"
-      class="mx-4 mt-4"
-    />
+      data-testid="record-lock-notice-wrapper"
+      class="px-4 pt-4"
+    >
+      <UAlert
+        data-testid="record-lock-notice"
+        color="neutral"
+        variant="soft"
+        :title="`Record locked by ${lockedBy}`"
+        description="You cannot edit this record while it's locked by another user."
+        icon="i-lucide-lock"
+      />
+    </div>
 
-    <!-- Draft conflict: a newer version was saved elsewhere (bug 1) -->
-    <UAlert
+    <!-- Draft conflict: a newer version was saved elsewhere (bug 1).
+         UAlert is w-full: the spacing sits on a wrapper, since a margin on
+         the alert itself made it wider than the editor. -->
+    <div
       v-if="draftSync.conflict.value"
-      data-testid="draft-conflict-notice"
-      color="warning"
-      variant="soft"
-      icon="i-lucide-triangle-alert"
-      :title="
-        conflictGone
-          ? t('records.editor.conflictGoneTitle')
-          : t('records.editor.conflictTitle')
-      "
-      :description="
-        conflictGone
-          ? t('records.editor.conflictGoneDescription')
-          : t('records.editor.conflictDescription')
-      "
-      :actions="conflictActions"
-      class="mx-4 mt-4"
-    />
+      data-testid="draft-conflict-notice-wrapper"
+      class="px-4 pt-4"
+    >
+      <UAlert
+        data-testid="draft-conflict-notice"
+        color="warning"
+        variant="soft"
+        icon="i-lucide-triangle-alert"
+        :title="
+          conflictGone
+            ? t('records.editor.conflictGoneTitle')
+            : t('records.editor.conflictTitle')
+        "
+        :description="
+          conflictGone
+            ? t('records.editor.conflictGoneDescription')
+            : t('records.editor.conflictDescription')
+        "
+        :actions="conflictActions"
+      />
+    </div>
 
     <!-- Main Content Area - Responsive Grid Layout -->
     <div class="flex-1 flex overflow-hidden bg-white dark:bg-gray-900">
