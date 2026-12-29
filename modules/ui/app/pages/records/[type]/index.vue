@@ -230,12 +230,9 @@ const resetFilters = async () => {
   if (sort.value === 'relevance') sort.value = 'created_desc';
   filtersResetKey.value += 1;
   updateURL();
-  // Sanitize sort: relevance is only valid for search, not for records listing
-  const sanitizedSort =
-    sort.value === 'relevance' ? 'created_desc' : sort.value;
   await recordsStore.loadPage(1, {
     type,
-    sort: sanitizedSort,
+    sort: sort.value,
   });
   await ensureBylawHierarchyLoaded();
 };
