@@ -33,7 +33,10 @@ export function createSessionsRouter(
 
   /**
    * POST /api/v1/broadcast-box/sessions
-   * Start a recording session
+   * Start recording into an existing CivicPress `session` record — published,
+   * or a draft never published (the agenda written before the meeting). 409
+   * when the device is busy or offline, or the record is being recorded,
+   * already has a recording, or has a final status; 400 for another type.
    */
   router.post(
     '/',
@@ -69,7 +72,11 @@ export function createSessionsRouter(
           metadata: req.body.metadata || {},
         };
 
-        const session = await sessionController.startSession(request);
+        // An operator records into a record that has no recording yet:
+        // recording again would replace the one it has.
+        const session = await sessionController.startSession(request, {
+          refuseIfRecorded: true,
+        });
 
         res.status(201).json({
           success: true,
@@ -81,15 +88,19 @@ export function createSessionsRouter(
           error: error instanceof Error ? error.message : String(error),
         });
 
-        const statusCode =
-          error instanceof Error && error.message.includes('not found')
-            ? 404
-            : (error instanceof Error &&
-                  error.message.includes('not active')) ||
-                (error instanceof Error &&
-                  error.message.includes('not connected')) ||
-                (error instanceof Error &&
-                  error.message.includes('already recording'))
+        const msg = error instanceof Error ? error.message : '';
+        const statusCode = msg.includes('not found')
+          ? 404
+          : msg.includes('is not a session record')
+            ? 400
+            : [
+                  'not active',
+                  'not connected',
+                  'already recording',
+                  'already being recorded',
+                  'already has a recording',
+                  'cannot be recorded',
+                ].some((m) => msg.includes(m))
               ? 409
               : 500;
 
