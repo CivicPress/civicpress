@@ -23,6 +23,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
 import { execSync } from 'child_process';
+import yaml from 'js-yaml';
 
 const ID = 'session-server-owned';
 const RAW = 'raw-uuid-1';
@@ -407,6 +408,104 @@ describe('PublishDraftSaga keeps server-owned record fields', () => {
       public_file: 'late-public',
     });
     expect(s.file).toContain('public_file: late-public');
+  });
+
+  /** The transcription gateway's writeTranscript, with draft minutes. */
+  const TOPICS = [
+    { title: 'Item 1', description: 'Budget adopted' },
+    { title: 'Item 2', description: 'Zoning referred' },
+  ];
+  const transcriptionWithMinutes = () =>
+    rm.updateRecord(
+      ID,
+      {
+        metadata: {
+          transcript_status: 'automated',
+          media: {
+            transcript: 'records/session/x.transcript.vtt',
+            transcript_data: { language: 'en', text: 'Hello.', segments: [] },
+          },
+          topics: TOPICS,
+          minutes_status: 'draft',
+        },
+      },
+      user
+    );
+
+  /**
+   * The record file's frontmatter, parsed. `topics` is a top-level field;
+   * `minutes_status` is a passthrough the serializer nests under `metadata:`.
+   */
+  const frontmatter = (file: string) => {
+    const fm = yaml.load(file.split(/^---$/m)[1]) as Record<string, any>;
+    return { ...(fm.metadata ?? {}), ...fm };
+  };
+
+  it('a draft taken before transcription keeps the draft minutes', async () => {
+    await publishedSession();
+    await editorDraft('# Regular Council Meeting\n\nv8', [doc('agenda-1')]);
+    await transcriptionWithMinutes();
+    await rm.publishDraft(ID, user, 'published');
+
+    const s = await stored();
+    expect(s.content).toContain('v8');
+    expect(s.metadata.topics).toEqual(TOPICS);
+    expect(s.metadata.minutes_status).toBe('draft');
+    expect(s.metadata.transcript_status).toBe('automated');
+    const fm = frontmatter(s.file);
+    expect(fm.topics).toEqual(TOPICS);
+    expect(fm.minutes_status).toBe('draft');
+  });
+
+  it("a clerk's edited minutes in the draft win over the record's", async () => {
+    await publishedSession();
+    await transcriptionWithMinutes();
+    const edited = [{ title: 'Item 1', description: 'Budget adopted 5-2' }];
+    await db.createDraft({
+      id: ID,
+      title: 'Regular Council Meeting',
+      type: 'session',
+      status: 'published',
+      markdown_body: '# Regular Council Meeting\n\nv9',
+      metadata: JSON.stringify({
+        tags: ['council'],
+        topics: edited,
+        minutes_status: 'under_review',
+      }),
+      attached_files: JSON.stringify([doc('agenda-1')]),
+      author: 'clerk',
+      created_by: 'clerk',
+    });
+    await rm.publishDraft(ID, user, 'published');
+
+    const s = await stored();
+    expect(s.metadata.topics).toEqual(edited);
+    expect(s.metadata.minutes_status).toBe('under_review');
+    const fm = frontmatter(s.file);
+    expect(fm.topics).toEqual(edited);
+    expect(fm.minutes_status).toBe('under_review');
+  });
+
+  it("the draft's empty topics list clears them", async () => {
+    await publishedSession();
+    await transcriptionWithMinutes();
+    await db.createDraft({
+      id: ID,
+      title: 'Regular Council Meeting',
+      type: 'session',
+      status: 'published',
+      markdown_body: '# Regular Council Meeting\n\nv10',
+      metadata: JSON.stringify({ tags: ['council'], topics: [] }),
+      attached_files: JSON.stringify([doc('agenda-1')]),
+      author: 'clerk',
+      created_by: 'clerk',
+    });
+    await rm.publishDraft(ID, user, 'published');
+
+    const s = await stored();
+    expect(s.metadata.topics ?? []).toEqual([]);
+    expect(s.metadata.minutes_status).toBe('draft');
+    expect(s.file).not.toContain('Budget adopted');
   });
 
   it('a server write landing between the publish row update and its file write is in the file', async () => {

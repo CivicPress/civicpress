@@ -6,7 +6,8 @@
  * editing it: BroadcastBox's upload finalize, device manifest and redaction
  * worker merge `metadata.capture`; the redaction worker appends the public
  * 'Recording' attachment; the transcription service writes `transcript_status`
- * and `media.transcript*`; publishing assigns `document_number`. The draft
+ * and `media.transcript*` (and seeds the draft minutes, `topics` and
+ * `minutes_status`); publishing assigns `document_number`. The draft
  * the clerk publishes was taken before those writes, or loaded only the
  * fields the editor shows — publishing it replaced the record's metadata and
  * attachments wholesale and so removed the video and the transcript.
@@ -26,6 +27,12 @@
  * - RECORD_KEPT_METADATA_PATHS are kept from the record once it holds them,
  *   but a draft may supply them while the record has none: a first publish
  *   may carry its own `document_number` (validated by document numbering).
+ * - RECORD_SEEDED_METADATA_PATHS are seeded on the record by a worker but
+ *   owned by the clerk: a draft that HOLDS the key wins — including `[]` or
+ *   `null`, a deliberate clear — and a draft that lacks it (taken before the
+ *   worker wrote, or saved by an editor that never loaded it) keeps the
+ *   record's value. A first publish may carry them. Clearing one therefore
+ *   means sending an explicit empty value, never omitting the key.
  * - An attachment whose id a SERVER_OWNED_ATTACHMENT_REFERENCES path names
  *   (on the kept metadata) is kept even when the draft's list lacks it, so a
  *   draft cannot detach the public recording that `capture.public_file`
@@ -58,6 +65,17 @@ export const SERVER_OWNED_METADATA_PATHS: readonly string[] = [
 export const RECORD_KEPT_METADATA_PATHS: readonly string[] = [
   // Legal register number, assigned (or validated) at first publish.
   'document_number',
+];
+
+/**
+ * Metadata paths a server worker seeds on the record but the clerk owns: a
+ * draft that holds the key wins (incl. [] / null); a draft without it keeps
+ * the record's.
+ */
+export const RECORD_SEEDED_METADATA_PATHS: readonly string[] = [
+  // Transcription service: draft structured minutes, for clerk review.
+  'topics',
+  'minutes_status',
 ];
 
 /** Metadata paths whose value is the id of an attachment the server added. */
@@ -164,6 +182,12 @@ export function keepServerOwnedFields(
       ...SERVER_OWNED_METADATA_PATHS,
       ...RECORD_KEPT_METADATA_PATHS,
     ]) {
+      const value = getPath(recordMeta, path);
+      if (value !== undefined) metadata = setPath(metadata, path, value);
+    }
+    for (const path of RECORD_SEEDED_METADATA_PATHS) {
+      // The draft holds it (JSON has no `undefined`; null counts): it wins.
+      if (getPath(incoming.metadata, path) !== undefined) continue;
       const value = getPath(recordMeta, path);
       if (value !== undefined) metadata = setPath(metadata, path, value);
     }

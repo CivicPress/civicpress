@@ -138,4 +138,85 @@ describe('stripServerOwnedFields', () => {
     });
     expect(input.capture).toEqual({ av_file: 'x' });
   });
+
+  it('keeps the seeded draft minutes, so a first publish may carry them', () => {
+    const topic = { title: 'Item 1', description: 'Budget' };
+    expect(
+      stripServerOwnedFields({
+        topics: [topic],
+        minutes_status: 'draft',
+        capture: { av_file: 'x' },
+      })
+    ).toEqual({ topics: [topic], minutes_status: 'draft' });
+  });
+});
+
+describe('keepServerOwnedFields: seeded paths (draft minutes)', () => {
+  const T = { title: 'Item 1', description: 'From the transcript' };
+  const T2 = { title: 'Item 1 (edited)', description: 'By the clerk' };
+  const record = {
+    metadata: JSON.stringify({
+      tags: ['old'],
+      topics: [T],
+      minutes_status: 'draft',
+    }),
+    attachedFiles: '[]',
+  };
+
+  it('a draft without the keys keeps the record minutes', () => {
+    const out = keepServerOwnedFields(record, {
+      metadata: { tags: ['new'] },
+      attachedFiles: [],
+    });
+    expect(out.metadata).toEqual({
+      tags: ['new'],
+      topics: [T],
+      minutes_status: 'draft',
+    });
+  });
+
+  it("a draft holding the keys wins over the record's", () => {
+    const out = keepServerOwnedFields(record, {
+      metadata: { topics: [T2], minutes_status: 'under_review' },
+      attachedFiles: [],
+    });
+    expect(out.metadata).toEqual({
+      topics: [T2],
+      minutes_status: 'under_review',
+    });
+  });
+
+  it('an empty list or null in the draft is a deliberate clear, not absent', () => {
+    const out = keepServerOwnedFields(record, {
+      metadata: { topics: [] },
+      attachedFiles: [],
+    });
+    expect(out.metadata).toEqual({ topics: [], minutes_status: 'draft' });
+    const cleared = keepServerOwnedFields(record, {
+      metadata: { minutes_status: null },
+      attachedFiles: [],
+    });
+    expect(cleared.metadata).toEqual({ topics: [T], minutes_status: null });
+  });
+
+  it('stays absent when neither the record nor the draft holds them', () => {
+    const out = keepServerOwnedFields(
+      { metadata: JSON.stringify({ tags: [] }), attachedFiles: '[]' },
+      { metadata: { tags: ['t'] }, attachedFiles: [] }
+    );
+    expect('topics' in out.metadata).toBe(false);
+    expect('minutes_status' in out.metadata).toBe(false);
+  });
+
+  it('does not mutate its inputs', () => {
+    const draftMeta = { tags: ['new'] };
+    const recordMeta = { topics: [T], minutes_status: 'draft' };
+    const out = keepServerOwnedFields(
+      { metadata: recordMeta, attachedFiles: [] },
+      { metadata: draftMeta, attachedFiles: [] }
+    );
+    expect(draftMeta).toEqual({ tags: ['new'] });
+    expect(recordMeta).toEqual({ topics: [T], minutes_status: 'draft' });
+    expect(out.metadata).not.toBe(draftMeta);
+  });
 });

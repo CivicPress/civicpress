@@ -106,6 +106,8 @@ editor, and can land while a clerk already has a draft open:
 | `media.transcript`      | Transcription service (path of the WebVTT artifact)                                                                                                             |
 | `media.transcript_data` | Transcription service (the structured transcript)                                                                                                               |
 | `document_number`       | Core, at first publish (legal register number)                                                                                                                  |
+| `topics`                | Transcription service, seeded as draft structured minutes; clerk-owned                                                                                          |
+| `minutes_status`        | Transcription service, seeded as `draft`; clerk-owned (`under_review`, `adopted`)                                                                               |
 
 When a draft is published:
 
@@ -119,6 +121,12 @@ When a draft is published:
   own server paths, such as the redaction override.
 - `document_number` keeps the record's value once the record has one. A first
   publish may supply its own (validated by document numbering).
+- `topics` and `minutes_status` are seeded by the server but owned by the clerk.
+  A draft that **holds** the key wins, including an empty list or `null` (a
+  deliberate clear); a draft that does **not** hold it — taken before
+  transcription finished, or saved by an editor that never loaded it — keeps the
+  record's value. A first publish may carry them. To clear the draft minutes, a
+  client must send `topics: []` (or `null`); omitting the key keeps them.
 - The draft's other fields replace the record's as before, including other keys
   under `media` (`livestream`, `minutes`, …).
 
@@ -137,12 +145,10 @@ missing from the file.
 The list lives in one place, `core/src/records/server-owned-fields.ts`; a new
 server-side writer adds its paths there.
 
-Known limitation: the transcription service also writes draft structured minutes
-(`topics`, `minutes_status: draft`) onto the record. Those are meant to be edited
-by the clerk, so they are not server-owned: a draft taken before transcription
-finished replaces them when published, and the draft minutes are lost (the
-transcript itself is kept). Telling a deliberate edit from a stale copy would
-need a snapshot of the record on the draft row.
+Known limitation: a draft that holds `topics` or `minutes_status` wins even when
+it is an older copy — for example a draft saved after transcription, published
+after someone changed the minutes on the record. Telling a deliberate edit from
+a stale copy would need a snapshot of the record on the draft row.
 
 ## Record Types
 

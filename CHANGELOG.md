@@ -250,6 +250,17 @@ database guarantee rather than a convention.
 
 ### Fixed
 
+- **Publishing a draft keeps the transcript's draft minutes the draft never
+  saw.** The transcription service seeds `topics` and `minutes_status: draft`
+  onto the record. A clerk's draft taken before that (or saved by the editor,
+  which never loads them) lacked both keys, and publishing it dropped them from
+  the record row and file. The draft minutes are clerk-owned, so they are not
+  server-owned: a draft that holds the key still wins — including `topics: []`
+  or `null`, a deliberate clear — and a draft without it now keeps the record's
+  value (`RECORD_SEEDED_METADATA_PATHS` in
+  `core/src/records/server-owned-fields.ts`; docs/specs/records.md "Server-owned
+  fields").
+
 - **The audit trail is complete and durable.** Three things were true of it
   until 2026-10-02. The Settings → Activity page read the activity file — its
   newest 5,000 lines of a file that deleted its oldest entries past 10,000 — so

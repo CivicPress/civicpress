@@ -124,6 +124,9 @@ describe('publishing a draft keeps server-owned record fields', () => {
             transcript: 'records/session/x.transcript.vtt',
             transcript_data: { language: 'en', text: 'Hello.', segments: [] },
           },
+          // Draft structured minutes, seeded for the clerk to review.
+          topics: [{ title: 'Item 1', description: 'Budget adopted' }],
+          minutes_status: 'draft',
         },
       },
       SYSTEM
@@ -158,6 +161,8 @@ describe('publishing a draft keeps server-owned record fields', () => {
       transcript_status: metadata.transcript_status,
       transcript: metadata.media?.transcript,
       transcriptText: metadata.media?.transcript_data?.text,
+      topics: metadata.topics,
+      minutes_status: metadata.minutes_status,
       attachments: ids,
     }).toEqual({
       body: true,
@@ -169,9 +174,14 @@ describe('publishing a draft keeps server-owned record fields', () => {
       transcript_status: 'automated',
       transcript: 'records/session/x.transcript.vtt',
       transcriptText: 'Hello.',
+      topics: [{ title: 'Item 1', description: 'Budget adopted' }],
+      minutes_status: 'draft',
       attachments: ['agenda-1', 'public-1'],
     });
     expect(file).toContain('public_file: public-1');
+    expect(file).toContain('topics:');
+    expect(file).toContain('Budget adopted');
+    expect(file).toContain('minutes_status: draft');
     expect(file).toContain('transcript_status: automated');
     expect(file).not.toContain('minutes-1');
 
@@ -182,6 +192,10 @@ describe('publishing a draft keeps server-owned record fields', () => {
       'agenda-1',
       'public-1',
     ]);
+    expect(read.body.data.metadata?.topics).toEqual([
+      { title: 'Item 1', description: 'Budget adopted' },
+    ]);
+    expect(read.body.data.metadata?.minutes_status).toBe('draft');
   });
   const storedRecord = (id: string) => {
     return context.civic

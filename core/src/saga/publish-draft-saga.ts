@@ -116,8 +116,9 @@ class MoveToRecordsStep extends BaseSagaStep<PublishDraftContext, RecordData> {
       //
       // The draft replaces the record's metadata and attachments, EXCEPT
       // what the server wrote onto the record (BroadcastBox capture and
-      // recording, transcript, document number): the draft was taken
-      // before those writes or never loaded them. See server-owned-fields.
+      // recording, transcript, document number) and the draft minutes the
+      // draft does not hold: the draft was taken before those writes or
+      // never loaded them. See server-owned-fields.
       const kept = keepServerOwnedFields(
         {
           metadata: existingRecord.metadata,
