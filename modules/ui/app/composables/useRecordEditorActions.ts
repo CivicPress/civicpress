@@ -238,7 +238,7 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
             // Update form with the latest data from the server
             form.type = data.type;
             form.status = data.status; // Legal status (stored in YAML + DB)
-            if (deps.savedStatus) deps.savedStatus.value = data.status;
+            if (deps.savedStatus && data.status) deps.savedStatus.value = data.status;
             // Preserve workflowState if API returns a valid value, otherwise keep current form value
             // This prevents resetting to 'draft' if the API returns null/undefined
             if (
@@ -465,7 +465,7 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
             if (refreshResponse?.success && refreshResponse?.data) {
               const data = refreshResponse.data;
               form.status = data.status;
-              if (deps.savedStatus) deps.savedStatus.value = data.status;
+              if (deps.savedStatus && data.status) deps.savedStatus.value = data.status;
               emit('saved', data);
             }
           } catch (err) {
@@ -515,7 +515,7 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
             if (refreshResponse?.success && refreshResponse?.data) {
               const data = refreshResponse.data;
               form.status = data.status;
-              if (deps.savedStatus) deps.savedStatus.value = data.status;
+              if (deps.savedStatus && data.status) deps.savedStatus.value = data.status;
               emit('saved', data);
             }
           } catch (err) {

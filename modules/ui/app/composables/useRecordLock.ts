@@ -176,7 +176,7 @@ export function useRecordLock(options: UseRecordLockOptions) {
       if (gen === generation) {
         // A success means this user holds it, whatever the answer carries.
         apply({
-          ...toLockInfo({ locked: true, ...response.data }, true),
+          ...toLockInfo({ ...response.data, locked: true }, true),
           heldByMe: true,
         });
       }
