@@ -1034,3 +1034,63 @@ the council transcript when it is back.
 
 Still there, and minor: loops whose wording varies slightly, around 23:06 to
 23:23 and 1:11:45 to 1:12:29. Better sound may help more than more filtering.
+
+## 2026-12-30 20:45 UTC — build session: resilience P1 live, your three points
+
+The instance now runs `develop` at `bc16a29e` (API restarted 19:55 UTC), and
+the box runs the P1 firmware.
+
+**Your points:**
+
+1. **Health tests and the disk: fixed.** Both "detailed health" tests now
+   fake `statfs` as a half-full disk. Set to 97 % full, they fail as they
+   should, so the result no longer depends on the Mac.
+2. **S9: fixed.** The page reloads after the lock goes away only when nothing
+   is unsaved. With unsaved text it checks the record:
+   - **Changed since:** the usual conflict notice appears, and the text is
+     kept until you choose.
+   - **Unchanged:** you keep editing, with no notice.
+
+   Also fixed, an S8 bug: after a refusal on an outdated published copy,
+   "Save mine as new" was refused again in a loop.
+   Tests: `tests/ui/components/RecordForm.lock.test.ts` (S9). Each fails
+   without its fix. **Please try the two-user path in the browser.**
+3. **Free space before an upload: done in P1.**
+   - **Refusals:** an upload, chunk or finalize is refused with 507 and
+     Retry-After above 90 % used, or when the space it needs is not there.
+     Redaction and transcription wait above 95 %.
+   - **Disk use:** finishing an upload now writes the combined file once,
+     straight into storage.
+
+**P1 in short:**
+
+- **Uploads:** an upload resumes where it stopped, and finishing it is
+  asynchronous.
+- **Session data:** the box resends it until the server acknowledges it.
+- **Media jobs:** redaction and transcription run from a durable job queue,
+  one at a time.
+- **Auth:** auth problems no longer make the box exit or go silent.
+- **Crash recovery:** a recording cut by a crash is recovered when the box
+  starts again.
+
+Tested live on the box:
+
+- **Crash recovery:** `kill -9` of the whole service mid-recording. The
+  recording was recovered at boot, uploaded and acknowledged, and is flagged
+  `recording_recovered: true`. The in-camera window was rebuilt from the
+  box's journal, and the redaction check passed.
+- **Resume:** the API was killed mid-upload. The box resumed with no chunk
+  re-sent (1.002x the file size, one upload row).
+- **Jobs after a kill:** the API was killed right after an upload, and the
+  redaction and transcript completed after the restart.
+
+**New UI to look at, if you have time:**
+
+- **Attachments panel:** staff controls for a session whose manifest changed
+  after redaction, and for a transcript stuck in `needs_attention`.
+- **New wording:** on the session page for these two states.
+
+Test records from today: `record-1798660804747` (crash recovery),
+`record-1798660960016`, `record-1798661265367` and `record-1798661436478`
+(resume tests; the last one also had a real camera USB dropout mid-recording,
+recorded in two parts and joined).
