@@ -19,6 +19,7 @@ import * as path from 'node:path';
 import {
   armRunMarker,
   clearRunMarker,
+  processStartTime,
   reportUncleanBoot,
   UNCLEAN_BOOT_KEY,
 } from '../run-marker.js';
@@ -68,6 +69,79 @@ describe('run marker', () => {
     expect(
       (await armRunMarker(marker, { pid: 101, isAlive: () => true })).unclean
     ).toBeNull();
+  });
+
+  it('power cut: the old PID now belongs to an unrelated live process — still unclean', async () => {
+    await armRunMarker(marker, {
+      pid: 812,
+      bootId: 'boot-A',
+      startTimeOf: () => '1000',
+      now: new Date('2026-12-30T08:00:00Z'),
+    });
+    // Next boot: PID 812 is alive again, but it is some other daemon.
+    const { unclean } = await armRunMarker(marker, {
+      pid: 640,
+      bootId: 'boot-B',
+      isAlive: () => true,
+      startTimeOf: () => '1200',
+    });
+    expect(unclean).toEqual({
+      pid: 812,
+      startedAt: '2026-12-30T08:00:00.000Z',
+    });
+  });
+
+  it('same boot, PID reused by a process with another start time — unclean', async () => {
+    await armRunMarker(marker, {
+      pid: 812,
+      bootId: 'boot-A',
+      startTimeOf: () => '1000',
+    });
+    const { unclean } = await armRunMarker(marker, {
+      pid: 900,
+      bootId: 'boot-A',
+      isAlive: () => true,
+      startTimeOf: (p) => (p === 812 ? '5555' : '6000'),
+    });
+    expect(unclean?.pid).toBe(812);
+  });
+
+  it('same boot, same process still running (a second API) — not unclean', async () => {
+    await armRunMarker(marker, {
+      pid: 812,
+      bootId: 'boot-A',
+      startTimeOf: () => '1000',
+    });
+    const { unclean } = await armRunMarker(marker, {
+      pid: 900,
+      bootId: 'boot-A',
+      isAlive: () => true,
+      startTimeOf: (p) => (p === 812 ? '1000' : '2000'),
+    });
+    expect(unclean).toBeNull();
+  });
+
+  it('a marker without boot id / start time falls back to the PID check', async () => {
+    await armRunMarker(marker, { pid: 1, bootId: null, startTimeOf: () => null });
+    writeFileSync(marker, JSON.stringify({ pid: 812, startedAt: 'x' }));
+    expect(
+      (
+        await armRunMarker(marker, {
+          pid: 900,
+          bootId: 'b',
+          isAlive: () => true,
+          startTimeOf: () => '7',
+        })
+      ).unclean
+    ).toBeNull();
+  });
+
+  it('processStartTime reads this process from /proc (Linux) and is stable', () => {
+    const a = processStartTime(process.pid);
+    if (a === null) return; // no /proc on this platform
+    expect(a).toMatch(/^\d+$/);
+    expect(processStartTime(process.pid)).toBe(a);
+    expect(processStartTime(-1)).toBeNull();
   });
 
   it('a corrupt marker still counts as unclean', async () => {
