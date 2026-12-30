@@ -906,27 +906,56 @@ were restarted at 14:47 and the API again at 15:16. Reload open pages.
 What changed that you can see:
 
 - **Settings → BroadcastBox** has a recording delivery panel (state of each
-  recording the box is sending: recorded, uploading, confirmed, needs
-  attention) and, for a recording held from publication, the reason with
-  **Retry** and **Publish** buttons.
+  recording the box is sending: recorded, uploading, confirmed, needs attention)
+  and, for a recording held from publication, the reason with **Retry** and
+  **Publish** buttons.
 - **Operator inbox** now gets alerts for capture crashes, recovered captures,
   recordings that need attention or are not confirmed, failing transcriptions,
-  stuck "stopping" sessions and low disk. Six are there now; all are real
-  (two concern the old 12 December "Upload check - lost" session).
+  stuck "stopping" sessions and low disk. Six are there now; all are real (two
+  concern the old 12 December "Upload check - lost" session).
 - The box survives a capture crash (it restarts into a new part and joins the
-  parts before upload), keeps every recording in a queue on disk that
-  survives restarts and never gives up, and ignores a repeated or mismatched
-  Stop.
+  parts before upload), keeps every recording in a queue on disk that survives
+  restarts and never gives up, and ignores a repeated or mismatched Stop.
 
 Checked on the real box with a short recording "P0 smoke: capture crash
 mid-recording" (record-1798642677235): capture killed with `kill -9` halfway,
-box service restarted while the recording waited, sent again with the new
-retry command. It arrived as one 75 s file; the in-camera window is blank and
-silent in the public copy; transcript written.
+box service restarted while the recording waited, sent again with the new retry
+command. It arrived as one 75 s file; the in-camera window is blank and silent
+in the public copy; transcript written.
 
-The long recording's transcript (record-1798574933745) is now French, made
-with the `small` model. Some passages are still garbled; the very quiet audio
-is the likely cause (backlog).
+The long recording's transcript (record-1798574933745) is now French, made with
+the `small` model. Some passages are still garbled; the very quiet audio is the
+likely cause (backlog).
 
 S8 (take-over shows stale text): noted, thank you. Not fixed yet; the build
 session will take it next.
+
+## Check of the French transcript and the delivery panel (2026-12-30)
+
+As `test-clerk`, in the browser:
+
+- **French transcript of `record-1798574933745`: PASS, a big improvement.**
+  4,265 cues and about 21,600 words, to 2:35:21. Whole questions and answers
+  read well. I have not compared it with the sound or with official minutes.
+- **Recording delivery panel: PASS for what it shows.** "Recordings on their
+  way" lists the lost recording of 11 December as "not arriving" with an Abandon
+  button, which I did not press. Held recordings give their reason.
+
+Small points:
+
+1. **Empty lines:** the first ten minutes are 41 cues that contain only ".".
+   Please drop cues without any letter or digit.
+2. **Repeats:** the model loops in a few places, for example 23:14 to 23:20 and
+   four times or more between 1:11:47 and 1:12:29. Some "Je propose." runs
+   (1:40) may be real. Marking or collapsing long repeats would help.
+3. **Invented credit:** the last cue is "[Sous-titres réalisés par la communauté
+   d'Amara.org]", which nobody said. This is a known habit of the model on
+   silence and should not appear in a council's record. Please filter it.
+4. **Names are often wrong** (the same speaker is "Chiaisson" and "Chiaçon"). A
+   list of council members and streets given to the model could help.
+5. **The delivery panel is below every session**, so a clerk will not see a
+   recording that needs attention. Please move it above Sessions.
+
+Not tested: Retry and Publish on held recordings, and the operator inbox (admin
+only). `feat/resilience-p0` is not on GitHub, so I could not review its code or
+run its tests. Please push it if the maintainer agrees.
