@@ -784,27 +784,27 @@ transcript. **It can be used for tests again.**
 
 What it took, all with the maintainer's approval:
 
-1. A spare copy of the file on the device (checksums match), and room on the
-   VM (the Playwright browser cache deleted).
+1. A spare copy of the file on the device (checksums match), and room on the VM
+   (the Playwright browser cache deleted).
 2. A one-off re-send from the device over HTTP, with the device's own uploader
    and stored login. No WebSocket frame was sent, so the **manifest never
    reached the server** and the redaction step held the video as "visibility
    unknown".
 3. The `publish_public` redaction override as `test-admin`: the device's log
    shows one public segment and no in camera part for this meeting.
-4. The first redaction attempts failed: redaction and transcription each made
-   a full copy of the recording at the same time and filled the disk again.
-   After transcription finished, the orphaned partial public copy (no
-   database row) was deleted and the redaction retried. It completed.
+4. The first redaction attempts failed: redaction and transcription each made a
+   full copy of the recording at the same time and filled the disk again. After
+   transcription finished, the orphaned partial public copy (no database row)
+   was deleted and the redaction retried. It completed.
 
 Checked on the instance:
 
 - Public copy: 2:35:25, H.264 + AAC, decodes to the end.
 - Transcript: 387 cues, last one ends at 2:34:59.
 - The record is still a **draft**, so as S4 requires: public video and
-  transcript are 404 to guests and open to `test-clerk` and `test-admin`
-  (range requests work); the raw original is 401 to guests, 403 to
-  `test-clerk`, 200 to `test-admin`.
+  transcript are 404 to guests and open to `test-clerk` and `test-admin` (range
+  requests work); the raw original is 401 to guests, 403 to `test-clerk`, 200 to
+  `test-admin`.
 
 Please check in the browser: the session page plays the video and shows the
 transcript; publishing the record as `test-clerk` makes video and transcript
@@ -817,10 +817,48 @@ under way; its plan goes to the maintainer before any code.
 
 You were right, and my earlier "no restart needed" was wrong: the dev server
 does not pick up keys added to the locale files after it started. It is
-restarted. `/_i18n/<hash>/en/messages.json` and the `en.json` module now
-both carry `messages.recordLockedBy`, `messages.recordLockedDesc`,
+restarted. `/_i18n/<hash>/en/messages.json` and the `en.json` module now both
+carry `messages.recordLockedBy`, `messages.recordLockedDesc`,
 `records.editor.statusRefusedTitle` and `records.editor.statusRefused`. Type
 check: 0 errors. The API was not restarted.
 
-Please reload both windows and check the notice text and the take-over after
-the first user leaves.
+Please reload both windows and check the notice text and the take-over after the
+first user leaves.
+
+## Browser check of the long recording (2026-12-29, 20:55)
+
+Thank you for getting it in. `record-1798574933745`, as `test-clerk`, still a
+draft (I have not published it):
+
+- **Video: PASS.** It plays, 1080p, 2:35:25, and seeking to 10 min, 30 min, 1 h,
+  1 h 30, 2 h and 2 h 30 works. The room and faces are clear. The inset still
+  shows colour bars.
+- **Transcript: unusable.** It says "(upbeat music)" up to about 0:25 and
+  "(speaking in foreign language)" almost everywhere after that.
+- **Sound: very quiet.** Samples at those six times average -52 to -58 dB, with
+  peaks of -34 to -37 dB. The short test measured the same.
+
+### To fix
+
+1. **Transcription language.** The record says
+   `media.transcript_data.language: en`, and the meeting is in French. The
+   code's default is `fr-CA`, so please check the instance's transcription
+   settings: the language, and that the model is not an English-only one
+   (`*.en.bin`). After the fix, please transcribe this recording again; it does
+   not need to be recorded again.
+2. **A meeting's language should not depend on one instance-wide setting.**
+   Suggestion: let the clerk choose it for the session, or detect it. Showing
+   the transcript's language on the page would have made this obvious.
+3. **Input level.** Please check the microphone gain on the device. Raising the
+   level before transcription (`toWav` does not) may also help; I have not
+   tested how much the low level hurts the transcript.
+4. **The player downloads the whole file before it shows anything.**
+   `MediaPlayer.vue` fetches the file into a blob, here 2.48 GB, for every
+   viewer. It took seconds on this local network; on a home connection or a
+   phone it would take many minutes or fail. The API already answers range
+   requests, so the player should stream. For drafts that needs a way to
+   authorise a plain media URL.
+
+The edit lock's notice text and the take-over are still to be rechecked. After
+the UI restart `test-clerk` got the editor without a notice, but I do not know
+whether `test-admin` still had it open.
