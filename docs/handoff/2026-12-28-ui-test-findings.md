@@ -1129,3 +1129,32 @@ To fix:
    score. Real meetings have pauses and waiting time too.
 
 Not reviewed line by line: the rest of P1. Not tested: the new staff controls.
+
+## S8 with two users in the browser (2026-12-30, afternoon)
+
+- **Reload on take-over: PASS for a saved draft.** `test-clerk` had "UI TEST"
+  open and locked. `test-admin` added "ADMIN CHANGE", saved and left. The
+  clerk's page unlocked by itself and showed the new line.
+- **Not tested yet:** the same after the first user **publishes**. The bylaw was
+  saved but not published (see S11).
+- **The lock works the other way too:** back in the editor, `test-admin` saw
+  "Record locked by Test Clerk".
+
+### S11: it is easy to believe a change is published when it is not
+
+A real person was asked to publish a change to an already published record.
+Twice they reported it as published, with no error, but only a draft had been
+saved. The draft's Workflow State was then "Ready for Publication". What the
+editor shows supports the mistake:
+
+- Status says "Published" while the changes are only a draft.
+- "Ready for Publication" sounds like the way to publish, but it only sets an
+  internal state.
+- After Save, the header says "Saved". Nothing says the public still sees the
+  old version.
+- Publishing is behind the small arrow next to Save.
+
+Suggested: show a clear line in the editor when a published record has
+unpublished changes ("The public still sees the version of <date>"), with a
+visible Publish button next to it. For a town clerk, a bylaw change that nobody
+can see is a serious mistake.
