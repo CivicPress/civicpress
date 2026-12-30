@@ -599,4 +599,85 @@ describe('broadcast-box operator page — device rows', () => {
       'settings.broadcastBox.sources.rowPip'
     );
   });
+
+  it('keeps showing the layout after a microphone-only save on picture-in-picture', async () => {
+    withDevices([
+      {
+        ...devices[0],
+        capabilities: {
+          videoSourceObjects: cams,
+          audioSourceObjects: [{ identifier: 'usb_mic', name: 'USB mic' }],
+        },
+        activeSources: {
+          video: { identifier: 'pip', name: 'Picture-in-Picture' },
+        },
+        pipConfig: {
+          configured: true,
+          mainSource: 'cam_a',
+          pipSource: 'cam_b',
+          position: 'bottom_left',
+          size: 0.25,
+        },
+      },
+    ]);
+    const w = mount(BroadcastBoxPage, {
+      global: {
+        stubs: {
+          ...stubs,
+          DeviceSourcesDialog: {
+            name: 'DeviceSourcesDialog',
+            props: ['device', 'open', 'recording'],
+            emits: ['saved'],
+            template: '<div />',
+          },
+        },
+      },
+    });
+    await flushPromises();
+    await w.find('[data-testid="open-sources"]').trigger('click');
+    w.findComponent({ name: 'DeviceSourcesDialog' }).vm.$emit('saved', {
+      audio: 'usb_mic',
+    });
+    await flushPromises();
+    expect(w.find('[data-testid="device-sources"]').text()).toBe(
+      'settings.broadcastBox.sources.rowPip · USB mic'
+    );
+  });
+
+  it('names the two cameras of the layout the server stores (objects)', async () => {
+    const tWithParams = (key: string, p?: Record<string, unknown>) =>
+      p ? `${key}(${p.main} / ${p.inset})` : key;
+    const saved = (global as any).useI18n;
+    (global as any).useI18n = vi.fn(() => ({
+      ...saved(),
+      t: tWithParams,
+    }));
+    try {
+      withDevices([
+        {
+          ...devices[0],
+          capabilities: { videoSourceObjects: cams },
+          activeSources: {
+            video: { identifier: 'pip', name: 'Picture-in-Picture' },
+          },
+          // As status_reporter.py's report is stored by the server.
+          pipConfig: {
+            supported: true,
+            configured: true,
+            mainSource: { id: 0, ...cams[0] },
+            pipSource: { id: -1, identifier: 'gone_cam', name: 'gone_cam' },
+            position: 'bottom_left',
+            size: 0.2,
+          },
+        },
+      ]);
+      const w = mountPage();
+      await flushPromises();
+      expect(w.find('[data-testid="device-sources"]').text()).toBe(
+        'settings.broadcastBox.sources.rowPip(Razer Kiyo Pro (usb-0000:00:14.0-7) / gone_cam)'
+      );
+    } finally {
+      (global as any).useI18n = saved;
+    }
+  });
 });

@@ -11,6 +11,8 @@ import type {
   QualityCapabilities,
   QualityPreset,
   QualityDefaults,
+  PiPConfiguration,
+  SourceInfo,
 } from '../types/index.js';
 import type { DeviceConnectionTracker } from '../services/device-connection-tracker.js';
 import type { DeviceManager } from '../services/device-manager.js';
@@ -30,6 +32,80 @@ export type EventHandler = (
   event: EventMessage,
   context: EventHandlerContext
 ) => Promise<void>;
+
+const PIP_POSITIONS: readonly PiPConfiguration['position'][] = [
+  'top_left',
+  'top_right',
+  'bottom_left',
+  'bottom_right',
+  'center',
+];
+// The firmware's own default (status_reporter.py / set_pip): 1/4 of the frame.
+const DEFAULT_PIP_SIZE = 0.25;
+
+/**
+ * One camera of a picture-in-picture layout, as the status report names it:
+ * a string identifier (older firmware) or `{id, identifier[, name]}` (current
+ * firmware, where `id` is the identifier again). Resolved against the cameras
+ * the device listed; kept by its identifier when it is not among them. Anything
+ * else is no camera (null), never an error.
+ */
+function pipSourceFromStatus(
+  value: unknown,
+  known: SourceInfo[] | undefined
+): SourceInfo | null {
+  let identifier: string | undefined;
+  let name: string | undefined;
+  if (typeof value === 'string') {
+    identifier = value;
+  } else if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const v = value as Record<string, unknown>;
+    if (typeof v.identifier === 'string') identifier = v.identifier;
+    else if (typeof v.id === 'string') identifier = v.id;
+    if (typeof v.name === 'string') name = v.name;
+  }
+  identifier = identifier?.trim();
+  if (!identifier) return null;
+  const wanted = identifier.toLowerCase();
+  const match = (Array.isArray(known) ? known : []).find(
+    (s) =>
+      !!s &&
+      (s.identifier === identifier ||
+        (typeof s.identifier === 'string' &&
+          s.identifier.toLowerCase() === wanted) ||
+        (typeof s.name === 'string' && s.name.toLowerCase() === wanted))
+  );
+  if (match) return match;
+  return { id: -1, identifier, name: name || identifier, available: true };
+}
+
+/**
+ * The picture-in-picture layout a status report carries
+ * (`sources.pip`, or `pip` on older firmware), as stored on the device. Each
+ * field the report gets wrong becomes null or its default on its own; the
+ * others are kept.
+ */
+function pipConfigFromStatus(
+  pip: Record<string, unknown>,
+  knownVideoSources: SourceInfo[] | undefined
+): PiPConfiguration {
+  const position = PIP_POSITIONS.find((p) => p === pip.position);
+  const size =
+    typeof pip.size === 'number' &&
+    Number.isFinite(pip.size) &&
+    pip.size > 0 &&
+    pip.size < 1
+      ? pip.size
+      : DEFAULT_PIP_SIZE;
+  return {
+    supported: pip.supported !== undefined ? Boolean(pip.supported) : true,
+    configured: Boolean(pip.configured ?? pip.enabled ?? false),
+    pipSource: pipSourceFromStatus(pip.pip_source, knownVideoSources),
+    mainSource: pipSourceFromStatus(pip.main_source, knownVideoSources),
+    position: position ?? 'top_right',
+    size,
+  };
+}
 
 /**
  * Normalize capabilities.quality from device payload (snake_case) to QualityCapabilities (camelCase).
@@ -1157,62 +1233,45 @@ export function createDefaultEventHandlers(
     // Extract and store PiP configuration.
     // New devices send this under payload.sources.pip, older devices may use payload.pip.
     const pipPayload = payload.pip || payload.sources?.pip;
-    if (pipPayload !== undefined) {
+    // Only a layout object is a layout; anything else carries nothing to store.
+    if (
+      pipPayload &&
+      typeof pipPayload === 'object' &&
+      !Array.isArray(pipPayload)
+    ) {
       try {
         const device = await context.deviceManager.getDevice(context.deviceId);
         if (!device) {
           return;
         }
 
-        const resolveVideoSource = (identifier: string | null | undefined) => {
-          if (!identifier) return null;
-          const sourceObjects = device.capabilities?.videoSourceObjects || [];
-          const match = sourceObjects.find(
-            (s: any) =>
-              s.identifier === identifier ||
-              s.identifier?.toLowerCase?.() === identifier.toLowerCase() ||
-              s.name === identifier ||
-              s.name?.toLowerCase?.() === identifier.toLowerCase()
-          );
-          if (match) {
-            return match;
-          }
-          // Preserve identifier even if we can't resolve it to an ID
-          return {
-            id: -1,
-            identifier,
-            name: identifier,
-            available: true,
-          };
-        };
+        const pipConfig = pipConfigFromStatus(
+          pipPayload,
+          device.capabilities?.videoSourceObjects
+        );
 
-        const pipConfig = {
-          supported:
-            pipPayload.supported !== undefined
-              ? Boolean(pipPayload.supported)
-              : true,
-          configured: Boolean(
-            pipPayload.configured ?? pipPayload.enabled ?? false
-          ),
-          pipSource: resolveVideoSource(pipPayload.pip_source),
-          mainSource: resolveVideoSource(pipPayload.main_source),
-          position: pipPayload.position || 'top_right',
-          size: pipPayload.size || { width: 320, height: 240 },
-        };
+        // The box repeats its layout in every status report: write it only
+        // when it changed (each write also moves updated_at and logs a
+        // device.updated event). Not a return: the rest of the report is
+        // still to be handled below.
+        if (JSON.stringify(device.pipConfig) !== JSON.stringify(pipConfig)) {
+          await context.deviceManager.updateDevice(context.deviceId, {
+            pipConfig,
+          });
 
-        await context.deviceManager.updateDevice(context.deviceId, {
-          pipConfig: pipConfig as any,
-        });
-
-        coreInfo('Device PiP configuration updated from status', {
-          operation: 'broadcast-box:event:status-pip-config-updated',
-          deviceId: context.deviceId,
-          pipConfigured: pipConfig.configured,
-          pipSupported: pipConfig.supported,
-        });
+          coreInfo('Device PiP configuration updated from status', {
+            operation: 'broadcast-box:event:status-pip-config-updated',
+            deviceId: context.deviceId,
+            pipConfigured: pipConfig.configured,
+            pipSupported: pipConfig.supported,
+          });
+        }
       } catch (error) {
+        // The logger prints only this text, so the reason goes in it.
         coreWarn(
-          'Failed to update device PiP configuration from status event',
+          `Failed to update device PiP configuration from status event: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
           {
             operation: 'broadcast-box:event:status-pip-config-update-error',
             deviceId: context.deviceId,

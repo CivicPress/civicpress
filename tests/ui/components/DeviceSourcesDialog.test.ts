@@ -364,6 +364,64 @@ describe('DeviceSourcesDialog', () => {
       expect(sourceCalls()).toHaveLength(1);
     });
 
+    // What the server stores from the box's status report: each camera as an
+    // object, the size as a fraction.
+    const storedPip = {
+      supported: true,
+      configured: true,
+      mainSource: { id: 1, identifier: 'webcam', name: 'Webcam' },
+      pipSource: { id: -1, identifier: 'hdmi', name: 'hdmi', available: true },
+      position: 'bottom_left',
+      size: 0.2,
+    };
+    const onPip = {
+      ...device,
+      activeSources: {
+        ...device.activeSources,
+        video: { identifier: 'pip', name: 'Picture-in-Picture' },
+      },
+      pipConfig: storedPip,
+    };
+
+    it('shows the layout the server stored (cameras as objects)', () => {
+      const w = mountDialog({ device: onPip });
+      const value = (id: string) =>
+        (w.find(`[data-testid="${id}"]`).element as HTMLSelectElement).value;
+      expect(value('sources-pip-main')).toBe('webcam');
+      expect(value('sources-pip-inset')).toBe('hdmi');
+      expect(value('sources-pip-position')).toBe('bottom_left');
+      expect(value('sources-pip-size')).toBe('0.2');
+      // Nothing changed yet: nothing to save.
+      expect(save(w).attributes('disabled')).toBeDefined();
+    });
+
+    it('changing only the microphone does not re-send the stored layout', async () => {
+      respond();
+      const w = mountDialog({ device: onPip });
+      await choose(w, 'sources-audio', 'usb_mic');
+      await save(w).trigger('click');
+      await flushPromises();
+      expect(pipCalls()).toHaveLength(0);
+      expect(sourceCalls()[0][1].body.payload).toEqual({
+        video: 'pip',
+        audio: 'usb_mic',
+      });
+    });
+
+    it('a changed stored layout is sent with identifiers and a fraction', async () => {
+      respond();
+      const w = mountDialog({ device: onPip });
+      await choose(w, 'sources-pip-position', 'top_left');
+      await save(w).trigger('click');
+      await flushPromises();
+      expect(pipCalls()[0][1].body.payload).toEqual({
+        mainSource: 'webcam',
+        pipSource: 'hdmi',
+        pipPosition: 'top_left',
+        pipSize: 0.2,
+      });
+    });
+
     it('lets the layout be changed while it is already the camera', async () => {
       respond();
       const w = mountDialog({

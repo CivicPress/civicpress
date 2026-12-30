@@ -10,6 +10,19 @@ import {
 import type { Logger } from '@civicpress/core';
 import type { EventMessage } from '../types/index.js';
 
+// coreWarn goes to the core logger, not the context's; watch it here.
+const { coreWarnSpy } = vi.hoisted(() => ({ coreWarnSpy: vi.fn() }));
+vi.mock('@civicpress/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@civicpress/core')>();
+  return {
+    ...actual,
+    coreWarn: (...args: Parameters<typeof actual.coreWarn>) => {
+      coreWarnSpy(...args);
+      return actual.coreWarn(...args);
+    },
+  };
+});
+
 describe('EventHandlerRegistry', () => {
   let registry: EventHandlerRegistry;
   let mockLogger: Logger;
@@ -473,6 +486,135 @@ describe('createDefaultEventHandlers', () => {
         }),
       })
     );
+  });
+
+  describe('picture-in-picture layout from a status report', () => {
+    const MAIN = 'razer_kiyo_pro_usb_000000140_7';
+    const INSET = 'usb3_video_usb3_video_usb_000000140_1';
+    const cameras = [
+      { id: 0, identifier: MAIN, name: 'Razer Kiyo Pro', available: true },
+      { id: 1, identifier: INSET, name: 'USB3 Video', available: true },
+      { id: 2, identifier: 'pip', name: 'Picture-in-Picture', type: 'virtual' },
+    ];
+    let updateDevice: ReturnType<typeof vi.fn>;
+    const deviceWith = (pipConfig?: unknown) => {
+      coreWarnSpy.mockClear();
+      updateDevice = vi.fn().mockResolvedValue(undefined);
+      mockContext.deviceManager = {
+        getDevice: vi.fn().mockResolvedValue({
+          id: 'device-id',
+          capabilities: { videoSourceObjects: cameras },
+          pipConfig,
+        }),
+        updateDevice,
+      };
+    };
+    const report = (pip: unknown) =>
+      registry.handleEvent(
+        {
+          type: 'status',
+          id: 'status-id',
+          timestamp: new Date().toISOString(),
+          event: 'status',
+          payload: { device_id: 'device-id', pip },
+        } as EventMessage,
+        mockContext
+      );
+    const stored = () => {
+      const call = updateDevice.mock.calls.find((c) => c[1]?.pipConfig);
+      return call?.[1].pipConfig;
+    };
+    // What status_reporter.py sends once a layout is set (the box on the
+    // test instance, 2026-12-29).
+    const firmwarePip = {
+      configured: true,
+      pip_source: { id: INSET, identifier: INSET },
+      main_source: { id: MAIN, identifier: MAIN },
+      position: 'bottom_left',
+      size: 0.2,
+      supported: true,
+    };
+
+    it('stores the layout the firmware reports, sources as objects', async () => {
+      deviceWith();
+      await report(firmwarePip);
+      expect(coreWarnSpy).not.toHaveBeenCalled();
+      expect(stored()).toEqual({
+        supported: true,
+        configured: true,
+        pipSource: cameras[1],
+        mainSource: cameras[0],
+        position: 'bottom_left',
+        size: 0.2,
+      });
+    });
+
+    it('still accepts sources as plain identifiers', async () => {
+      deviceWith();
+      await report({ ...firmwarePip, pip_source: INSET, main_source: MAIN });
+      expect(stored()).toMatchObject({
+        pipSource: cameras[1],
+        mainSource: cameras[0],
+      });
+    });
+
+    it('keeps a source it cannot match by its identifier', async () => {
+      deviceWith();
+      await report({
+        ...firmwarePip,
+        pip_source: { id: 'gone_cam', identifier: 'gone_cam' },
+      });
+      expect(stored().pipSource).toMatchObject({ identifier: 'gone_cam' });
+      expect(stored().mainSource).toEqual(cameras[0]);
+    });
+
+    it('a malformed field becomes null or the default, the rest is kept', async () => {
+      deviceWith();
+      await report({
+        configured: true,
+        supported: true,
+        pip_source: 42.5,
+        main_source: { id: MAIN, identifier: MAIN },
+        position: { x: 1 },
+        size: 'big',
+      });
+      expect(stored()).toEqual({
+        supported: true,
+        configured: true,
+        pipSource: null,
+        mainSource: cameras[0],
+        position: 'top_right',
+        size: 0.25,
+      });
+    });
+
+    it('a status with no layout, or a junk one, never throws', async () => {
+      for (const pip of [null, 7, 'pip', []]) {
+        deviceWith();
+        await report(pip);
+        expect(coreWarnSpy).not.toHaveBeenCalled();
+        // Nothing to store: no layout is written over the one on file.
+        expect(stored()).toBeUndefined();
+      }
+    });
+
+    it('does not rewrite a layout that has not changed', async () => {
+      deviceWith();
+      await report(firmwarePip);
+      const first = stored();
+      deviceWith(JSON.parse(JSON.stringify(first)));
+      await report(firmwarePip);
+      expect(updateDevice).not.toHaveBeenCalled();
+    });
+
+    it('rewrites the layout when it changes', async () => {
+      deviceWith();
+      await report(firmwarePip);
+      const first = JSON.parse(JSON.stringify(stored()));
+      deviceWith(first);
+      await report({ ...firmwarePip, position: 'top_left' });
+      expect(stored()).toMatchObject({ position: 'top_left' });
+    });
   });
 
   it('should update active sources from status and treat pip as active when video is pip', async () => {

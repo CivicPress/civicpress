@@ -3,6 +3,7 @@
 // the auto-import of useBroadcastBox.
 import {
   useBroadcastBox,
+  pipCameraId,
   type BroadcastDevice,
   type CaptureSource,
   type PipLayout,
@@ -121,8 +122,8 @@ const pipComplete = computed(
 );
 const pipChanged = computed(
   () =>
-    pipMain.value !== (currentPip.value?.mainSource ?? undefined) ||
-    pipInset.value !== (currentPip.value?.pipSource ?? undefined) ||
+    pipMain.value !== pipCameraId(currentPip.value?.mainSource) ||
+    pipInset.value !== pipCameraId(currentPip.value?.pipSource) ||
     pipPosition.value !== (currentPip.value?.position ?? 'bottom_right') ||
     pipSize.value !== (currentPip.value?.size ?? 0.25)
 );
@@ -148,8 +149,8 @@ watch(
     if (!isOpen) return;
     video.value = current.value.video;
     audio.value = current.value.audio;
-    pipMain.value = currentPip.value?.mainSource ?? undefined;
-    pipInset.value = currentPip.value?.pipSource ?? undefined;
+    pipMain.value = pipCameraId(currentPip.value?.mainSource);
+    pipInset.value = pipCameraId(currentPip.value?.pipSource);
     pipPosition.value = currentPip.value?.position ?? 'bottom_right';
     pipSize.value = currentPip.value?.size ?? 0.25;
     error.value = '';
