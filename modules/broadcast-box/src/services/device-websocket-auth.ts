@@ -198,7 +198,17 @@ async function authenticateDeviceTokenUnbounded(
   if (typeof deviceAuthService.checkToken === 'function') {
     const result = await deviceAuthService.checkToken(token);
     tokenPayload = result.ok ? result.payload : null;
-    if (!result.ok) refusal = result.code;
+    if (!result.ok) {
+      refusal = result.code;
+      // P2 contract section 4: revocation is checked first. An expired
+      // token whose device row is revoked is TOKEN_REVOKED (the device
+      // stops instead of renewing), and one whose row is gone is
+      // TOKEN_INVALID (it goes dormant). A lookup that fails is "could not
+      // check" (AUTH_UNAVAILABLE).
+      if (result.code === 'TOKEN_EXPIRED' && result.expiredPayload) {
+        refusal = await refusalOfExpired(result.expiredPayload, deviceManager);
+      }
+    }
   } else {
     tokenPayload = await deviceAuthService.validateToken(token);
   }
@@ -235,11 +245,16 @@ async function authenticateDeviceTokenUnbounded(
     );
   }
   if (!device) {
+    // P2 contract section 4: a token whose device row no longer exists is
+    // TOKEN_INVALID (the device goes dormant; it must be enrolled again).
     coreWarn('Device authentication failed: device not found', {
       operation: 'broadcast-box:device-auth:device-not-found',
       deviceUuid: tokenPayload.deviceUuid,
     });
-    throw new DeviceAuthenticationError('Device not found', 'DEVICE_NOT_FOUND');
+    throw new DeviceAuthenticationError(
+      'Device not found: the token is no longer valid',
+      'TOKEN_INVALID'
+    );
   }
 
   // A revoked device row refuses every token it was given: TOKEN_REVOKED,
@@ -290,6 +305,32 @@ async function authenticateDeviceTokenUnbounded(
     connection.publicKey = device.publicKey;
   }
   return connection;
+}
+
+/**
+ * The refusal for a genuine but expired token: TOKEN_REVOKED when its device
+ * row is revoked, TOKEN_INVALID when the row is gone, else TOKEN_EXPIRED.
+ * Throws DeviceAuthUnavailableError when the row cannot be read.
+ */
+async function refusalOfExpired(
+  payload: DeviceTokenPayload,
+  deviceManager: DeviceManager
+): Promise<DeviceTokenRefusal> {
+  if (typeof payload.deviceUuid !== 'string' || payload.deviceUuid === '') {
+    return 'TOKEN_EXPIRED';
+  }
+  let device: Awaited<ReturnType<DeviceManager['getDeviceByUuid']>>;
+  try {
+    device = await deviceManager.getDeviceByUuid(payload.deviceUuid);
+  } catch (error) {
+    throw new DeviceAuthUnavailableError(
+      'Device record could not be read',
+      error
+    );
+  }
+  if (!device) return 'TOKEN_INVALID';
+  if (device.status === 'revoked') return 'TOKEN_REVOKED';
+  return 'TOKEN_EXPIRED';
 }
 
 /**

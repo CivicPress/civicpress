@@ -337,11 +337,19 @@ export async function registerBroadcastBoxServices(
         'broadcastBoxDeviceManager'
       );
       const deviceEventModel = new DeviceEventModel(db, logger);
-      return new DeviceConnectionTracker(
+      const tracker = new DeviceConnectionTracker(
         deviceManager,
         deviceEventModel,
         logger
       );
+      // P2 contract section 4: a revoked device's open sockets are closed
+      // (4003 TOKEN_REVOKED) at once; the reaper's sweep catches the rest.
+      if (typeof deviceManager.onDeviceRevoked === 'function') {
+        deviceManager.onDeviceRevoked((device) => {
+          tracker.closeRevokedDevice(device.id, 'TOKEN_REVOKED');
+        });
+      }
+      return tracker;
     }
   );
 
@@ -856,6 +864,13 @@ export async function registerBroadcastBoxServices(
       });
 
       realtimeServer.registerRoomTypeHandler(deviceRoomHandler);
+
+      // Revocation closes go through the realtime server's teardown (P2).
+      if (typeof realtimeServer.revokeDeviceConnections === 'function') {
+        connectionTracker.setConnectionCloser((deviceId, errorCode) =>
+          realtimeServer.revokeDeviceConnections(deviceId, errorCode)
+        );
+      }
 
       logger.info('Device room handler registered with realtime server', {
         operation: 'broadcast-box:services:handler:registered',

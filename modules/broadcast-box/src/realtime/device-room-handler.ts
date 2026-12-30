@@ -17,6 +17,8 @@ import type {
   MessageContext,
   DisconnectContext,
   AuthResult,
+  RateLimitContext,
+  RateLimitDecision,
 } from '@civicpress/realtime';
 import type { DeviceAuthService } from '../services/device-auth.js';
 import type { DeviceManager } from '../services/device-manager.js';
@@ -101,6 +103,44 @@ export interface DeviceRoomHandlerConfig {
  *
  * Handles device connections to the realtime server.
  */
+/**
+ * Device `event` frames that are telemetry / preview state: dropped over
+ * the rate limit. Every other event is a lifecycle or alert event and is
+ * kept (the contract's recording.status and capture.alert among them).
+ */
+const DROPPABLE_DEVICE_EVENTS = new Set([
+  'health.update',
+  'upload.progress',
+  'preview.started',
+  'preview.stopped',
+]);
+
+/** Frame types (besides acks and events) handled over the rate limit. */
+const CONTROL_FRAME_TYPES = new Set(['ack', 'status', 'session.manifest']);
+
+/**
+ * A control frame of a device (P2 contract section 3): an ack (also the
+ * legacy ack shape: a commandId with a success flag), `status`,
+ * `session.manifest`, or an `event` that is not telemetry.
+ */
+export function isDeviceControlFrame(message: unknown): boolean {
+  if (!message || typeof message !== 'object') return false;
+  const m = message as Record<string, any>;
+  if (typeof m.type === 'string' && CONTROL_FRAME_TYPES.has(m.type)) {
+    return true;
+  }
+  if (
+    m.commandId &&
+    (m.success !== undefined || m.payload?.success !== undefined)
+  ) {
+    return true;
+  }
+  if (m.type === 'event' && typeof m.event === 'string') {
+    return !DROPPABLE_DEVICE_EVENTS.has(m.event);
+  }
+  return false;
+}
+
 export class DeviceRoomHandler implements RoomTypeHandler {
   public readonly roomType = 'device';
   // Devices authenticate with device tokens (not user sessions), so onConnect
@@ -342,6 +382,18 @@ export class DeviceRoomHandler implements RoomTypeHandler {
         roomId: fullRoomId,
       });
     }
+  }
+
+  /**
+   * P2 contract section 3: a device socket is never closed for exceeding the
+   * per-connection message rate limit. Over the limit its control frames
+   * are still handled and everything else (preview signalling, telemetry,
+   * anything unrecognised) is dropped; the realtime server logs the drops
+   * at most once per window. Observer (user) sockets keep the close rule.
+   */
+  onRateLimited(context: RateLimitContext): RateLimitDecision {
+    if (context.auth.clientMetadata?.isDevice !== true) return 'close';
+    return isDeviceControlFrame(context.message) ? 'process' : 'drop';
   }
 
   /**
@@ -713,10 +765,14 @@ export class DeviceRoomHandler implements RoomTypeHandler {
   ): Promise<void> {
     let outcome: ManifestIntakeOutcome;
     try {
-      outcome = await processSessionManifest(message?.payload, deviceAuth.deviceId, {
-        sessionController: this.config.sessionController,
-        deviceManager: this.config.deviceManager,
-      });
+      outcome = await processSessionManifest(
+        message?.payload,
+        deviceAuth.deviceId,
+        {
+          sessionController: this.config.sessionController,
+          deviceManager: this.config.deviceManager,
+        }
+      );
     } catch (error) {
       // processSessionManifest does not throw; this is belt and braces.
       coreError(

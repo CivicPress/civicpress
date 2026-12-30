@@ -76,7 +76,7 @@ describe('deviceAuthMiddleware', () => {
     expect(next).not.toHaveBeenCalled();
   });
 
-  it('rejects a valid token for an unknown device (401 DEVICE_NOT_FOUND)', async () => {
+  it('rejects a valid token for an unknown device (401 TOKEN_INVALID, P2 §4)', async () => {
     deviceAuth.validateToken.mockResolvedValue({ deviceUuid: 'uuid-x' });
     deviceManager.getDeviceByUuid.mockResolvedValue(null);
     const res = makeRes();
@@ -86,7 +86,7 @@ describe('deviceAuthMiddleware', () => {
     expect(res.status).toHaveBeenCalledWith(401);
     expect(res.json).toHaveBeenCalledWith(
       expect.objectContaining({
-        error: expect.objectContaining({ code: 'DEVICE_NOT_FOUND' }),
+        error: expect.objectContaining({ code: 'TOKEN_INVALID' }),
       })
     );
     expect(next).not.toHaveBeenCalled();

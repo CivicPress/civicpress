@@ -71,6 +71,21 @@ export interface TrackedSocket {
 export const SUPERSEDED_CLOSE_CODE = 4000;
 /** Close code sent to a device socket the stale reaper evicted. */
 export const STALE_CLOSE_CODE = 4008;
+/**
+ * Close code of a revoked (or deleted) device's socket (P2 contract section
+ * 4), with the P1 close-reason format of a refused join:
+ * `{"code":"PERMISSION_DENIED","errorCode":"TOKEN_REVOKED"}`.
+ */
+export const REVOKED_CLOSE_CODE = 4003;
+
+/**
+ * Closes a device's sockets at the realtime layer (teardown first, then the
+ * error frame + 4003 close). Returns how many it closed.
+ */
+export type DeviceConnectionCloser = (
+  deviceId: string,
+  errorCode: string
+) => number;
 
 /** How often the server pings each device socket (P1 contract section 9). */
 export const LIVENESS_PING_INTERVAL_MS = 30_000;
@@ -92,6 +107,9 @@ export class DeviceConnectionTracker {
   // detach when the connection goes away.
   private liveness: Map<string, { missed: number; onPong: () => void }> =
     new Map();
+  /** Realtime-layer closer (set when a realtime server is wired). */
+  private connectionCloser: DeviceConnectionCloser | null = null;
+  private revokedSweepRunning = false;
 
   constructor(
     private deviceManager: DeviceManager,
@@ -484,13 +502,109 @@ export class DeviceConnectionTracker {
     this.startLiveness(pingIntervalMs);
     this.stopStaleReaper();
     this.staleReaperInterval = setInterval(() => {
-      void this.cleanupStaleConnections(staleTimeoutMs).catch((error) => {
-        coreWarn('Stale-connection reaper failed', {
-          operation: 'broadcast-box:connection:reaper',
+      void this.cleanupStaleConnections(staleTimeoutMs)
+        .catch((error) => {
+          coreWarn('Stale-connection reaper failed', {
+            operation: 'broadcast-box:connection:reaper',
+            error: error instanceof Error ? error.message : String(error),
+          });
+        })
+        // P2: a device revoked elsewhere (or its row deleted) is closed too.
+        .then(() => this.sweepRevoked())
+        .catch((error) => {
+          coreWarn('Revoked-device sweep failed', {
+            operation: 'broadcast-box:connection:revoked-sweep',
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+    }, reapIntervalMs);
+  }
+
+  /** Use the realtime server to close sockets of revoked devices. */
+  setConnectionCloser(closer: DeviceConnectionCloser | null): void {
+    this.connectionCloser = closer;
+  }
+
+  /**
+   * P2 contract section 4: close every open socket of `deviceId` with 4003
+   * and errorCode `TOKEN_REVOKED` (the device was revoked or its row
+   * deleted) and drop its entry. Through the realtime server when one is
+   * wired (its teardown runs first, so frames still in flight are ignored);
+   * otherwise the tracked socket is closed directly. Returns the count.
+   */
+  closeRevokedDevice(deviceId: string, errorCode = 'TOKEN_REVOKED'): number {
+    const clientId = this.connections.get(deviceId)?.clientId;
+    let closed = 0;
+    if (this.connectionCloser) {
+      try {
+        closed = this.connectionCloser(deviceId, errorCode);
+      } catch (error) {
+        coreWarn('Realtime close of a revoked device failed', {
+          operation: 'broadcast-box:connection:revoke-close-error',
+          deviceId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    const socket = clientId ? this.sockets.get(clientId) : undefined;
+    if (closed === 0 && socket) {
+      try {
+        socket.close(
+          REVOKED_CLOSE_CODE,
+          JSON.stringify({ code: 'PERMISSION_DENIED', errorCode })
+        );
+        closed = 1;
+      } catch {
+        // already closing
+      }
+    }
+    if (clientId) {
+      void this.unregisterConnection(deviceId, clientId).catch((error) => {
+        coreWarn('Failed to record a revoked device disconnect', {
+          operation: 'broadcast-box:connection:revoke-unregister-failed',
+          deviceId,
           error: error instanceof Error ? error.message : String(error),
         });
       });
-    }, reapIntervalMs);
+    }
+    if (closed > 0) {
+      coreWarn('Closed the connection of a revoked device', {
+        operation: 'broadcast-box:connection:revoked-closed',
+        deviceId,
+        errorCode,
+        closed,
+      });
+    }
+    return closed;
+  }
+
+  /**
+   * Close the sockets of tracked devices whose row is now revoked or gone
+   * (a revocation from another process, or a row deleted by hand). A row
+   * that cannot be read is left alone (a DB hiccup never disconnects a
+   * device). Returns the device ids closed.
+   */
+  async sweepRevoked(): Promise<string[]> {
+    if (this.revokedSweepRunning) return [];
+    this.revokedSweepRunning = true;
+    const closed: string[] = [];
+    try {
+      for (const deviceId of [...this.connections.keys()]) {
+        let device: Awaited<ReturnType<DeviceManager['getDevice']>>;
+        try {
+          device = await this.deviceManager.getDevice(deviceId);
+        } catch {
+          continue;
+        }
+        if (!device || device.status === 'revoked') {
+          this.closeRevokedDevice(deviceId, 'TOKEN_REVOKED');
+          closed.push(deviceId);
+        }
+      }
+    } finally {
+      this.revokedSweepRunning = false;
+    }
+    return closed;
   }
 
   /** Stop the periodic tasks. */
@@ -602,7 +716,10 @@ export class DeviceConnectionTracker {
   }
 
   /** Drop the connection now; close() when the transport cannot terminate. */
-  private terminateSocket(socket: TrackedSocket, code = STALE_CLOSE_CODE): void {
+  private terminateSocket(
+    socket: TrackedSocket,
+    code = STALE_CLOSE_CODE
+  ): void {
     try {
       if (typeof socket.terminate === 'function') {
         socket.terminate();

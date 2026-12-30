@@ -206,6 +206,25 @@ export interface ClientData {
   [key: string]: unknown;
 }
 
+/** What to do with a frame over the message rate limit. */
+export type RateLimitDecision = 'close' | 'drop' | 'process';
+
+/** Context for {@link RoomTypeHandler.onRateLimited}. */
+export interface RateLimitContext {
+  clientId: string;
+  /** The parsed JSON frame. */
+  message: unknown;
+  auth: AuthResult;
+  roomType: string;
+}
+
+/**
+ * Frames a handler chose to 'process' over the limit are still dropped past
+ * this many times the per-second limit in one window (a flood of "control"
+ * frames is not let through unbounded; the socket is still not closed).
+ */
+export const RATE_LIMIT_PROCESS_CEILING = 10;
+
 /**
  * Handler for a specific room type
  *
@@ -250,6 +269,19 @@ export interface RoomTypeHandler {
    * @param context Disconnect context
    */
   onDisconnect?: (context: DisconnectContext) => void;
+
+  /**
+   * Decides what happens to an inbound JSON frame that exceeds the
+   * per-connection message rate limit (binary Yjs frames are not offered):
+   *  - 'close' (also when this hook is absent): today's rule, an error frame
+   *    and close 1008;
+   *  - 'drop': the frame is discarded, the socket stays open;
+   *  - 'process': the frame is handled anyway (e.g. a device's control
+   *    frames). The server still drops (never closes) beyond a hard ceiling
+   *    of {@link RATE_LIMIT_PROCESS_CEILING} x the limit per window.
+   * Must be synchronous and must not throw (a throw counts as 'close').
+   */
+  onRateLimited?: (context: RateLimitContext) => RateLimitDecision;
 
   /**
    * Called after successful connection to perform post-connect setup.
