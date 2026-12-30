@@ -145,6 +145,32 @@ describe('LiveSessionPanel', () => {
     expect(w.find('[data-testid="resume-public"]').exists()).toBe(true);
   });
 
+  it('a switch kept for a resume after a device restart says so (no "confirmed" toast) and keeps the confirmed state', async () => {
+    const toastAdd = vi.fn();
+    (global as any).useToast = vi.fn(() => ({ add: toastAdd }));
+    onVisibility = () =>
+      Promise.resolve({
+        success: true,
+        pendingResume: true,
+        session: {
+          ...recording,
+          metadata: {
+            visibilityPendingResume: { visibility: 'in_camera', at: 'x' },
+          },
+        },
+      });
+    const w = mountPanel();
+    await flushPromises();
+    await w.find('[data-testid="go-in-camera"]').trigger('click');
+    await flushPromises();
+    expect(
+      w.find('[data-testid="live-visibility-pending-resume"]').text()
+    ).toContain('settings.broadcastBox.live.pendingResumeInCamera');
+    expect(visibilityText(w)).toContain('settings.broadcastBox.live.public');
+    expect(toastAdd).not.toHaveBeenCalled();
+    (global as any).useToast = vi.fn(() => ({ add: vi.fn() }));
+  });
+
   it('keeps showing PUBLIC, with a standing warning, when the device does not confirm', async () => {
     onVisibility = () => Promise.reject(new Error('502'));
     const w = mountPanel();

@@ -590,8 +590,9 @@ export class DeviceCommandService {
         ...(payload?.resume === true
           ? {
               resume: true,
+              // fail closed: only an explicit 'public' is public
               visibility:
-                payload?.visibility === 'in_camera' ? 'in_camera' : 'public',
+                payload?.visibility === 'public' ? 'public' : 'in_camera',
             }
           : {}),
       };

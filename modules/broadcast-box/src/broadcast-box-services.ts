@@ -557,6 +557,21 @@ export async function registerBroadcastBoxServices(
     // no SessionController: the staff transcription Retry is unavailable
   }
 
+  // P2 section 5 (review L2): a device-reported resume the server did not
+  // see acked still raises bb:recording-resumed.
+  try {
+    const controller = container.resolve<SessionController>(
+      'broadcastBoxSessionController'
+    );
+    container
+      .resolve<RecordingStatusService>('broadcastBoxRecordingStatus')
+      .setResumedListener((deviceId, sessionId, entry) =>
+        controller.noteDeviceResumed(deviceId, sessionId, entry)
+      );
+  } catch {
+    // either service missing: the ack path still raises it
+  }
+
   // Register + start the FA-BB-002 redaction worker: the only path that makes
   // a recording publicly visible (verified blanked variant → public_file).
   // Gated by env (default on wherever broadcast-box mounts); ffmpeg-missing

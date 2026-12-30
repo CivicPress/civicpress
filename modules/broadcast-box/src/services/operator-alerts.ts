@@ -20,6 +20,7 @@
  *                                          the public version was published
  *   bb:recording-resumed:<sessionId>       capture resumed after a restart
  *   bb:recording-interrupted:<sessionId>   a restart ended the recording
+ *   bb:recording-resume-failed:<sessionId> a resume failed, being retried
  *
  * (`bb:recording-unconfirmed:*` and `bb:recording-needs-attention:*` are
  * raised by RecordingStatusService.)
@@ -50,6 +51,9 @@ export const manifestChangedAfterRedactionKey = (recordId: string) =>
 /** P2 section 5: capture resumed into the same session after a restart. */
 export const recordingResumedKey = (sessionId: string) =>
   `bb:recording-resumed:${sessionId}`;
+/** P2 section 5: resuming a held session failed (retried); dismissed on success. */
+export const recordingResumeFailedKey = (sessionId: string) =>
+  `bb:recording-resume-failed:${sessionId}`;
 /** P2 section 5: the device no longer held the session it was asked to resume. */
 export const recordingInterruptedKey = (sessionId: string) =>
   `bb:recording-interrupted:${sessionId}`;
@@ -63,6 +67,8 @@ export interface AlertNotifier {
     dedupeKey?: string;
     severity?: 'warning' | 'critical';
   }): Promise<number | null>;
+  /** Present on core's OperatorNotifier: close one row. */
+  dismiss?(id: number): Promise<boolean>;
 }
 
 export type AlertSeverity = 'warning' | 'critical';
@@ -110,6 +116,22 @@ export class BroadcastBoxAlerts {
         error: errorText(error),
       });
       return null;
+    }
+  }
+
+  /** Close an alert this service raised (superseded). Never throws. */
+  async dismiss(id: number): Promise<boolean> {
+    try {
+      const notifier = this.resolveNotifier();
+      if (!notifier?.dismiss) return false;
+      return await notifier.dismiss(id);
+    } catch (error) {
+      coreWarn('Operator alert could not be dismissed', {
+        operation: 'broadcast-box:alerts:dismiss-failed',
+        id,
+        error: errorText(error),
+      });
+      return false;
     }
   }
 

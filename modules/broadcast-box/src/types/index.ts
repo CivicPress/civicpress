@@ -423,6 +423,16 @@ export interface SessionMetadata {
   abandoned?: { at: string; by: string; previousStatus: SessionStatus };
 
   /**
+   * P2 section 5 (review M3): a visibility switch asked for while the device
+   * held the session after a restart. Sent with the resume, then cleared.
+   */
+  visibilityPendingResume?: {
+    visibility: SessionVisibility;
+    at: string;
+    userId?: number;
+  };
+
+  /**
    * P2 contract section 5: the device restarted during the meeting and
    * capture was resumed into this session (newest last, capped).
    */

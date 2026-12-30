@@ -337,6 +337,25 @@ export class RecordingStatusService {
   private timer?: NodeJS.Timeout;
   private bootTimer?: NodeJS.Timeout;
   private sweeping = false;
+  /** P2 section 5 (review L2): told of a device-reported resume. */
+  private resumedListener?: (
+    deviceId: string,
+    sessionId: string,
+    entry: CaptureAlertEntry
+  ) => Promise<unknown>;
+
+  /** Called for a capture.alert `resumed` of a session this device owns. */
+  setResumedListener(
+    fn:
+      | ((
+          deviceId: string,
+          sessionId: string,
+          entry: CaptureAlertEntry
+        ) => Promise<unknown>)
+      | undefined
+  ): void {
+    this.resumedListener = fn;
+  }
 
   constructor(private readonly deps: RecordingStatusServiceDeps) {
     this.warnAfterMs = deps.warnAfterMs ?? UNCONFIRMED_WARN_MS;
@@ -793,8 +812,24 @@ export class RecordingStatusService {
       }
     }
 
-    // `resumed` is information (P2 section 5): the server raised its own
-    // bb:recording-resumed alert when it sent the resume.
+    // `resumed` is information (P2 section 5): the server raises its own
+    // bb:recording-resumed alert — when it saw the resume acked, or from
+    // here when it did not (an ack that timed out).
+    // NOT awaited: the listener may wait for the resume's ack, which arrives
+    // on this same device socket after this event.
+    if (entry.kind === 'resumed' && session && this.resumedListener) {
+      const sid = session.id;
+      void Promise.resolve()
+        .then(() => this.resumedListener!(deviceId, sid, entry))
+        .catch((error: unknown) => {
+          coreWarn('capture.alert resumed: listener failed', {
+            operation: 'broadcast-box:recording-status:resumed-listener',
+            deviceId,
+            sessionId: sid,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+    }
     if (this.deps.notifier && entry.kind !== 'resumed') {
       const device = await this.safeDevice(deviceId);
       const name = device?.name ?? 'the device';

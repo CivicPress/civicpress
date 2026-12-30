@@ -15,6 +15,9 @@ import { DeviceConnectionTracker } from '../services/device-connection-tracker.j
 import {
   SessionController,
   RESUME_MAX_AGE_MS,
+  RESUME_RETRY_BACKOFF_MS,
+  RESUME_RETRY_MAX_MS,
+  resumeRetryDelay,
   STUCK_STOPPING_MS,
   DEVICE_LOSS_GRACE_MS,
 } from '../services/session-controller.js';
@@ -22,6 +25,7 @@ import {
   BroadcastBoxAlerts,
   recordingResumedKey,
   recordingInterruptedKey,
+  recordingResumeFailedKey,
 } from '../services/operator-alerts.js';
 
 const logger = {
@@ -67,6 +71,10 @@ class DeviceSim {
   resumeGate: Promise<void> | null = null;
   /** Answer the next resume like a transport timeout (still holding). */
   resumeTimeouts = 0;
+  /** Resume, but the ack is lost (the server sees a timeout). */
+  resumeAckLost = false;
+  /** Answer the next resume with this device error (still holding). */
+  resumeError: string | null = null;
 
   async execute(req: { action: string; payload: any }) {
     const sessionId = req.payload?.sessionId;
@@ -74,6 +82,17 @@ class DeviceSim {
     if (this.transportError) throw this.transportError;
     if (req.action === 'start_session' && req.payload?.resume === true) {
       if (this.resumeGate) await this.resumeGate;
+      if (this.resumeError) {
+        const code = this.resumeError;
+        this.resumeError = null;
+        return { success: false, errorCode: code, error: `device: ${code}` };
+      }
+      if (this.resumeAckLost && this.held === sessionId) {
+        this.resumeAckLost = false;
+        this.held = null;
+        this.capturing = sessionId;
+        return { success: false, error: 'Command timeout' };
+      }
       if (this.resumeTimeouts > 0) {
         this.resumeTimeouts--;
         return { success: false, error: 'Command timeout' };
@@ -167,6 +186,17 @@ describe('resume capture after a device restart (P2 contract section 5)', () => 
       interrupted_at: interruptedAt(),
     };
   }
+  async function alertRows(): Promise<
+    Array<{ dedupe_key: string; status: string; body: string }>
+  > {
+    return db
+      .getAdapter()
+      .query<any>(
+        'SELECT dedupe_key, status, body FROM operator_notifications ORDER BY id'
+      );
+  }
+  const starts = () =>
+    device.commands.filter((c) => c.action === 'start_session');
   async function alertKeys(): Promise<string[]> {
     const raw = await db
       .getAdapter()
@@ -430,7 +460,7 @@ describe('resume capture after a device restart (P2 contract section 5)', () => 
     expect(device.commands).toHaveLength(0);
   });
 
-  it('one resume in flight; not repeated on every status frame of the connection; retried on the next connect', async () => {
+  it('one resume in flight; not repeated on every status frame of the connection; a failure retried after its backoff, at once on the next connect', async () => {
     await makeSession('s-1');
     device.held = 's-1';
     let open!: () => void;
@@ -451,14 +481,14 @@ describe('resume capture after a device restart (P2 contract section 5)', () => 
     open();
     expect(await controller.settleHeldSessions()).toBeUndefined();
     expect(device.held).toBe('s-1');
-    // same connection: not resent
-    await report(t0 + 90_000);
+    // same connection, inside the 15 s backoff: not resent
+    await report(t0 + 10_000);
     await controller.settleHeldSessions();
     expect(
       device.commands.filter((c) => c.action === 'start_session')
     ).toHaveLength(1);
-    // next connect: asked again, and resumed
-    await report(t0 + 120_000, 'client-2');
+    // next connect: asked again at once, and resumed
+    await report(t0 + 11_000, 'client-2');
     await controller.settleHeldSessions();
     expect(
       device.commands.filter((c) => c.action === 'start_session')
@@ -518,5 +548,315 @@ describe('resume capture after a device restart (P2 contract section 5)', () => 
     await report(t0 + 60_000);
     expect(device.commands.map((c) => c.action)).toEqual(['start_session']);
     expect((await sessions.getById('s-1'))!.status).toBe('recording');
+  });
+
+  // -- review M1: a failed resume is retried with backoff, and alerted ------
+
+  it('resume retry backoff: 15 s, 30 s, 60 s, then every 120 s', () => {
+    expect(RESUME_RETRY_BACKOFF_MS).toEqual([15_000, 30_000, 60_000]);
+    expect(RESUME_RETRY_MAX_MS).toBe(120_000);
+    expect([0, 1, 2, 3, 7].map(resumeRetryDelay)).toEqual([
+      15_000, 30_000, 60_000, 120_000, 120_000,
+    ]);
+  });
+
+  it('a resume failing (no video source yet) is retried on later reports of the SAME connection with backoff; one resume-failed alert, dismissed once it resumes', async () => {
+    await makeSession('s-1', { metadata: { title: 'Council' } });
+    device.held = 's-1';
+    device.resumeTimeouts = 4; // e.g. the camera is not up yet after boot
+    const t0 = Date.now();
+    const sentAt: number[] = [];
+    for (let t = 0; t <= 400_000; t += 5_000) {
+      const before = starts().length;
+      await report(t0 + t);
+      await controller.settleHeldSessions();
+      if (starts().length > before) sentAt.push(t);
+      if (device.capturing) break;
+    }
+    // first at 0, then +15 s, +30 s, +60 s, +120 s (rounded up to a report)
+    expect(sentAt).toEqual([0, 15_000, 45_000, 105_000, 225_000]);
+    expect(device.capturing).toBe('s-1');
+    expect((await sessions.getById('s-1'))!.status).toBe('recording');
+    const rows = await alertRows();
+    const failed = rows.filter(
+      (r) => r.dedupe_key === recordingResumeFailedKey('s-1')
+    );
+    expect(failed).toHaveLength(1);
+    expect(failed[0]!.body).toMatch(/Command timeout/);
+    expect(failed[0]!.status).toBe('dismissed');
+    const resumed = rows.filter(
+      (r) => r.dedupe_key === recordingResumedKey('s-1')
+    );
+    expect(resumed).toHaveLength(1);
+    expect(resumed[0]!.status).not.toBe('dismissed');
+  });
+
+  it('a device error other than ERR_NOTHING_TO_RESUME (disk refusal) raises resume-failed with the error and is retried', async () => {
+    await makeSession('s-1');
+    device.held = 's-1';
+    device.resumeError = 'ERR_DISK_LOW';
+    const t0 = Date.now();
+    await report(t0);
+    await controller.settleHeldSessions();
+    const rows = await alertRows();
+    expect(rows.map((r) => r.dedupe_key)).toEqual([
+      recordingResumeFailedKey('s-1'),
+    ]);
+    expect(rows[0]!.body).toMatch(/ERR_DISK_LOW/);
+    await report(t0 + 15_000);
+    await controller.settleHeldSessions();
+    expect(starts()).toHaveLength(2);
+    expect(device.capturing).toBe('s-1');
+  });
+
+  it('a DB error during the decision is a resume failure: alerted and retried, never thrown', async () => {
+    await makeSession('s-1');
+    device.held = 's-1';
+    const spy = vi
+      .spyOn(sessions, 'getById')
+      .mockRejectedValueOnce(new Error('SQLITE_BUSY'));
+    // the controller has its own model instance: make ITS read fail once
+    const model = (controller as any).sessionModel;
+    const real = model.getById.bind(model);
+    let failOnce = true;
+    vi.spyOn(model, 'getById').mockImplementation(async (id: any) => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('SQLITE_BUSY');
+      }
+      return real(id);
+    });
+    spy.mockRestore();
+    const t0 = Date.now();
+    expect(
+      await controller.handleHeldSession(DEVICE, heldPayload('s-1'), {
+        clientId: 'c',
+        now: t0,
+      })
+    ).toBe('resume_failed');
+    const rows = await alertRows();
+    expect(rows.map((r) => r.dedupe_key)).toEqual([
+      recordingResumeFailedKey('s-1'),
+    ]);
+    expect(rows[0]!.body).toMatch(/SQLITE_BUSY/);
+    expect(
+      await controller.handleHeldSession(DEVICE, heldPayload('s-1'), {
+        clientId: 'c',
+        now: t0 + 15_000,
+      })
+    ).toBe('resumed');
+  });
+
+  // -- review M2: Stop / Abandon while the resume is on its way --------------
+
+  async function resumeRacing(change: () => Promise<unknown>) {
+    let open!: () => void;
+    device.resumeGate = new Promise<void>((r) => (open = r));
+    const run = controller.handleHeldSession(DEVICE, heldPayload('s-1'), {
+      clientId: 'c',
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    await change();
+    device.resumeGate = null;
+    open();
+    return run;
+  }
+
+  it('stopped while the resume was on its way and the resume succeeded: stop_session is sent, nothing recorded as resumed, no resumed alert', async () => {
+    await makeSession('s-1');
+    device.held = 's-1';
+    const outcome = await resumeRacing(() =>
+      sessions.update('s-1', { status: 'stopping', stoppedAt: new Date() })
+    );
+    expect(outcome).toBe('stop_sent');
+    expect(device.commands.map((c) => c.action)).toEqual([
+      'start_session',
+      'stop_session',
+    ]);
+    expect(device.capturing).toBeNull();
+    const s = (await sessions.getById('s-1'))!;
+    expect(s.status).toBe('stopping');
+    expect(s.metadata.resumes).toBeUndefined();
+    expect(await alertKeys()).toEqual([]);
+  });
+
+  it('abandoned while the resume was on its way: stop_session too', async () => {
+    await makeSession('s-1');
+    device.held = 's-1';
+    const outcome = await resumeRacing(() =>
+      sessions.update('s-1', {
+        status: 'failed',
+        metadata: {
+          abandoned: { at: 'x', by: 'op', previousStatus: 'recording' },
+        },
+      } as any)
+    );
+    expect(outcome).toBe('stop_sent');
+    expect(device.capturing).toBeNull();
+    expect(await alertKeys()).toEqual([]);
+  });
+
+  it('ERR_NOTHING_TO_RESUME for a session stopped meanwhile: no "press Start" alert', async () => {
+    await makeSession('s-1');
+    device.held = null;
+    const outcome = await resumeRacing(() =>
+      sessions.update('s-1', { status: 'stopping', stoppedAt: new Date() })
+    );
+    expect(outcome).toBe('nothing_to_resume');
+    expect(await alertKeys()).toEqual([]);
+  });
+
+  // -- review M3: a visibility switch while held ----------------------------
+
+  it('a visibility switch while the session is held is kept for the resume (not failed); the resume carries it and confirms it', async () => {
+    await makeSession('s-1');
+    device.held = 's-1';
+    const t0 = Date.now();
+    // the device reports holding it, the resume keeps failing for now
+    device.resumeTimeouts = 1;
+    await report(t0);
+    await controller.settleHeldSessions();
+    const switched = await controller.setSessionVisibility(
+      's-1',
+      'in_camera',
+      7
+    );
+    expect(switched.status).toBe('recording');
+    expect(switched.metadata.visibilityPendingResume).toMatchObject({
+      visibility: 'in_camera',
+      userId: 7,
+    });
+    expect(
+      device.commands.filter((c) => c.action === 'set_visibility')
+    ).toHaveLength(0);
+    // the retry resumes with in_camera
+    await report(t0 + 15_000);
+    await controller.settleHeldSessions();
+    expect(starts().at(-1)!.payload.visibility).toBe('in_camera');
+    const s = (await sessions.getById('s-1'))!;
+    expect(s.status).toBe('recording');
+    expect(s.metadata.visibility?.current).toBe('in_camera');
+    expect(s.metadata.visibilityPendingResume).toBeUndefined();
+    expect(await alertKeys()).not.toContain(recordingInterruptedKey('s-1'));
+  });
+
+  it('a switch made while the resume is in flight is applied with set_visibility after the resume', async () => {
+    await makeSession('s-1');
+    device.held = 's-1';
+    const outcome = await resumeRacing(async () => {
+      const kept = await controller.setSessionVisibility('s-1', 'in_camera');
+      expect(kept.metadata.visibilityPendingResume?.visibility).toBe(
+        'in_camera'
+      );
+    });
+    expect(outcome).toBe('resumed');
+    expect(starts()[0]!.payload.visibility).toBe('public');
+    expect(device.commands.map((c) => c.action)).toEqual([
+      'start_session',
+      'set_visibility',
+    ]);
+    const s = (await sessions.getById('s-1'))!;
+    expect(s.metadata.visibility?.current).toBe('in_camera');
+    expect(s.metadata.visibilityPendingResume).toBeUndefined();
+  });
+
+  it('not held: ERR_SESSION_NOT_ACTIVE on a switch still means the recording is lost (unchanged)', async () => {
+    await makeSession('s-1');
+    commandService.executeCommand.mockImplementationOnce(async () => ({
+      success: false,
+      errorCode: 'ERR_SESSION_NOT_ACTIVE',
+    }));
+    await expect(
+      controller.setSessionVisibility('s-1', 'in_camera')
+    ).rejects.toThrow(/interrupted/i);
+    expect((await sessions.getById('s-1'))!.status).toBe('failed');
+  });
+
+  // -- review L3: the resume's visibility fails closed ----------------------
+
+  it.each([
+    ['all public', {}, 'public', 'public'],
+    [
+      'record says in camera',
+      { visibility: { current: 'in_camera' } },
+      'public',
+      'in_camera',
+    ],
+    [
+      'an open mismatch is flagged',
+      { visibilityMismatch: { deviceReports: 'public', since: 'x' } },
+      'public',
+      'in_camera',
+    ],
+    ['the held report says in camera', {}, 'in_camera', 'in_camera'],
+    [
+      'an operator switch to public made while held wins',
+      {
+        visibility: { current: 'in_camera' },
+        visibilityPendingResume: { visibility: 'public', at: 'x' },
+      },
+      'in_camera',
+      'public',
+    ],
+  ])('resume visibility: %s', async (_name, metadata, heldVis, expected) => {
+    await makeSession('s-1', { metadata });
+    device.held = 's-1';
+    await controller.handleHeldSession(
+      DEVICE,
+      { ...heldPayload('s-1'), visibility: heldVis },
+      { clientId: 'c' }
+    );
+    expect(starts()[0]!.payload.visibility).toBe(expected);
+  });
+
+  // -- review L2: the device resumed but the ack was lost -------------------
+
+  it('ack lost but the device resumed: its capture.alert resumed raises the resumed alert and dismisses resume-failed', async () => {
+    await makeSession('s-1');
+    device.held = 's-1';
+    device.resumeAckLost = true;
+    expect(
+      await controller.handleHeldSession(DEVICE, heldPayload('s-1'), {
+        clientId: 'c',
+      })
+    ).toBe('resume_failed');
+    expect(await alertKeys()).toEqual([recordingResumeFailedKey('s-1')]);
+    expect(
+      await controller.noteDeviceResumed(DEVICE, 's-1', {
+        detail: 'gap 95 s, part 2',
+      })
+    ).toBe(true);
+    const rows = await alertRows();
+    expect(rows.map((r) => [r.dedupe_key, r.status === 'dismissed'])).toEqual([
+      [recordingResumeFailedKey('s-1'), true],
+      [recordingResumedKey('s-1'), false],
+    ]);
+    const s = (await sessions.getById('s-1'))!;
+    expect(s.metadata.resumes).toHaveLength(1);
+    expect(s.metadata.resumes![0]!.gapSeconds).toBe(95);
+    // the next status (capturing) does not resend the resume
+    await report(Date.now() + 60_000);
+    await controller.settleHeldSessions();
+    expect(starts()).toHaveLength(1);
+  });
+
+  it('capture.alert resumed after an acked resume: nothing more (one resumed alert)', async () => {
+    await makeSession('s-1');
+    device.held = 's-1';
+    await controller.handleHeldSession(DEVICE, heldPayload('s-1'), {
+      clientId: 'c',
+    });
+    expect(
+      await controller.noteDeviceResumed(DEVICE, 's-1', { detail: 'gap 5 s' })
+    ).toBe(false);
+    expect(await alertKeys()).toEqual([recordingResumedKey('s-1')]);
+    expect((await sessions.getById('s-1'))!.metadata.resumes).toHaveLength(1);
+  });
+
+  it("capture.alert resumed for another device's or a stopped session is ignored", async () => {
+    await makeSession('s-1', { status: 'stopping', stoppedAt: new Date() });
+    expect(await controller.noteDeviceResumed(DEVICE, 's-1', {})).toBe(false);
+    expect(await controller.noteDeviceResumed('dev-x', 's-1', {})).toBe(false);
+    expect(await alertKeys()).toEqual([]);
   });
 });

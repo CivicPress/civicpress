@@ -323,6 +323,26 @@ describe('real inbox', () => {
       ]);
     });
 
+    it('kind resumed is handed to the resumed listener (not awaited), with the session it names', async () => {
+      const calls: any[] = [];
+      let release!: () => void;
+      const blocked = new Promise<void>((r) => (release = r));
+      service.setResumedListener(async (d, sid, entry) => {
+        calls.push([d, sid, entry.kind, entry.detail]);
+        await blocked; // e.g. waiting for the resume's ack
+      });
+      // the event handler returns although the listener is still waiting
+      await send(alert({ kind: 'resumed', detail: 'gap 95 s', part: 3 }));
+      await new Promise((r) => setTimeout(r, 10));
+      expect(calls).toEqual([['dev-1', 's-1', 'resumed', 'gap 95 s']]);
+      // other kinds are not handed over
+      await send(alert({ kind: 'disk_low', part: null }));
+      await new Promise((r) => setTimeout(r, 10));
+      expect(calls).toHaveLength(1);
+      release();
+      service.setResumedListener(undefined);
+    });
+
     it('P1 kinds join_failed and manifest_rejected are kept and critical', async () => {
       await send(
         alert({ kind: 'join_failed', detail: 'concat failed', part: 2 })

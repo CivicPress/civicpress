@@ -325,6 +325,35 @@ export class UploadJobModel {
     );
   }
 
+  /**
+   * P2 (review L4): set the total to what the directory scan proved, DOWN
+   * as well as up — used when a reservation was refused over budget (the
+   * cache may have run high after a crash) and on a rewrite of an existing
+   * chunk (whose replaced size a concurrent rewrite may already have
+   * subtracted). `total` already includes this chunk.
+   */
+  async setReceivedBytesFromDisk(id: string, total: number): Promise<void> {
+    await this.db.getAdapter().execute(
+      `UPDATE broadcast_uploads
+       SET received_bytes = ?,
+           progress_percent = MIN(99, (? * 100) / file_size),
+           updated_at = ?
+       WHERE id = ?`,
+      [total, total, new Date().toISOString(), id]
+    );
+  }
+
+  /** P2: the running total, or null when unknown (pre-P2 row). */
+  async getReceivedBytes(id: string): Promise<number | null> {
+    const rows = await this.db
+      .getAdapter()
+      .query<{
+        received_bytes: number | null;
+      }>(`SELECT received_bytes FROM broadcast_uploads WHERE id = ?`, [id]);
+    const v = rows?.[0]?.received_bytes;
+    return typeof v === 'number' ? v : null;
+  }
+
   /** P2: give back a reservation whose chunk write failed. */
   async releaseReceivedBytes(id: string, delta: number): Promise<void> {
     await this.db.getAdapter().execute(

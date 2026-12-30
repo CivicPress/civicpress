@@ -1017,6 +1017,8 @@
         "stopRecording": "Arrêter l'enregistrement",
         "nowInCamera": "L'appareil a confirmé : huis clos en cours.",
         "nowPublic": "L'appareil a confirmé : la séance est de nouveau publique.",
+        "pendingResumeInCamera": "L'appareil a redémarré et reprend l'enregistrement. Il sera À HUIS CLOS à la reprise — pas encore confirmé.",
+        "pendingResumePublic": "L'appareil a redémarré et reprend l'enregistrement. Il sera public à la reprise — pas encore confirmé.",
         "notConfirmedStillPublic": "L'appareil n'a pas confirmé. La séance est TOUJOURS PUBLIQUE — réessayez.",
         "notConfirmedStillInCamera": "L'appareil n'a pas confirmé. La séance est toujours à huis clos — réessayez.",
         "confirmPublicTitle": "Reprendre la séance publique ?",

@@ -1019,32 +1019,56 @@ export class UploadProcessor {
     //
     // P2: from a running total on the row instead of re-scanning every chunk
     // file per chunk (O(n^2)). The chunk files stay the source of truth; the
-    // total is a cache that may run HIGH but never LOW:
+    // total is a cache that may run HIGH, and LOW only in the one narrow
+    // case named below:
     //  - this chunk's bytes are RESERVED before its file is written, by one
     //    atomic `received_bytes = received_bytes + delta` that also checks the
     //    budget (cross-process safe: two API processes on one DB add their
     //    deltas, they never overwrite each other's);
     //  - a write that fails gives the reservation back; a crash between the
     //    reservation and the rename leaves the total high by one chunk;
-    //  - when the reservation is refused (total unknown, or it would exceed
-    //    the budget) the directory is scanned once: the budget decision is
-    //    then made on what is on disk, and the total is raised to at least
-    //    the disk value (MAX, so another writer's reservation is kept).
+    //  - a REWRITE of an existing chunk (different bytes) is never
+    //    reserved as a delta: two concurrent rewrites would both subtract
+    //    the replaced size. It is decided on a directory scan instead;
+    //  - when the reservation is refused the directory is scanned once and
+    //    the budget decided on what is on disk. A total that was UNKNOWN
+    //    (NULL) is raised to at least the disk value (MAX, so another
+    //    writer's first scan is kept); a total refused OVER budget is set to
+    //    exactly what the scan proved (DOWN too: it may have run high after
+    //    a crash). The only way it can then run low is another process's
+    //    chunk reserved but not yet renamed at that moment.
     // Finalize re-checks the bytes on disk (inventory), so even a drifted
     // total can never let an over-budget upload through.
     const tracked = this.bytesColumn && this.modelHas('reserveReceivedBytes');
-    const ownBytes = existingSize > 0 ? existingSize : 0;
-    const delta = chunk.length - ownBytes;
+    const rewrite = existingSize >= 0;
+    const ownBytes = rewrite ? existingSize : 0;
+    // What a failed write gives back: only a reserved delta (a new chunk).
+    let reservedDelta = 0;
+    // What a failed write restores after an exact (scan) set: the disk total.
+    let restoreTo: number | null = null;
     let reserved = false;
     let newTotal: number | null = null;
-    if (tracked) {
+    if (tracked && !rewrite) {
       try {
-        reserved = await this.uploadModel.reserveReceivedBytes(uploadId, delta);
+        reserved = await this.uploadModel.reserveReceivedBytes(
+          uploadId,
+          chunk.length
+        );
+        if (reserved) reservedDelta = chunk.length;
       } catch (error) {
         if (!this.noBytesColumn(error, uploadId)) throw error;
       }
     }
     if (!reserved) {
+      // Was the total unknown, or known and refused / a rewrite?
+      let known = false;
+      if (tracked && this.bytesColumn && this.modelHas('getReceivedBytes')) {
+        try {
+          known = (await this.uploadModel.getReceivedBytes(uploadId)) !== null;
+        } catch (error) {
+          if (!this.noBytesColumn(error, uploadId)) throw error;
+        }
+      }
       const disk = await this.bytesOnDisk(uploadDir);
       newTotal = Math.max(0, disk - ownBytes) + chunk.length;
       if (newTotal > upload.fileSize) {
@@ -1062,7 +1086,17 @@ export class UploadProcessor {
       }
       if (tracked && this.bytesColumn) {
         try {
-          await this.uploadModel.resyncReceivedBytes(uploadId, disk, delta);
+          if (known && this.modelHas('setReceivedBytesFromDisk')) {
+            await this.uploadModel.setReceivedBytesFromDisk(uploadId, newTotal);
+            restoreTo = disk;
+          } else {
+            await this.uploadModel.resyncReceivedBytes(
+              uploadId,
+              Math.max(0, disk - ownBytes),
+              chunk.length
+            );
+            reservedDelta = chunk.length;
+          }
           reserved = true;
         } catch (error) {
           if (!this.noBytesColumn(error, uploadId)) throw error;
@@ -1109,9 +1143,13 @@ export class UploadProcessor {
     } catch (error) {
       // Nothing was replaced: give the reservation back (if this fails too,
       // the total stays high, which is safe).
-      if (reserved) {
+      if (reserved && reservedDelta > 0) {
         await this.uploadModel
-          .releaseReceivedBytes(uploadId, delta)
+          .releaseReceivedBytes(uploadId, reservedDelta)
+          .catch(() => {});
+      } else if (reserved && restoreTo !== null) {
+        await this.uploadModel
+          .setReceivedBytesFromDisk(uploadId, restoreTo)
           .catch(() => {});
       }
       throw error;

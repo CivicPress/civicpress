@@ -1017,6 +1017,8 @@
         "stopRecording": "Stop recording",
         "nowInCamera": "The device confirmed: now in camera.",
         "nowPublic": "The device confirmed: the session is public again.",
+        "pendingResumeInCamera": "The device restarted and is resuming the recording. It will be IN CAMERA when the recording resumes — not confirmed yet.",
+        "pendingResumePublic": "The device restarted and is resuming the recording. It will be public when the recording resumes — not confirmed yet.",
         "notConfirmedStillPublic": "The device did not confirm. The session is STILL PUBLIC — try again.",
         "notConfirmedStillInCamera": "The device did not confirm. The session is still in camera — try again.",
         "confirmPublicTitle": "Resume the public session?",

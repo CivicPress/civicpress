@@ -673,7 +673,7 @@ describe('P2 chunk integrity + declared layout (platform)', () => {
       expect((await row(upload.id)).received_bytes).toBe(3 * CHUNK);
     });
 
-    it('a stale-high cache never fails an upload on its own (re-checked against disk)', async () => {
+    it('a stale-high cache never fails an upload on its own, and is resynced DOWN to the disk total', async () => {
       const { upload } = await (await create(legacyReq())).json();
       await chunk(upload.id, 0, parts[0]);
       await db
@@ -687,8 +687,66 @@ describe('P2 chunk integrity + declared layout (platform)', () => {
       expect(scan).toHaveBeenCalledTimes(1); // the refusal was re-checked
       const r = await row(upload.id);
       expect(r.status).toBe('uploading');
-      // never lowered (another process may hold a reservation): >= disk
-      expect(r.received_bytes).toBeGreaterThanOrEqual(2 * CHUNK);
+      // set to exactly what the scan proved (review L4), not MAX
+      expect(r.received_bytes).toBe(2 * CHUNK);
+    });
+
+    it('two processes rewriting one existing chunk shorter at once cannot push the total low', async () => {
+      const { upload } = await (await create(legacyReq())).json();
+      await chunk(upload.id, 0, parts[0]);
+      await chunk(upload.id, 1, parts[1]);
+      expect((await row(upload.id)).received_bytes).toBe(2 * CHUNK);
+      const other = make();
+      await other.initialize();
+      const reserve = vi.fn();
+      const gate = (() => {
+        let arrived = 0;
+        let open!: () => void;
+        const opened = new Promise<void>((r) => (open = r));
+        return async () => {
+          if (++arrived === 2) open();
+          await opened;
+        };
+      })();
+      for (const p of [processor, other]) {
+        const m = (p as any).uploadModel;
+        const realReserve = m.reserveReceivedBytes.bind(m);
+        vi.spyOn(m, 'reserveReceivedBytes').mockImplementation(
+          async (id: any, d: any) => {
+            reserve(d);
+            return realReserve(id, d);
+          }
+        );
+        const real = (p as any).bytesOnDisk.bind(p);
+        vi.spyOn(p as any, 'bytesOnDisk').mockImplementation(async (d: any) => {
+          const v = await real(d); // both see the old full chunk-1 ...
+          await gate(); // ... before either writes
+          return v;
+        });
+      }
+      await Promise.all([
+        processor.processChunk(upload.id, Buffer.alloc(10, 1), 1, DEVICE),
+        other.processChunk(upload.id, Buffer.alloc(10, 2), 1, DEVICE),
+      ]);
+      // a rewrite is never reserved as a (negative) delta ...
+      expect(reserve).not.toHaveBeenCalled();
+      // ... so the old -(CHUNK-10) twice (total 20) cannot happen: exact
+      expect((await row(upload.id)).received_bytes).toBe(CHUNK + 10);
+      other.stop();
+    });
+
+    it('a failed rewrite restores the disk total', async () => {
+      const { upload } = await (await create(legacyReq())).json();
+      await chunk(upload.id, 0, parts[0]);
+      await chunk(upload.id, 1, parts[1]);
+      faults.rename = (_from, to) =>
+        to.endsWith('chunk-1')
+          ? Object.assign(new Error('EIO: i/o error'), { code: 'EIO' })
+          : null;
+      const r = await chunk(upload.id, 1, Buffer.alloc(10, 1));
+      faults.rename = null;
+      expect(r.status).toBe(503);
+      expect((await row(upload.id)).received_bytes).toBe(2 * CHUNK);
     });
 
     it('a failed file write restores the previous total (no rescan needed)', async () => {

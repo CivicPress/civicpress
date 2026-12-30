@@ -223,7 +223,8 @@ describe('P2 section 5: resume capture after a device restart (real realtime + m
     uuid: string,
     token: string,
     protocol: any,
-    held?: any
+    held?: any,
+    answer: (m: any) => Record<string, unknown> = () => ({ success: true })
   ) {
     const commands: any[] = [];
     const dev = connectDevice(uuid, token, (m, sock) => {
@@ -243,14 +244,16 @@ describe('P2 section 5: resume capture after a device restart (real realtime + m
       if (m.type === 'command' && m.id) {
         commands.push(m);
         sock.send(
-          JSON.stringify({ type: 'ack', commandId: m.id, success: true })
+          JSON.stringify({ type: 'ack', commandId: m.id, ...answer(m) })
         );
       }
     });
     return { ...dev, commands };
   }
 
-  async function startRecording() {
+  async function startRecording(
+    beforeRestart: (c: any, s: any) => Promise<unknown> = async () => {}
+  ) {
     const { container, device, token } = await mount();
     const sessionController: any = container.resolve(
       'broadcastBoxSessionController'
@@ -271,6 +274,7 @@ describe('P2 section 5: resume capture after a device restart (real realtime + m
     expect(
       (await sessionController.sessionModel.getById(session.id)).status
     ).toBe('recording');
+    await beforeRestart(sessionController, session);
     // the agent restarts: its socket dies
     first.sock.terminate();
     await first.closed;
@@ -365,5 +369,89 @@ describe('P2 section 5: resume capture after a device restart (real realtime + m
     await new Promise((r) => setTimeout(r, 600));
     await sessionController.settleHeldSessions();
     expect(again.commands).toHaveLength(0);
+  }, 30000);
+
+  it('in camera before the restart: the resume asks for in_camera (through the real command service)', async () => {
+    const { device, token, sessionController, session, recordId } =
+      await startRecording((c, sess) =>
+        c.setSessionVisibility(sess.id, 'in_camera')
+      );
+    const again = ackingDevice(device.deviceUuid, token, PROTOCOL, {
+      ...heldOf(session, recordId),
+      visibility: 'in_camera',
+    });
+    ws = again.sock;
+    const resume = await again.waitFor(
+      (m) => m.type === 'command' && m.action === 'start_session',
+      5000,
+      'resume start_session'
+    );
+    expect(resume.payload).toMatchObject({
+      sessionId: session.id,
+      resume: true,
+      visibility: 'in_camera',
+    });
+    await sessionController.settleHeldSessions();
+    const stored = await sessionController.sessionModel.getById(session.id);
+    expect(stored.status).toBe('recording');
+    expect(stored.metadata.visibility.current).toBe('in_camera');
+  }, 30000);
+
+  it('the device answers ERR_NOTHING_TO_RESUME: bb:recording-interrupted, nothing else sent', async () => {
+    const { device, token, sessionController, session, recordId } =
+      await startRecording();
+    const again = ackingDevice(
+      device.deviceUuid,
+      token,
+      PROTOCOL,
+      heldOf(session, recordId),
+      (m) =>
+        m.action === 'start_session'
+          ? {
+              success: false,
+              errorCode: 'ERR_NOTHING_TO_RESUME',
+              error: 'no held session',
+            }
+          : { success: true }
+    );
+    ws = again.sock;
+    await again.waitFor(
+      (m) => m.type === 'command' && m.action === 'start_session',
+      5000,
+      'resume start_session'
+    );
+    await new Promise((r) => setTimeout(r, 300));
+    await sessionController.settleHeldSessions();
+    expect(again.commands.map((c) => c.action)).toEqual(['start_session']);
+    const db = civic.getDatabaseService().getAdapter();
+    const alerts = await db.query(
+      `SELECT dedupe_key FROM operator_notifications WHERE dedupe_key LIKE 'bb:recording-%'`
+    );
+    expect(alerts.map((a: any) => a.dedupe_key)).toEqual([
+      `bb:recording-interrupted:${session.id}`,
+    ]);
+  }, 30000);
+
+  it('a held session the operator stopped meanwhile: the device receives stop_session for it', async () => {
+    const { device, token, sessionController, session, recordId } =
+      await startRecording((c, sess) => c.stopSession(sess.id));
+    expect(
+      (await sessionController.sessionModel.getById(session.id)).status
+    ).toBe('stopping');
+    const again = ackingDevice(
+      device.deviceUuid,
+      token,
+      PROTOCOL,
+      heldOf(session, recordId)
+    );
+    ws = again.sock;
+    const stop = await again.waitFor(
+      (m) => m.type === 'command' && m.action === 'stop_session',
+      5000,
+      'stop_session'
+    );
+    expect(stop.payload.sessionId).toBe(session.id);
+    await sessionController.settleHeldSessions();
+    expect(again.commands.map((c) => c.action)).toEqual(['stop_session']);
   }, 30000);
 });
