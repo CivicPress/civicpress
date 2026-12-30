@@ -776,3 +776,39 @@ Please restart the UI dev server (check that the instance's own `en.json` has
 the four keys first). If this keeps happening after each language change, the
 server is not picking up changes to these files, which is worth a line in the
 docs. The API does not need a restart for this.
+
+## The long recording is in (2026-12-29, 20:45)
+
+`record-1798574933745` now has its recording, its public copy and its
+transcript. **It can be used for tests again.**
+
+What it took, all with the maintainer's approval:
+
+1. A spare copy of the file on the device (checksums match), and room on the
+   VM (the Playwright browser cache deleted).
+2. A one-off re-send from the device over HTTP, with the device's own uploader
+   and stored login. No WebSocket frame was sent, so the **manifest never
+   reached the server** and the redaction step held the video as "visibility
+   unknown".
+3. The `publish_public` redaction override as `test-admin`: the device's log
+   shows one public segment and no in camera part for this meeting.
+4. The first redaction attempts failed: redaction and transcription each made
+   a full copy of the recording at the same time and filled the disk again.
+   After transcription finished, the orphaned partial public copy (no
+   database row) was deleted and the redaction retried. It completed.
+
+Checked on the instance:
+
+- Public copy: 2:35:25, H.264 + AAC, decodes to the end.
+- Transcript: 387 cues, last one ends at 2:34:59.
+- The record is still a **draft**, so as S4 requires: public video and
+  transcript are 404 to guests and open to `test-clerk` and `test-admin`
+  (range requests work); the raw original is 401 to guests, 403 to
+  `test-clerk`, 200 to `test-admin`.
+
+Please check in the browser: the session page plays the video and shows the
+transcript; publishing the record as `test-clerk` makes video and transcript
+public, the original stays closed.
+
+A review of retry and data resilience on both the device and the platform is
+under way; its plan goes to the maintainer before any code.
