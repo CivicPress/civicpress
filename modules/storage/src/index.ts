@@ -10,6 +10,11 @@ export {
 export { StorageUsageReporter } from './reporting/storage-usage-reporter.js';
 export { QuotaManager } from './quota/quota-manager.js';
 export { OrphanedFileCleaner } from './cleanup/orphaned-file-cleaner.js';
+export type {
+  OrphanReport,
+  OrphanedFile,
+  CleanupResult,
+} from './cleanup/orphaned-file-cleaner.js';
 export { LifecycleManager } from './lifecycle/lifecycle-manager.js';
 export * from './errors/storage-errors.js';
 export type * from './types/storage.types.js';

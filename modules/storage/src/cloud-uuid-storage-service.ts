@@ -348,6 +348,16 @@ export class CloudUuidStorageService {
   }
 
   /**
+   * Absolute root of the LOCAL provider's files, or null when no local
+   * provider is configured. Used by the temp sweeper to find stale `.part`
+   * files (an interrupted atomic write).
+   */
+  getLocalStorageRoot(): string | null {
+    if (!this.config.providers?.local) return null;
+    return getLocalStoragePath(this);
+  }
+
+  /**
    * Get lifecycle manager
    */
   getLifecycleManager(
@@ -421,6 +431,17 @@ export class CloudUuidStorageService {
     ...args: Parameters<FileMgmtOps['updateFile']>
   ): Promise<boolean> {
     return this.fileMgmtOps.updateFile(...args);
+  }
+
+  /**
+   * Remove a file's bytes from the active provider WITHOUT touching its
+   * database row. Internal rollback hook for the upload paths (a row insert
+   * that failed after the bytes landed); use deleteFile() for normal deletes.
+   */
+  async deleteProviderObject(
+    ...args: Parameters<FileMgmtOps['deleteProviderObject']>
+  ): Promise<void> {
+    return this.fileMgmtOps.deleteProviderObject(...args);
   }
 
   /**

@@ -318,6 +318,13 @@ export class UploadProcessor {
       status: 'processing',
     });
 
+    // Set once the bytes are in storage, and once the row says so. A failure
+    // between the two (the 'complete' write hits the same full disk) must not
+    // leave a stored raw copy that no upload row points at: the device will
+    // upload again and the first copy would be an orphan.
+    let storedFileId: string | null = null;
+    let markedComplete = false;
+
     try {
       // Combine chunks
       const uploadDir = this.uploadDirFor(uploadId);
@@ -395,6 +402,8 @@ export class UploadProcessor {
         );
       }
 
+      storedFileId = storageResult.file.id;
+
       // Update upload status
       await this.uploadModel.update(uploadId, {
         status: 'complete',
@@ -402,6 +411,7 @@ export class UploadProcessor {
         completedAt: new Date(),
         progressPercent: 100,
       });
+      markedComplete = true;
 
       // Cleanup temporary files
       await this.cleanupUpload(uploadId);
@@ -439,11 +449,42 @@ export class UploadProcessor {
 
       return storageResult.file.id;
     } catch (error) {
-      // Mark upload as failed
-      await this.uploadModel.update(uploadId, {
-        status: 'failed',
-        error: error instanceof Error ? error.message : String(error),
-      });
+      // Mark upload as failed. The bookkeeping write can itself fail (the
+      // usual cause of a failed finalize is a full disk, which also fails
+      // SQLite); that must not mask the original error or skip the cleanup.
+      try {
+        await this.uploadModel.update(uploadId, {
+          status: 'failed',
+          error: error instanceof Error ? error.message : String(error),
+        });
+      } catch (updateError) {
+        coreWarn('Failed to mark upload as failed', {
+          operation: 'broadcast-box:upload:mark-failed-error',
+          uploadId,
+          error: updateError,
+        });
+      }
+
+      // 'failed' is terminal (processChunk refuses it; the device starts a
+      // new upload), so the chunks and the partial or full combined file are
+      // dead weight — up to 2x the recording. They used to stay on disk
+      // forever, which guaranteed that the NEXT attempt hit ENOSPC too.
+      // (P1 makes a transient finalize failure retryable; it will then keep
+      // the chunks and delete only the combined file.)
+      await this.cleanupUpload(uploadId);
+
+      if (storedFileId && !markedComplete) {
+        try {
+          await this.storageService.deleteFile(storedFileId);
+        } catch (rollbackError) {
+          coreWarn('Failed to roll back the stored file of a failed finalize', {
+            operation: 'broadcast-box:upload:stored-rollback-error',
+            uploadId,
+            storageFileId: storedFileId,
+            error: rollbackError,
+          });
+        }
+      }
 
       throw error;
     }

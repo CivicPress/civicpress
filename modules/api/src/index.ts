@@ -27,6 +27,7 @@ import { importRouter } from './routes/import.js';
 import { hooksRouter } from './routes/hooks.js';
 import { templatesRouter } from './routes/templates.js';
 import { workflowsRouter } from './routes/workflows.js';
+import { installProcessSafetyNet } from './process-safety.js';
 import { createIndexingRouter } from './routes/indexing.js';
 import { createHistoryRouter } from './routes/history.js';
 import { createStatusRouter } from './routes/status.js';
@@ -890,6 +891,11 @@ if (isMainModule) {
   const port = parseInt(process.env.PORT || '3000');
 
   const api = new CivicPressAPI(port);
+
+  // Log-and-survive unhandled rejections; log-and-exit (supervisor restarts)
+  // on an uncaught exception. Without this one floating promise killed the
+  // whole server. See process-safety.ts.
+  installProcessSafetyNet({ logger, shutdown: () => api.shutdown() });
 
   // Graceful shutdown handlers
   process.on('SIGINT', async () => {

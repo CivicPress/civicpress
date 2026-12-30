@@ -11,7 +11,6 @@
  */
 
 import fs from 'fs-extra';
-import path from 'path';
 import mime from 'mime-types';
 import { v4 as uuidv4 } from 'uuid';
 import { loadAwsS3Sdk } from './sdk-loader.js';
@@ -28,6 +27,8 @@ import {
   resolveLocalStoragePath,
   logOperation,
   writeSidecarManifest,
+  writeLocalFileAtomic,
+  rollbackStoredObject,
 } from './internals.js';
 import type { CloudUuidStorageService } from '../cloud-uuid-storage-service.js';
 import type { QuotaReservation } from '../quota/quota-manager.js';
@@ -182,8 +183,15 @@ export class UploadOps {
         updated_at: new Date(),
       };
 
-      // Save to database
-      await host.databaseService.createStorageFile(storageFile);
+      // Save to database. If the row cannot be written (SQLITE_FULL on a full
+      // disk, a locked DB), the bytes that just landed would be an orphan that
+      // nothing references — roll them back before reporting the failure.
+      try {
+        await host.databaseService.createStorageFile(storageFile);
+      } catch (dbError) {
+        await rollbackStoredObject(host, storageFile);
+        throw dbError;
+      }
 
       // FA-STOR-004: write a disk sidecar so the row is recoverable if the DB
       // is lost. Best-effort — never fail the upload on a sidecar error.
@@ -263,11 +271,10 @@ export class UploadOps {
     const host = this.deps.host;
     const fullPath = resolveLocalStoragePath(host, relativePath);
 
-    // Ensure directory exists
-    await fs.ensureDir(path.dirname(fullPath));
-
-    // Write file
-    await fs.writeFile(fullPath, fileData.buffer);
+    // Atomic write (.part + fsync + rename; .part removed on failure).
+    await writeLocalFileAtomic(fullPath, (partPath) =>
+      fs.writeFile(partPath, fileData.buffer)
+    );
 
     return fullPath;
   }

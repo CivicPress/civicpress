@@ -29,6 +29,8 @@ import { DeviceConnectionTracker } from './services/device-connection-tracker.js
 import { DeviceCommandService } from './services/device-command-service.js';
 import { SessionController } from './services/session-controller.js';
 import { UploadProcessor } from './services/upload-processor.js';
+import { TempSweeper, type SweeperStorage } from './services/temp-sweeper.js';
+import { UploadJobModel } from './models/upload-job.js';
 import { RedactionWorker } from './services/redaction-worker.js';
 import { FfmpegMediaProcessor } from './services/redaction-ffmpeg.js';
 import { DeviceEventModel } from './models/device-event.js';
@@ -447,6 +449,33 @@ export async function registerBroadcastBoxServices(
 
     return processor;
   });
+
+  // Boot + hourly sweep of stale scratch files (failed/abandoned upload dirs,
+  // redaction/transcription work dirs a crash left, interrupted `.part`
+  // writes) and a daily DRY-RUN storage orphan report. Before this nothing
+  // ever reclaimed them, so each failure made the next ENOSPC more likely.
+  if (process.env.BROADCAST_BOX_TEMP_SWEEP_ENABLED !== 'false') {
+    try {
+      let storage: CloudUuidStorageService | null = null;
+      try {
+        storage = container.resolve<CloudUuidStorageService>('storage');
+      } catch {
+        // storage unavailable: no .part sweep / orphan report
+      }
+      const sweeper = new TempSweeper({
+        uploadsDir: path.join(resolveSystemDataDir(config), 'tmp', 'uploads'),
+        uploads: new UploadJobModel(db, logger),
+        storage: storage as unknown as SweeperStorage | null,
+      });
+      sweeper.start();
+      container.registerInstance('broadcastBoxTempSweeper', sweeper);
+    } catch (error) {
+      logger.warn('Failed to start the temp sweeper', {
+        operation: 'broadcast-box:temp-sweeper:start-failed',
+        error,
+      });
+    }
+  }
 
   // Register + start the FA-BB-002 redaction worker: the only path that makes
   // a recording publicly visible (verified blanked variant → public_file).

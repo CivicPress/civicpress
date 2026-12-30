@@ -137,6 +137,37 @@ export class FileMgmtOps {
   }
 
   /**
+   * Remove a file's bytes from the ACTIVE provider without touching the
+   * database. Used to roll back an upload whose bytes landed but whose
+   * storage_files row could not be inserted — otherwise those bytes become an
+   * orphan nothing references (resilience P0-A, PP-02).
+   */
+  async deleteProviderObject(file: StorageFile): Promise<void> {
+    const host = this.deps.host;
+    const providerName = host.config.active_provider || 'local';
+    const provider = host.config.providers?.[providerName];
+    if (!provider) {
+      throw new Error(`Provider '${providerName}' not found`);
+    }
+    switch (provider.type) {
+      case 'local':
+        await this.deleteFromLocal(file);
+        return;
+      case 's3':
+        await this.deleteFromS3(file, provider);
+        return;
+      case 'azure':
+        await this.deleteFromAzure(file, provider);
+        return;
+      case 'gcs':
+        await this.deleteFromGCS(file, provider);
+        return;
+      default:
+        throw new Error(`Unsupported provider type: ${provider.type}`);
+    }
+  }
+
+  /**
    * Delete file from local storage
    */
   private async deleteFromLocal(file: StorageFile): Promise<void> {

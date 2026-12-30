@@ -305,3 +305,80 @@ export function logOperation(
     metadata: operation.metadata,
   });
 }
+
+/**
+ * Suffix of a local file still being written. A stored file appears under its
+ * final name only once its bytes are complete and on disk; until then it is
+ * `<final>.part`, which no reader ever opens and the temp sweeper removes once
+ * it is older than a day (a crash mid-write leaves one behind).
+ */
+export const PART_SUFFIX = '.part';
+
+/**
+ * Write a local storage file atomically: `write` fills `<fullPath>.part`, which
+ * is then fsync'd and renamed onto `fullPath` (same directory, so the rename is
+ * atomic), and the directory entry is fsync'd best-effort. On ANY failure the
+ * `.part` file is removed and the error rethrown, so a failed write (ENOSPC
+ * mid-copy, a source stream error) never leaves a partial file under the final
+ * name — the 1.87 GB public partial that started this — nor a stray `.part`.
+ */
+export async function writeLocalFileAtomic(
+  fullPath: string,
+  write: (partPath: string) => Promise<void>
+): Promise<void> {
+  const dir = path.dirname(fullPath);
+  const partPath = `${fullPath}${PART_SUFFIX}`;
+  await fs.mkdir(dir, { recursive: true });
+  try {
+    await write(partPath);
+    const handle = await fs.open(partPath, 'r+');
+    try {
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await fs.rename(partPath, fullPath);
+  } catch (error) {
+    await fs.rm(partPath, { force: true }).catch(() => {});
+    throw error;
+  }
+  // Persist the rename itself. Not supported everywhere (e.g. some network
+  // filesystems / Windows), and the data is already safe, so best-effort.
+  try {
+    const dirHandle = await fs.open(dir, 'r');
+    try {
+      await dirHandle.sync();
+    } finally {
+      await dirHandle.close();
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Best-effort removal of an object whose DB insert failed. Never throws: the
+ * caller is already failing with the original (more useful) error.
+ */
+export async function rollbackStoredObject(
+  host: StorageHostLike & {
+    deleteProviderObject?: (file: StorageFile) => Promise<void>;
+  },
+  file: StorageFile
+): Promise<void> {
+  try {
+    if (typeof host.deleteProviderObject === 'function') {
+      await host.deleteProviderObject(file);
+    }
+  } catch (error) {
+    host.logger.error(
+      'Failed to roll back stored bytes after the storage row insert failed',
+      {
+        operation: 'storage:upload:rollback-failed',
+        fileId: file.id,
+        providerPath: file.provider_path,
+        error,
+      }
+    );
+  }
+}

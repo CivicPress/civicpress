@@ -233,10 +233,12 @@ export function createUploadsRouter(
           message: 'Upload finalized successfully',
         });
       } catch (error) {
+        // The Error itself (not just its message): the logger expands it to
+        // name/message/code, so an ENOSPC is visible as such.
         logger.error('Error finalizing upload', {
           operation: 'broadcast-box:api:uploads:finalize',
           uploadId: req.params.id,
-          error: error instanceof Error ? error.message : String(error),
+          error,
         });
 
         const statusCode =

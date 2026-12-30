@@ -33,10 +33,27 @@ export interface DeviceConnectionState {
   streaming?: Record<string, unknown>;
 }
 
+/**
+ * The part of a device's socket the tracker needs: closing a superseded
+ * connection, and terminating one the stale reaper evicts. Structural so tests
+ * (and non-`ws` transports) can pass a stub.
+ */
+export interface TrackedSocket {
+  close(code?: number, reason?: string): void;
+}
+
+/** Close code sent to a device socket that a newer connection replaced. */
+export const SUPERSEDED_CLOSE_CODE = 4000;
+/** Close code sent to a device socket the stale reaper evicted. */
+export const STALE_CLOSE_CODE = 4008;
+
 export class DeviceConnectionTracker {
   private connections: Map<string, DeviceConnectionState> = new Map();
   // Map clientId to deviceId for quick lookup
   private clientToDevice: Map<string, string> = new Map();
+  // clientId -> its socket, when the caller supplied one. Used to close the
+  // older socket when a device reconnects (MQTT-style client takeover).
+  private sockets: Map<string, TrackedSocket> = new Map();
 
   constructor(
     private deviceManager: DeviceManager,
@@ -50,7 +67,8 @@ export class DeviceConnectionTracker {
   async registerConnection(
     deviceId: string,
     clientId: string,
-    endpoint?: 'cloud' | 'local'
+    endpoint?: 'cloud' | 'local',
+    socket?: TrackedSocket
   ): Promise<void> {
     const now = new Date();
 
@@ -73,8 +91,19 @@ export class DeviceConnectionTracker {
       },
     };
 
+    // A device has ONE live connection. If an older socket is still tracked
+    // (the device reconnected before the server saw the old one close — a
+    // half-open link, a tunnel restart), it is superseded: close it so it
+    // cannot linger, and so its late close can't be mistaken for this one's.
+    const previous = this.connections.get(deviceId);
     this.connections.set(deviceId, connectionState);
     this.clientToDevice.set(clientId, deviceId);
+    if (socket) {
+      this.sockets.set(clientId, socket);
+    }
+    if (previous?.clientId && previous.clientId !== clientId) {
+      this.closeSuperseded(deviceId, previous.clientId);
+    }
 
     // Activate device on first connection (if enrolled)
     if (isFirstConnection) {
@@ -127,17 +156,35 @@ export class DeviceConnectionTracker {
     deviceId: string,
     clientId?: string
   ): Promise<void> {
+    if (clientId) {
+      this.clientToDevice.delete(clientId);
+      this.sockets.delete(clientId);
+    }
+
     const connection = this.connections.get(deviceId);
     if (!connection) {
       return;
     }
 
+    // Compare-and-delete: a late close from an OLD socket must not remove the
+    // device's CURRENT connection. Without this check a reconnect followed by
+    // the old socket's close left a live, reporting device that could not be
+    // commanded ("not connected") until it happened to reconnect again.
+    if (clientId && connection.clientId && connection.clientId !== clientId) {
+      coreInfo('Ignoring close of a superseded device connection', {
+        operation: 'broadcast-box:connection:superseded-close',
+        deviceId,
+        closedClientId: clientId,
+        currentClientId: connection.clientId,
+      });
+      return;
+    }
+
     // Remove from maps
     this.connections.delete(deviceId);
-    if (clientId) {
-      this.clientToDevice.delete(clientId);
-    } else if (connection.clientId) {
+    if (connection.clientId) {
       this.clientToDevice.delete(connection.clientId);
+      this.sockets.delete(connection.clientId);
     }
 
     // Log disconnection event
@@ -159,6 +206,39 @@ export class DeviceConnectionTracker {
       deviceId,
       clientId: clientId || connection.clientId,
     });
+  }
+
+  /** The clientId of the device's current connection, if any. */
+  getCurrentClientId(deviceId: string): string | undefined {
+    return this.connections.get(deviceId)?.clientId;
+  }
+
+  /**
+   * Close the socket of a connection that a newer one replaced. Best-effort:
+   * the socket may already be closing. Its eventual close event reaches
+   * unregisterConnection with the OLD clientId, which the compare-and-delete
+   * above turns into a no-op for the live entry.
+   */
+  private closeSuperseded(deviceId: string, oldClientId: string): void {
+    const socket = this.sockets.get(oldClientId);
+    this.sockets.delete(oldClientId);
+    coreInfo('Device reconnected; closing the superseded connection', {
+      operation: 'broadcast-box:connection:superseded',
+      deviceId,
+      oldClientId,
+      hasSocket: Boolean(socket),
+    });
+    if (!socket) return;
+    try {
+      socket.close(SUPERSEDED_CLOSE_CODE, 'superseded');
+    } catch (error) {
+      coreWarn('Failed to close superseded device socket', {
+        operation: 'broadcast-box:connection:superseded-close-failed',
+        deviceId,
+        oldClientId,
+        error,
+      });
+    }
   }
 
   /**
@@ -386,7 +466,32 @@ export class DeviceConnectionTracker {
     }
 
     for (const deviceId of staleDevices) {
-      await this.unregisterConnection(deviceId);
+      // Evicting only the entry left a still-open socket that could never be
+      // commanded again (only a NEW connection re-registers). Close it so the
+      // device reconnects and registers afresh.
+      // Per device: one failed bookkeeping write (the disconnect event insert
+      // on a full disk) must neither skip closing this socket nor abort the
+      // sweep for the remaining stale devices. unregisterConnection drops the
+      // in-memory entry before it writes, so the eviction itself has happened.
+      const clientId = this.connections.get(deviceId)?.clientId;
+      const socket = clientId ? this.sockets.get(clientId) : undefined;
+      try {
+        await this.unregisterConnection(deviceId);
+      } catch (error) {
+        coreWarn('Failed to record stale device disconnect', {
+          operation: 'broadcast-box:connection:stale-unregister-failed',
+          deviceId,
+          error,
+        });
+      } finally {
+        if (socket) {
+          try {
+            socket.close(STALE_CLOSE_CODE, 'stale');
+          } catch {
+            // already closing — nothing to do
+          }
+        }
+      }
     }
 
     if (staleDevices.length > 0) {
