@@ -18,7 +18,10 @@ interface AuthenticatedRequest extends Request {
     role: string;
   };
 }
-import { DeviceManager } from '../services/device-manager.js';
+import {
+  DeviceManager,
+  DeviceRevokedError,
+} from '../services/device-manager.js';
 import { DeviceAuthService } from '../services/device-auth.js';
 import type { DeviceConnectionTracker } from '../services/device-connection-tracker.js';
 import type { DeviceCommandService } from '../services/device-command-service.js';
@@ -32,6 +35,28 @@ import { BroadcastBoxErrorCode } from '../types/errors.js';
 import { clientIp } from '../utils/client-ip.js';
 
 const getClientIp = clientIp;
+
+/**
+ * The 409 answered for a revoked device: by default for a status change, or
+ * with `message` for another refused action.
+ */
+function deviceRevokedBody(
+  deviceId: string,
+  message = `Device ${deviceId} is revoked; revoked is final and its status cannot be changed. Enroll the hardware again as a new device`
+) {
+  return {
+    success: false,
+    error: {
+      code: 'DEVICE_REVOKED',
+      message,
+    },
+  };
+}
+
+/** The 409 message for an enrollment code asked for a revoked device. */
+function noEnrollmentCodeMessage(deviceId: string): string {
+  return `Device ${deviceId} is revoked; revoked is final, so no enrollment code is issued for it. Enroll the hardware again as a new device`;
+}
 
 export function createDevicesRouter(
   deviceManager: DeviceManager,
@@ -515,6 +540,18 @@ export function createDevicesRouter(
           });
         }
 
+        // 'revoked' is final (D2): switching a revoked row back on would
+        // re-admit every unexpired token of the device. updateDevice refuses
+        // too (DeviceRevokedError, mapped below); answering here first keeps
+        // the refusal out of the error log.
+        if (
+          device.status === 'revoked' &&
+          req.body.status !== undefined &&
+          req.body.status !== 'revoked'
+        ) {
+          return res.status(409).json(deviceRevokedBody(device.id));
+        }
+
         const updateRequest: UpdateDeviceRequest = {
           name: req.body.name,
           roomLocation: req.body.roomLocation,
@@ -532,6 +569,10 @@ export function createDevicesRouter(
           device: updatedDevice,
         });
       } catch (error) {
+        if (error instanceof DeviceRevokedError) {
+          // Revoked at the same moment as this request (or by another path).
+          return res.status(409).json(deviceRevokedBody(error.deviceId));
+        }
         logger.error('Error updating device', {
           operation: 'broadcast-box:api:devices:update',
           deviceId: req.params.id,
@@ -659,6 +700,17 @@ export function createDevicesRouter(
           });
         }
 
+        // 'revoked' is final (D2): a code would only lead the box to a token
+        // the gate refuses on every use. regenerateEnrollmentCode refuses too
+        // (DeviceRevokedError, mapped below).
+        if (device.status === 'revoked') {
+          return res
+            .status(409)
+            .json(
+              deviceRevokedBody(device.id, noEnrollmentCodeMessage(device.id))
+            );
+        }
+
         // Get client IP and user ID (if authenticated)
         const ipAddress = getClientIp(req);
         const userId = (req as AuthenticatedRequest).user?.id || null;
@@ -723,6 +775,17 @@ export function createDevicesRouter(
           },
         });
       } catch (error) {
+        if (error instanceof DeviceRevokedError) {
+          // Revoked at the same moment as this request.
+          return res
+            .status(409)
+            .json(
+              deviceRevokedBody(
+                error.deviceId,
+                noEnrollmentCodeMessage(error.deviceId)
+              )
+            );
+        }
         logger.error('Error regenerating enrollment code', {
           operation: 'broadcast-box:api:devices:regenerate-enroll',
           deviceId: req.params.id,

@@ -6,9 +6,11 @@
  * a REAL CivicPress, mounts the device/session routers onto an Express app, and
  * the public device-registration endpoint is reachable and validating.
  *
- * Storage is intentionally absent here, so the uploads router is omitted
- * gracefully (resolveOptional) — the device path is what 4b wires; the full
- * upload→capture→worker chain lands in 4c/4d.
+ * Core registers a storage service in this fixture, so the uploads router is
+ * mounted here too; the test that needs an instance without storage makes the
+ * upload processor unresolvable itself, and the bootstrap then omits the
+ * uploads router gracefully (resolveOptional). The device path is what 4b
+ * wires; the full upload→capture→worker chain is covered by upload-e2e.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -149,6 +151,73 @@ describe('broadcast-box in-process mount (real CivicPress)', () => {
       .post('/api/v1/broadcast-box/devices')
       .send({});
     expect(res.status).toBe(400);
+  });
+
+  // Device-token renewal (POST /device-token/renew) is mounted outside the
+  // uploads block, so it exists even when storage (and with it the uploads
+  // router) is absent: an unauthenticated call gets the device middleware's
+  // 401, not the 404.
+  it('with the module mounted but storage absent, the renew path answers 401 (not 404), no-store', async () => {
+    // Core registers a storage service in this fixture, so the uploads router
+    // would mount. Make the upload processor unavailable, as on an instance
+    // without storage: the bootstrap then omits the uploads router.
+    const container = civic.getContainer();
+    const realResolve = container.resolve.bind(container);
+    vi.spyOn(container, 'resolve').mockImplementation(((
+      key: string,
+      ...rest: unknown[]
+    ) => {
+      if (key === 'broadcastBoxUploadProcessor') {
+        throw new Error('storage is not available');
+      }
+      return realResolve(key, ...rest);
+    }) as any);
+
+    const app = express();
+    app.use(express.json());
+    mount = await startInProcessBroadcastBox(civic, app, silentLogger, {
+      enabled: true,
+    });
+    expect(mount.started).toBe(true);
+    app.use(notFoundHandler);
+
+    // Storage really is absent: the uploads router was omitted.
+    const upload = await request(app)
+      .post('/api/v1/broadcast-box/uploads')
+      .send({});
+    expect(upload.status).toBe(404);
+
+    const res = await request(app)
+      .post('/api/v1/broadcast-box/device-token/renew')
+      .send({});
+    expect(res.status).toBe(401);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.body).toEqual({
+      success: false,
+      error: { message: expect.any(String), code: 'UNAUTHENTICATED' },
+    });
+  });
+
+  // What the firmware relies on to recognise a server that does not offer
+  // renewal: the API's JSON 404 with error.code NOT_FOUND and NO success field.
+  it('with the module absent, the renew path answers the JSON 404 NOT_FOUND without a success field', async () => {
+    vi.spyOn(CentralConfigManager, 'getModules').mockReturnValue([]);
+    const app = express();
+    app.use(express.json());
+    mount = await startInProcessBroadcastBox(civic, app, silentLogger, {
+      enabled: true,
+    });
+    expect(mount.started).toBe(false);
+    app.use(notFoundHandler);
+
+    const res = await request(app)
+      .post('/api/v1/broadcast-box/device-token/renew')
+      .set('Authorization', 'Bearer not-a-real-token')
+      .send({});
+    expect(res.status).toBe(404);
+    expect(res.headers['content-type']).toMatch(/application\/json/);
+    expect(res.body.error.code).toBe('NOT_FOUND');
+    expect('success' in res.body).toBe(false);
   });
 
   it('reproduces the bug: a 404 handler registered BEFORE the mount shadows the routes', async () => {

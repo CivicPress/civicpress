@@ -22,6 +22,26 @@ import type {
   UpdateDeviceRequest,
 } from '../types/index.js';
 
+/**
+ * Thrown by `updateDevice` when it is asked to move a revoked device to any
+ * other status, and by `regenerateEnrollmentCode` for a revoked device.
+ * 'revoked' is final: every unexpired token of a device is refused only
+ * because its row is revoked, so switching the row back on would revive all
+ * of them at once. The way back for the hardware is a new enrollment, which
+ * creates a new device row. Callers answer 409 `DEVICE_REVOKED`.
+ */
+export class DeviceRevokedError extends Error {
+  public readonly code = 'DEVICE_REVOKED';
+
+  constructor(
+    public readonly deviceId: string,
+    message = `Device ${deviceId} is revoked; its status cannot be changed (enroll the hardware again as a new device)`
+  ) {
+    super(message);
+    this.name = 'DeviceRevokedError';
+  }
+}
+
 export class DeviceManager {
   private deviceModel: DeviceModel;
   private deviceEventModel: DeviceEventModel;
@@ -470,8 +490,29 @@ export class DeviceManager {
     return updated;
   }
 
+  /** Log a refused status change of a revoked device; the error to throw. */
+  private refuseStatusChangeOfRevoked(
+    deviceId: string,
+    requestedStatus: string
+  ): DeviceRevokedError {
+    coreWarn(
+      `Status change refused: device ${deviceId.slice(0, 8)} is revoked, and revoked is final`,
+      {
+        operation: 'broadcast-box:device:update:revoked-is-final',
+        deviceId,
+        requestedStatus,
+      }
+    );
+    return new DeviceRevokedError(deviceId);
+  }
+
   /**
    * Update device configuration
+   *
+   * 'revoked' is final: a status change away from 'revoked' throws
+   * `DeviceRevokedError` and writes nothing, also when the device is revoked
+   * between this method's read and its write. Every other field of a revoked
+   * device (name, room, config, ...) stays editable.
    */
   async updateDevice(
     deviceId: string,
@@ -480,6 +521,14 @@ export class DeviceManager {
     const device = await this.deviceModel.getById(deviceId);
     if (!device) {
       throw new Error(`Device not found: ${deviceId}`);
+    }
+
+    if (
+      device.status === 'revoked' &&
+      updates.status !== undefined &&
+      updates.status !== 'revoked'
+    ) {
+      throw this.refuseStatusChangeOfRevoked(device.id, updates.status);
     }
 
     const updateData: Partial<{
@@ -500,8 +549,25 @@ export class DeviceManager {
       updateData.roomLocation = updates.roomLocation;
     }
 
-    if (updates.status !== undefined) {
+    if (updates.status === 'revoked') {
       updateData.status = updates.status;
+    } else if (updates.status !== undefined) {
+      // The check above read the row; a revoke can land between that read
+      // and this write. So any other status is written only where the row is
+      // still not revoked, in one statement, and before every other field: a
+      // status change that loses that race writes nothing at all.
+      const result = await this.db
+        .getAdapter()
+        .execute(
+          'UPDATE broadcast_devices SET status = ?, updated_at = ? WHERE id = ? AND status != ?',
+          [updates.status, new Date().toISOString(), deviceId, 'revoked']
+        );
+      if (result?.changes === 0) {
+        if (!(await this.deviceModel.getById(deviceId))) {
+          throw new Error(`Device not found: ${deviceId}`);
+        }
+        throw this.refuseStatusChangeOfRevoked(device.id, updates.status);
+      }
     }
 
     if (updates.config !== undefined) {
@@ -544,7 +610,25 @@ export class DeviceManager {
   }
 
   /**
-   * Revoke a device (change status to 'revoked')
+   * Record one device event (a row in broadcast_device_events). Errors reach
+   * the caller; a caller for which the event is secondary catches them.
+   */
+  async recordDeviceEvent(
+    deviceId: string,
+    eventType: string,
+    eventData: Record<string, unknown>
+  ): Promise<void> {
+    await this.deviceEventModel.create({
+      id: uuidv4(),
+      deviceId,
+      eventType,
+      eventData,
+    });
+  }
+
+  /**
+   * Revoke a device (change status to 'revoked'). Final: `updateDevice`
+   * refuses to change the status of a revoked device.
    */
   async revokeDevice(deviceId: string): Promise<void> {
     const device = await this.deviceModel.getById(deviceId);
@@ -712,6 +796,10 @@ export class DeviceManager {
   /**
    * Regenerate enrollment code for an existing device
    * This invalidates any previous unused codes for the device
+   *
+   * A revoked device gets no code (`DeviceRevokedError`): registering with it
+   * would only hand the box a token that is refused on every use, because
+   * revoked is final. The hardware comes back as a new device.
    */
   async regenerateEnrollmentCode(
     deviceId: string,
@@ -728,6 +816,19 @@ export class DeviceManager {
     const device = await this.deviceModel.getById(deviceId);
     if (!device) {
       throw new Error(`Device with ID ${deviceId} not found`);
+    }
+    if (device.status === 'revoked') {
+      coreWarn(
+        `Enrollment code refused: device ${device.id.slice(0, 8)} is revoked, and revoked is final`,
+        {
+          operation: 'broadcast-box:device:enrollment:revoked-is-final',
+          deviceId: device.id,
+        }
+      );
+      throw new DeviceRevokedError(
+        device.id,
+        `Device ${device.id} is revoked; no enrollment code is issued for a revoked device (enroll the hardware again as a new device)`
+      );
     }
 
     // Delete any existing enrollment codes for this device

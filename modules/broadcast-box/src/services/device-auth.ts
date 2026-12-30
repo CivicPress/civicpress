@@ -1,13 +1,31 @@
 /**
  * Device Authentication Service
  *
- * Handles JWT token generation and validation for Broadcast Box devices
+ * Handles JWT token generation and validation for Broadcast Box devices, and
+ * the stateless challenge that token renewal asks a device to sign
+ * (device-token-renewal.ts).
  */
 
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { Logger, SecretsManager } from '@civicpress/core';
 import { coreInfo, coreWarn, coreError } from '@civicpress/core';
 import { v4 as uuidv4 } from 'uuid';
 import type { DeviceTokenDenylist } from './device-token-denylist.js';
+
+/**
+ * How long a renewal challenge is accepted after the server issued it, on the
+ * server's own clock. A challenge whose issue time lies in the future is never
+ * accepted.
+ */
+export const RENEWAL_CHALLENGE_TTL_SECONDS = 120;
+
+/**
+ * '<issuedAtSeconds>.<MAC>': the issue time in canonical decimal (no sign, no
+ * leading zero, at most 11 digits) and the HMAC-SHA256 as unpadded base64url
+ * (32 bytes = 43 characters). The pattern is anchored and has no nested
+ * quantifier, so it runs in linear time on any input.
+ */
+const RENEWAL_CHALLENGE_PATTERN = /^([1-9][0-9]{0,10})\.([A-Za-z0-9_-]{43})$/;
 
 export interface DeviceTokenPayload {
   deviceId: string;
@@ -16,8 +34,9 @@ export interface DeviceTokenPayload {
   type: 'device';
   /**
    * Unique token id (JWT `jti` claim). Makes every minted token distinct even
-   * when `iat`/`exp` collide at one-second granularity, so a refresh always
-   * rotates the token rather than returning a byte-identical one.
+   * when `iat`/`exp` collide at one-second granularity (two renewals in the
+   * same second are never byte-identical), and lets the denylist name one
+   * token.
    */
   jti: string;
   iat: number;
@@ -30,17 +49,22 @@ export interface DeviceTokenResult {
 }
 
 export class DeviceAuthService {
-  // 90 days. Nothing renews a device token yet, so this is how long an
-  // appliance can sit unplugged and still reconnect by itself; at 7 days a
-  // box that missed one week needed an admin and a shell to come back.
-  private readonly TOKEN_EXPIRY_HOURS = 24 * 90;
-  private readonly TOKEN_SECRET_KEY = 'broadcast-box-device-token-secret';
+  // 91 days = 90 days + 20 h + 4 h. The promise: a box that makes contact
+  // once in any 90-day period always arrives with a token the server still
+  // accepts. Renewal (device-token-renewal.ts) only reissues a token that is
+  // at least 20 h old (RENEW_MIN_AGE_SECONDS), so a check answered 'not due'
+  // leaves at least 91 d - 20 h = 90 d 4 h to run: 90 days of the promise,
+  // the 20 h minimum renewal age, and 4 h of margin. With 90 days the promise
+  // would only be about 89. At 7 days a box that missed one week needed an
+  // admin and a shell to come back.
+  private readonly TOKEN_EXPIRY_HOURS = 24 * 91;
 
   constructor(
     private logger: Logger,
     private secretsManager?: SecretsManager,
     // Optional token-level revocation (FA-BB-006); when absent, validation
-    // falls back to signature+expiry+device-status checks only.
+    // falls back to signature+expiry+device-status checks only. Only
+    // revokeToken() writes to it; issuing and renewal never do.
     private denylist?: DeviceTokenDenylist
   ) {}
 
@@ -142,8 +166,9 @@ export class DeviceAuthService {
         return null;
       }
 
-      // FA-BB-006: reject revoked tokens (refresh rotates the old jti onto
-      // the denylist; explicit revocation kills a leaked token immediately).
+      // FA-BB-006: reject tokens put on the denylist. Renewal never writes to
+      // it (a renewed token leaves its predecessor valid to its own expiry);
+      // it exists for an explicit revokeToken() only.
       if (this.denylist && payload.jti) {
         if (await this.denylist.isRevoked(payload.jti)) {
           coreWarn('Device token revoked', {
@@ -170,51 +195,13 @@ export class DeviceAuthService {
   }
 
   /**
-   * Refresh device token.
-   *
-   * FA-BB-006: refresh is a true rotation — the old token's jti is revoked
-   * once the replacement is minted, instead of both staying valid until exp.
-   */
-  async refreshToken(oldToken: string): Promise<DeviceTokenResult | null> {
-    const payload = await this.validateToken(oldToken);
-    if (!payload) {
-      return null;
-    }
-
-    // Generate new token with same device info
-    const result = await this.generateToken({
-      deviceId: payload.deviceId,
-      deviceUuid: payload.deviceUuid,
-      organizationId: payload.organizationId,
-    });
-
-    if (this.denylist && payload.jti) {
-      try {
-        await this.denylist.revoke(
-          payload.jti,
-          payload.deviceId,
-          new Date(payload.exp * 1000),
-          'rotated'
-        );
-      } catch (error) {
-        // The new token is already minted; a failed revocation must not
-        // break the refresh, but it has to be visible.
-        coreWarn('Failed to revoke rotated device token', {
-          operation: 'broadcast-box:device-auth:rotate-revoke-failed',
-          deviceId: payload.deviceId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-
-    return result;
-  }
-
-  /**
    * Revoke a specific token (FA-BB-006). Verifies the signature so only
    * genuinely-issued tokens land on the denylist, but deliberately ignores
    * expiry/denylist state — revoking twice or revoking an expired token is
    * harmless, and an admin must be able to kill a leaked token regardless.
+   *
+   * No route or command calls this yet: today a leaked token is cut off by
+   * revoking (or suspending) its device, which refuses every token of it.
    */
   async revokeToken(
     token: string,
@@ -256,6 +243,90 @@ export class DeviceAuthService {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Make a token-renewal challenge for a device:
+   * `'<issuedAtSeconds>.<base64url HMAC-SHA256 over deviceId LF issuedAtSeconds>'`.
+   *
+   * Stateless: nothing is stored, so a challenge survives a server restart
+   * and costs nothing when it is never answered. The MAC binds the device id
+   * and the issue time under a key derived for this purpose only (never the
+   * token signing key). Throws without a SecretsManager, as token signing does.
+   */
+  createRenewalChallenge(deviceId: string): string {
+    const key = this.getRenewalChallengeKey();
+    if (typeof deviceId !== 'string' || deviceId === '') {
+      throw new TypeError('A renewal challenge needs the device id it is for');
+    }
+    const issuedAt = String(Math.floor(Date.now() / 1000));
+    return `${issuedAt}.${this.renewalChallengeMac(key, deviceId, issuedAt)}`;
+  }
+
+  /**
+   * True only for a challenge this server made for `deviceId` at most
+   * RENEWAL_CHALLENGE_TTL_SECONDS ago and not in the future. The MAC is
+   * compared as text in constant time, so another base64url spelling of the
+   * same bytes is refused. Anything malformed, of the wrong type or too long is
+   * false and never throws; without a SecretsManager this throws, as token
+   * signing does.
+   */
+  isRenewalChallengeValid(challenge: unknown, deviceId: unknown): boolean {
+    const key = this.getRenewalChallengeKey();
+    if (typeof challenge !== 'string' || typeof deviceId !== 'string') {
+      return false;
+    }
+    if (deviceId === '') {
+      return false;
+    }
+    const match = RENEWAL_CHALLENGE_PATTERN.exec(challenge);
+    if (!match) {
+      return false;
+    }
+    const [, issuedAt, mac] = match;
+
+    const ageSeconds = Math.floor(Date.now() / 1000) - Number(issuedAt);
+    if (ageSeconds < 0 || ageSeconds > RENEWAL_CHALLENGE_TTL_SECONDS) {
+      return false;
+    }
+
+    const provided = Buffer.from(mac, 'utf8');
+    const expected = Buffer.from(
+      this.renewalChallengeMac(key, deviceId, issuedAt),
+      'utf8'
+    );
+    if (provided.length !== expected.length) {
+      return false;
+    }
+    return timingSafeEqual(provided, expected);
+  }
+
+  /** HMAC-SHA256 over `deviceId LF issuedAt`, as unpadded base64url. */
+  private renewalChallengeMac(
+    key: Buffer,
+    deviceId: string,
+    issuedAt: string
+  ): string {
+    return createHmac('sha256', key)
+      .update(`${deviceId}\n${issuedAt}`, 'utf8')
+      .digest('base64url');
+  }
+
+  /**
+   * The renewal-challenge MAC key: its own HKDF scope, so a challenge can
+   * never be passed off as a token signature or the reverse. Fails closed
+   * without a SecretsManager, for the reason getSecret() gives.
+   */
+  private getRenewalChallengeKey(): Buffer {
+    if (!this.secretsManager) {
+      throw new Error(
+        'DeviceAuthService requires a SecretsManager; refusing to make or check renewal challenges without the instance secret'
+      );
+    }
+    return this.secretsManager.deriveKey(
+      'broadcast-box',
+      'device-token-renew-challenge'
+    );
   }
 
   /**

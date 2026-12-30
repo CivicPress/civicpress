@@ -369,6 +369,21 @@ suites.
   denylist (migration 005) checked on every validation, **fail-closed** on DB
   errors; refresh revokes the rotated-out jti (old token no longer valid until
   exp); `DeviceAuthService.revokeToken()` for leaked tokens.
+  - _Note 2026-12-29 (device-token renewal, branch
+    `feat/bb-device-token-renewal`):_ rotation at refresh is **removed**. It
+    never ran (`refreshToken()` had no caller) and, as written, cancelled the
+    old token the moment it issued the new one, which strands a box whose reply
+    is lost. Renewal (`POST /api/v1/broadcast-box/device-token/renew`) never
+    retires the presented token: a superseded token stays valid until its own
+    expiry (tokens last 91 days), so about 110 valid tokens can exist per
+    device. A token alone cannot be renewed: the box must sign a fresh,
+    120-second server challenge with the Ed25519 key registered at enrollment
+    (403 `SIGNING_KEY_REQUIRED` for a row without one). Revoking a device is now
+    **final** (a status change away from `revoked` answers 409
+    `DEVICE_REVOKED`), and it remains the one way to cut all of a device's
+    tokens at once. The denylist check and `revokeToken()` are kept unchanged,
+    but nothing in production calls `revokeToken()`, so they protect nothing
+    today.
 - **FA-BB-007** — declared `fileSize` capped (16 GiB default,
   `BROADCAST_BOX_MAX_UPLOAD_BYTES` override) and enforced as a hard budget per
   chunk (overflow fails + cleans the upload); finalize verifies the combined

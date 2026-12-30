@@ -662,3 +662,11 @@ endpoints:
     file: modules/api/src/routes/config.ts
     desc: Get attachment type categories for file attachments
     status: stable
+
+  # BroadcastBox module (mounted in-process by modules/api/src/broadcast-box-bootstrap.ts)
+  - id: broadcast-box:device-token:renew
+    method: POST
+    path: /api/v1/broadcast-box/device-token/renew
+    file: modules/broadcast-box/src/api/device-token.ts
+    desc: Device token renewal (device token + Ed25519 proof of a challenge)
+    status: stable
