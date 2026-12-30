@@ -8,12 +8,22 @@
 --   lost its lease can never mark the row complete with a second copy.
 -- last_error_code: the code of the last failure (GET lastError.code).
 -- metadata: JSON, e.g. the create flag recovered=true (P1-F).
+-- link_status / link_attempts / link_next_at / link_error (P1-G): whether the
+--   stored file has been linked to its session record. `pending` when the
+--   upload completes, `linked` once the record points at it, `failed` only
+--   when it never can be (its session is gone, or a newer recording of the
+--   same record superseded it). The link reconciler retries `pending` rows
+--   with capped backoff. Rows completed before P1 stay NULL (not tracked).
 -- Re-running: ADD COLUMN reports duplicate column, which the runner skips.
 
 ALTER TABLE broadcast_uploads ADD COLUMN lease_until TIMESTAMP;
 ALTER TABLE broadcast_uploads ADD COLUMN lease_owner TEXT;
 ALTER TABLE broadcast_uploads ADD COLUMN last_error_code TEXT;
 ALTER TABLE broadcast_uploads ADD COLUMN metadata TEXT;
+ALTER TABLE broadcast_uploads ADD COLUMN link_status TEXT;
+ALTER TABLE broadcast_uploads ADD COLUMN link_attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE broadcast_uploads ADD COLUMN link_next_at TIMESTAMP;
+ALTER TABLE broadcast_uploads ADD COLUMN link_error TEXT;
 
 -- Before P1 every device retry created a new upload row, so an instance can
 -- already hold several active rows for one recording. Keep the newest active
@@ -45,3 +55,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_broadcast_uploads_active_recording
 
 CREATE INDEX IF NOT EXISTS idx_broadcast_uploads_lease
   ON broadcast_uploads (status, lease_until);
+
+CREATE INDEX IF NOT EXISTS idx_broadcast_uploads_link
+  ON broadcast_uploads (link_status, link_next_at);

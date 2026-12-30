@@ -11,7 +11,9 @@
  *
  * ENOSPC is injected into the storage module's own `fs-extra` instance (the
  * one its dist imports), so the failure happens inside the real atomic-write
- * path rather than in a stub of it.
+ * path rather than in a stub of it. The streamed-copy case runs with staging
+ * switched off (the P1-B fallback); the staged path (combine straight into
+ * the storage temp file) has its own faults in upload-disk-faults.test.ts.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as crypto from 'crypto';
@@ -178,7 +180,11 @@ describe('finalizeUpload through real storage: nothing leaks on ENOSPC', () => {
     expect(model.rowState.status).toBe('complete');
   });
 
-  it('ENOSPC part-way through the storage copy', async () => {
+  it('ENOSPC part-way through the storage copy (provider that cannot stage)', async () => {
+    // P1-B: the local provider is normally written in place (see
+    // upload-disk-faults.test.ts). Without staging the processor falls back
+    // to combining into tmp/uploads and streaming a copy; keep that covered.
+    (storage as any).beginLocalStagedUpload = undefined;
     const real = storageFsExtra.createWriteStream.bind(storageFsExtra);
     vi.spyOn(storageFsExtra, 'createWriteStream').mockImplementation(
       (p: string) => {

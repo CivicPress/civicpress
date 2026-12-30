@@ -5,7 +5,7 @@
  */
 
 import type { DatabaseService, Logger } from '@civicpress/core';
-import type { UploadJob, UploadStatus } from '../types/index.js';
+import type { LinkStatus, UploadJob, UploadStatus } from '../types/index.js';
 
 export class UploadJobModel {
   constructor(
@@ -318,6 +318,8 @@ export class UploadJobModel {
       storageLocation?: string;
       completedAt?: Date;
       progressPercent?: number;
+      /** P1-G: the file is stored; the link reconciler may try from then. */
+      linkPendingFrom?: Date;
     },
     now = new Date()
   ): Promise<boolean> {
@@ -347,6 +349,15 @@ export class UploadJobModel {
       sets.push('progress_percent = ?');
       params.push(outcome.progressPercent);
     }
+    if (outcome.linkPendingFrom !== undefined) {
+      sets.push(
+        "link_status = 'pending'",
+        'link_attempts = 0',
+        'link_next_at = ?',
+        'link_error = NULL'
+      );
+      params.push(outcome.linkPendingFrom.toISOString());
+    }
     params.push(id, owner);
     const r = await this.db.getAdapter().execute(
       `UPDATE broadcast_uploads SET ${sets.join(', ')}
@@ -374,6 +385,102 @@ export class UploadJobModel {
       [now.toISOString(), limit]
     );
     return rows.map((r) => r.id);
+  }
+
+  // -- P1-G: link of a stored file to its session record ----------------------
+
+  /** Complete uploads whose link is pending and due at `now`. */
+  async listLinkDue(now = new Date(), limit = 50): Promise<UploadJob[]> {
+    const rows = await this.db.getAdapter().query<Record<string, any>>(
+      `SELECT * FROM broadcast_uploads
+       WHERE status = 'complete' AND link_status = 'pending'
+         AND (link_next_at IS NULL OR link_next_at <= ?)
+       ORDER BY link_next_at ASC LIMIT ?`,
+      [now.toISOString(), limit]
+    );
+    return rows.map((row) => this.mapRowToUpload(row));
+  }
+
+  /**
+   * Take a due link attempt (CAS): push `link_next_at` to `holdUntil` so no
+   * other pass picks the row while this one works. False when the row is
+   * not pending or not due (someone else has it).
+   */
+  async claimLinkAttempt(
+    id: string,
+    holdUntil: Date,
+    now = new Date()
+  ): Promise<boolean> {
+    const r = await this.db.getAdapter().execute(
+      `UPDATE broadcast_uploads SET link_next_at = ?
+       WHERE id = ? AND status = 'complete' AND link_status = 'pending'
+         AND (link_next_at IS NULL OR link_next_at <= ?)`,
+      [holdUntil.toISOString(), id, now.toISOString()]
+    );
+    return (r?.changes ?? 0) > 0;
+  }
+
+  /** The link succeeded. False when the row was not pending. */
+  async markLinked(id: string, now = new Date()): Promise<boolean> {
+    const r = await this.db.getAdapter().execute(
+      `UPDATE broadcast_uploads
+       SET link_status = 'linked', link_next_at = NULL, link_error = NULL,
+           updated_at = ?
+       WHERE id = ? AND link_status = 'pending'`,
+      [now.toISOString(), id]
+    );
+    return (r?.changes ?? 0) > 0;
+  }
+
+  /** A link attempt failed: count it and schedule (or stop) the next. */
+  async recordLinkFailure(
+    id: string,
+    outcome: {
+      status: Extract<LinkStatus, 'pending' | 'failed'>;
+      attempts: number;
+      nextAt: Date | null;
+      error: string;
+    },
+    now = new Date()
+  ): Promise<boolean> {
+    const r = await this.db.getAdapter().execute(
+      `UPDATE broadcast_uploads
+       SET link_status = ?, link_attempts = ?, link_next_at = ?,
+           link_error = ?, updated_at = ?
+       WHERE id = ? AND link_status = 'pending'`,
+      [
+        outcome.status,
+        outcome.attempts,
+        outcome.nextAt ? outcome.nextAt.toISOString() : null,
+        outcome.error,
+        now.toISOString(),
+        id,
+      ]
+    );
+    return (r?.changes ?? 0) > 0;
+  }
+
+  /**
+   * True when another upload of the same CivicPress record completed after
+   * this one and is already linked: linking this (older) file now would
+   * replace the newer recording on the record.
+   */
+  async hasNewerLinkedRecording(upload: UploadJob): Promise<boolean> {
+    const rows = await this.db.getAdapter().query<{ id: string }>(
+      `SELECT u.id FROM broadcast_uploads u
+       JOIN broadcast_sessions s ON s.id = u.session_id
+       WHERE s.civicpress_session_id = (
+           SELECT civicpress_session_id FROM broadcast_sessions WHERE id = ?)
+         AND u.id <> ? AND u.status = 'complete' AND u.link_status = 'linked'
+         AND u.completed_at > ?
+       LIMIT 1`,
+      [
+        upload.sessionId,
+        upload.id,
+        (upload.completedAt ?? upload.updatedAt).toISOString(),
+      ]
+    );
+    return rows.length > 0;
   }
 
   /**
@@ -410,6 +517,11 @@ export class UploadJobModel {
       leaseOwner: row.lease_owner || undefined,
       lastErrorCode: row.last_error_code || undefined,
       metadata: parseMetadata(row.metadata),
+      linkStatus: (row.link_status as LinkStatus) || undefined,
+      linkAttempts:
+        typeof row.link_attempts === 'number' ? row.link_attempts : undefined,
+      linkNextAt: row.link_next_at ? new Date(row.link_next_at) : undefined,
+      linkError: row.link_error || undefined,
     };
   }
 }

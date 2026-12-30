@@ -534,6 +534,13 @@ export class CloudUuidStorageService {
     return this.streamingOps.uploadFileStream(...args);
   }
 
+  /** Resilience P1-B: see StreamingOps.beginLocalStagedUpload. */
+  async beginLocalStagedUpload(
+    ...args: Parameters<StreamingOps['beginLocalStagedUpload']>
+  ): ReturnType<StreamingOps['beginLocalStagedUpload']> {
+    return this.streamingOps.beginLocalStagedUpload(...args);
+  }
+
   async downloadFileStream(
     ...args: Parameters<StreamingOps['downloadFileStream']>
   ): Promise<Readable | null> {

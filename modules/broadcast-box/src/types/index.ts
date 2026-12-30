@@ -560,7 +560,18 @@ export interface UploadJob {
   lastErrorCode?: string;
   /** e.g. `{ recovered: true }` (P1 contract section 2). */
   metadata?: Record<string, unknown>;
+  /**
+   * P1-G: has the stored file been linked to its session record? Set to
+   * `pending` when the upload completes; null on rows completed before P1.
+   */
+  linkStatus?: LinkStatus;
+  linkAttempts?: number;
+  /** When the link reconciler may try again. */
+  linkNextAt?: Date;
+  linkError?: string;
 }
+
+export type LinkStatus = 'pending' | 'linked' | 'failed';
 
 export type UploadStatus =
   | 'pending'

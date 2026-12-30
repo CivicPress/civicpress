@@ -46,6 +46,7 @@ import {
   type AlertNotifier,
 } from './services/operator-alerts.js';
 import { BroadcastBoxWorkflowTriggers } from './workflows/triggers.js';
+import { RecordingLinkReconciler } from './services/link-reconciler.js';
 import { BroadcastBoxWorkflowActions } from './workflows/actions.js';
 
 /**
@@ -707,15 +708,32 @@ export async function registerBroadcastBoxServices(
       'broadcastBoxUploadProcessor'
     );
 
+    // P1-G: links stored recordings with retry (hook first, then a boot
+    // pass and a periodic sweep), completing the session only once linked.
+    const alerts = container.resolve<BroadcastBoxAlerts>('broadcastBoxAlerts');
+    const linkReconciler = new RecordingLinkReconciler(
+      new UploadJobModel(
+        container.resolve<DatabaseService>('database'),
+        logger
+      ),
+      sessionController,
+      logger,
+      alerts
+    );
     const triggers = new BroadcastBoxWorkflowTriggers(
       hookSystem,
       sessionController,
       deviceManager,
       uploadProcessor,
       logger,
-      container.resolve<BroadcastBoxAlerts>('broadcastBoxAlerts')
+      alerts,
+      linkReconciler
     );
     triggers.registerTriggers();
+    if (process.env.BROADCAST_BOX_LINK_RECONCILE_ENABLED !== 'false') {
+      linkReconciler.start();
+      container.registerInstance('broadcastBoxLinkReconciler', linkReconciler);
+    }
   } catch (e: any) {
     logger.warn(
       'Failed to register Broadcast Box workflow triggers (hooks may not be available yet)',
