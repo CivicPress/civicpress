@@ -21,12 +21,25 @@ related:
 Turn a **public meeting** into a **structured, verifiable, durable civic record**
 — minutes-grade (who attended, what motions, how they voted, what was decided),
 timestamp-linked to the audio/video, living as **Markdown in Git**: transparent,
-diffable, permanent, vendor-neutral. If the AI is unavailable, the **A/V is still
-public** — the primary evidence is never blocked.
+diffable, permanent, vendor-neutral. If the AI is unavailable, the **recording is
+unaffected** — the primary evidence is never blocked by a missing transcript.
+
+> **Superseded rule (S4, maintainer decision 2026-12-28).** This design first said
+> the A/V is public regardless of the record. It is not: *nothing that belongs to a
+> record may be reachable by guests before the record is public — not the video,
+> the transcript, the attachments, or any other file.* "Public" is the record's
+> status being in the public status list (`getPublicRecordStatuses()`: published,
+> archived, expired by default), the same list the record routes use. The storage
+> read gate (`checkFileReadAccess`, via `RecordStore.fileRecordVisibility`)
+> enforces it on every instance, whatever its `storage.yml` says; `recordings`,
+> `transcripts` and `sessions` ship `access: authenticated`. Staff with
+> `records:view_unpublished` review a draft's files as before. The unredacted
+> original (`recordings_raw`) is never public.
 
 ## 2. Goals / non-goals
 
-**Goals:** reliable capture in low-IT council chambers; A/V always public;
+**Goals:** reliable capture in low-IT council chambers; A/V public together
+with its record (S4: never before the record is public);
 optional transcription/minutes; external live-stream when a jurisdiction requires
 it; clerk-operated from CivicPress; trustworthy records (no AI masquerading as
 authority); no vendor lock-in.
@@ -43,7 +56,7 @@ without human review; **wire-format back-compat** (greenfield protocol).
  records the whole meeting even      SOURCE OF TRUTH (Git records)    local default / cloud opt-in
  with no internet ───── upload ───►  A/V storage + auto-publish       transcribe → labeled transcript
  restream to YouTube/FB/Twitch       EXTENDS `session` record    ◄──  → populate session topics[] (draft)
- NO local control UI                 serves public                    AI down ⇒ A/V still public
+ NO local control UI                 serves public records' files     AI down ⇒ recording unaffected
  (control via CP, dials out)         `civic start` boots core (+ AI service if configured)
 ```
 
@@ -146,7 +159,8 @@ transcript_status: automated  # automated | reviewed     (trust label)
 ```
 
 **Status lifecycle (one record):**
-`scheduled` → `recording` → **`published`** (A/V public, immediately) with
+`scheduled` → `recording` → **`published`** (A/V public from this point, not
+before — S4) with
 `transcript_status: automated` once the transcript lands → clerk review →
 `minutes_status: adopted`. `scheduled` and `recording` are **new status values
 added via config** (status is config-driven — no code change). `visibility:
@@ -164,12 +178,13 @@ live in the record body (Markdown) and/or `topics[]`.
 
 | Artifact | Risk | Policy | Field |
 |---|---|---|---|
-| **A/V recording** | none — it *is* the evidence | **auto-publish** immediately | record `status: published` |
-| **Transcript** | low *if labeled* | auto-publish, clearly labeled "🤖 automated, unverified" | `transcript_status: automated` |
+| **A/V recording** | none — it *is* the evidence | public **with the record**: guests get it once the record's status is public, never before (S4, 2026-12-28) | record `status` in the public status list |
+| **Transcript** | low *if labeled* | public with the record, clearly labeled "🤖 automated, unverified" | `transcript_status: automated` |
 | **Structured minutes** | catastrophic (fake motion) | draft → clerk review → adopted | `minutes_status` |
 
-The meeting record goes public as soon as A/V is up (watch it + read the labeled
-auto-transcript); the formal minutes are adopted later — matching civic reality
+The clerk can make the meeting record public as soon as the A/V is up (watch it +
+read the labeled auto-transcript); until then guests get none of its files. The
+formal minutes are adopted later — matching civic reality
 (minutes are typically adopted at the *next* meeting).
 
 ## 7. Control plane vs data plane

@@ -3,12 +3,15 @@ import {
   RecordManager,
   userCan,
   DatabaseService,
+  DraftConflictError,
   Logger,
   WorkflowConfigManager,
+  newDraftVersion,
 } from '@civicpress/core';
 import type {
   AuthUser,
   DraftRow,
+  DraftSaveGuard,
   Geography,
   RecordRow,
   SqlParam,
@@ -37,6 +40,8 @@ interface ApiDraft {
   last_draft_saved_at: string | null | undefined;
   isDraft?: boolean;
   isUnpublished?: boolean;
+  /** Version produced by this create/save (the editor's next base version). */
+  draftVersion?: number;
 }
 
 /** Subset of DraftRow's columns that updateDraft is permitted to write. */
@@ -147,7 +152,9 @@ export class RecordsDrafts {
       }>;
     },
     user: AuthUser,
-    recordId?: string // Optional ID - if not provided, will be generated
+    recordId?: string, // Optional ID - if not provided, will be generated
+    // Given when the sender's copy had no draft (PUT /draft with baseVersion 0)
+    guard?: { editSession?: string }
   ): Promise<ApiDraft> {
     // Validate permissions
     const hasPermission = await userCan(user, 'records:create', {
@@ -170,15 +177,16 @@ export class RecordsDrafts {
       const statuses = await this.deps.workflowManager.getAvailableStatuses(
         data.type
       );
-      const initialStatus = statuses[0];
-      if (initialStatus) {
-        await assertStatusWritableByRole(this.deps.workflowManager, {
-          fromStatus: initialStatus,
-          toStatus: data.status,
-          type: data.type,
-          userRole: user.role,
-        });
-      }
+      // A workflows.yml without a usable `statuses` list has no initial
+      // status: judge from 'draft' (as updateDraft does) rather than skip the
+      // check, which let any role create or publish at a public status.
+      const initialStatus = statuses[0] || 'draft';
+      await assertStatusWritableByRole(this.deps.workflowManager, {
+        fromStatus: initialStatus,
+        toStatus: data.status,
+        type: data.type,
+        userRole: user.role,
+      });
     }
 
     // Use provided ID or generate one
@@ -186,8 +194,13 @@ export class RecordsDrafts {
 
     // Extract username (AuthUser.username is required; name/id provide fallbacks
     // for non-standard AuthUser shapes received from older middleware paths).
-    const username = user.username || user.name || user.id?.toString() || 'unknown';
+    const username =
+      user.username || user.name || user.id?.toString() || 'unknown';
     const userId = user.id ? user.id.toString() : username;
+
+    // The answer reports the version inserted here, never a re-read (which
+    // could already include somebody else's later write).
+    const version = newDraftVersion();
 
     // Save to draft table
     try {
@@ -206,10 +219,12 @@ export class RecordsDrafts {
         markdown_body: data.markdownBody || null,
         metadata: data.metadata ? JSON.stringify(data.metadata) : null,
         geography: data.geography ? JSON.stringify(data.geography) : null,
-        attached_files:
-          data.attachedFiles && data.attachedFiles.length > 0
-            ? JSON.stringify(data.attachedFiles)
-            : null,
+        // An empty list is stored as '[]', not NULL: NULL means "no list"
+        // and publishing it over a record keeps the record's attachments,
+        // while '[]' is the clerk removing them all (server-owned-fields).
+        attached_files: Array.isArray(data.attachedFiles)
+          ? JSON.stringify(data.attachedFiles)
+          : null,
         linked_records:
           data.linkedRecords && data.linkedRecords.length > 0
             ? JSON.stringify(data.linkedRecords)
@@ -220,8 +235,24 @@ export class RecordsDrafts {
             : null,
         author: username,
         created_by: userId,
+        version,
+        last_edit_session: guard?.editSession ?? null,
       });
     } catch (error: unknown) {
+      // A versioned first save lost a create race: another save made the row
+      // between the caller's read and this INSERT (primary key). Decide it by
+      // the ordinary rule instead — accepted if this same editor created it
+      // (a double-click, or a retry of a save whose reply was lost),
+      // DRAFT_CONFLICT for anyone else.
+      const raced = guard
+        ? await this.deps.db.getDraft(finalRecordId).catch(() => null)
+        : null;
+      if (guard && raced) {
+        return this.updateDraft(finalRecordId, data, user, {
+          expectedVersion: 0,
+          editSession: guard.editSession,
+        });
+      }
       // Log the error for debugging
       this.deps.logger.error('Failed to create draft', {
         error: error instanceof Error ? error.message : String(error),
@@ -277,11 +308,14 @@ export class RecordsDrafts {
       created_at: normalizeDateString(draft.created_at),
       updated_at: normalizeDateString(draft.updated_at),
       last_draft_saved_at: normalizeDateString(draft.last_draft_saved_at),
+      draftVersion: version,
     };
   }
 
   /**
-   * Update a draft
+   * Update a draft. With `guard.expectedVersion` the save is applied only if
+   * the draft is still at that version, or `guard.editSession` wrote it last;
+   * otherwise DraftConflictError (409) and nothing is written.
    */
   async updateDraft(
     id: string,
@@ -319,12 +353,33 @@ export class RecordsDrafts {
         description?: string;
       }>;
     },
-    user: AuthUser
+    user: AuthUser,
+    guard?: DraftSaveGuard
   ): Promise<ApiDraft> {
+    const expectedVersion = guard?.expectedVersion;
+
     // Check if draft exists
     const draft = await this.deps.db.getDraft(id);
     if (!draft) {
+      if (expectedVersion !== undefined) {
+        // Published or deleted since the sender loaded it: do not re-create.
+        throw new DraftConflictError(id, null);
+      }
       throw new Error(`Draft not found: ${id}`);
+    }
+
+    // Report a stale save as the conflict it is BEFORE the permission and
+    // status checks below judge its outdated fields and refuse it with some
+    // other error. What decides is the compare-and-set in saveDraft.
+    if (
+      expectedVersion !== undefined &&
+      draft.version !== expectedVersion &&
+      !(
+        guard?.editSession !== undefined &&
+        draft.last_edit_session === guard.editSession
+      )
+    ) {
+      throw new DraftConflictError(id, draft.version ?? null);
     }
 
     // Use new type if provided, otherwise use existing type for permission check
@@ -410,7 +465,11 @@ export class RecordsDrafts {
       draftUpdates.workflow_state = existingWorkflowState;
     }
 
-    await this.deps.db.updateDraft(id, draftUpdates);
+    const newVersion = await this.deps.db.saveDraft(
+      id,
+      draftUpdates,
+      guard ?? {}
+    );
 
     // Get updated draft
     const updatedDraft = await this.deps.db.getDraft(id);
@@ -484,6 +543,9 @@ export class RecordsDrafts {
       last_draft_saved_at: normalizeDateString(
         updatedDraft.last_draft_saved_at
       ),
+      // The version THIS write produced (RETURNING), not the re-read's: the
+      // re-read may already include a later write by somebody else.
+      draftVersion: newVersion ?? updatedDraft.version,
     };
   }
 

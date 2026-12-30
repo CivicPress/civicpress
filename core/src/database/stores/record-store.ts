@@ -33,6 +33,19 @@ import type {
  */
 export const ALL_ROWS_HARD_CAP = 100_000;
 
+/**
+ * The `media.*` keys of the session schema that point at a file ("Path or
+ * URL", session-schema.json). A file named by one of them belongs to the
+ * record — see RecordStore.fileRecordVisibility. Fixed identifiers: they are
+ * spliced into a JSON path, never taken from input.
+ */
+const MEDIA_FILE_KEYS = [
+  'transcript',
+  'recording',
+  'minutes',
+  'agenda',
+] as const;
+
 export class RecordStore {
   private adapter: DatabaseAdapter;
   private searchService?: SearchService;
@@ -472,39 +485,96 @@ export class RecordStore {
   }
 
   /**
-   * Is this storage file referenced by at least one PUBLISHED record?
+   * Which records does this storage file belong to, and are any of them public?
    *
-   * The storage read gate uses this to let an attachment become publicly
-   * readable exactly when the record carrying it is published — so a draft's
-   * attachments stay staff-only without the bytes having to move folders when
-   * the record goes live. Callers must NOT apply it to confidential
-   * (`access: private`) folders; see checkFileAccess in the API.
+   *   'public'      — a `records` row whose status is in `publicStatuses`
+   *                   references the file.
+   *   'unpublished' — only records that are not public yet reference it: a
+   *                   `records` row in any other status, or an editor draft in
+   *                   `record_drafts`.
+   *   'none'        — nothing references it.
    *
-   * Both reference sites count: `attached_files` (the sidebar attachment list)
-   * and `content` (an image dragged into the body is stored as a bare UUID in
-   * the Markdown — see useMarkdown's normalizeInternalImageUrls).
+   * This is the lookup behind the storage read gate (checkFileReadAccess in the
+   * API). Maintainer decision S4, 2026-12-28: nothing that belongs to a record
+   * — video, transcript, attachments, any other file — is reachable by guests
+   * before the record is public. The gate serves 'public' to everyone and
+   * refuses 'unpublished' to callers who may not see unpublished records,
+   * whatever the folder's own access level. Callers must NOT use it to open a
+   * confidential (`access: private`) folder.
+   *
+   * `publicStatuses` is CentralConfigManager.getPublicRecordStatuses(), the
+   * list the record routes use, passed in so the store stays config-free. An
+   * empty list makes nothing public.
+   *
+   * What counts as a reference, and nothing else:
+   *   - `attached_files` (the sidebar attachment list; also where the
+   *     BroadcastBox redaction worker attaches the public video);
+   *   - the body (`records.content`, `record_drafts.markdown_body`): an image
+   *     dragged into the editor is stored there as a bare UUID — see
+   *     useMarkdown's normalizeInternalImageUrls;
+   *   - the session schema's file pointers `media.transcript`,
+   *     `media.recording`, `media.minutes` and `media.agenda`, when the value
+   *     IS this file: `/api/v1/storage/files/<id>` (optionally after a scheme
+   *     and host, optionally followed by `?query` or `#fragment`) or the bare
+   *     id. The transcription gateway writes `media.transcript` that way.
+   * Never `capture.*`: `capture.av_file` is the unredacted original (kept
+   * private) and `capture.public_file` duplicates the attached_files entry.
+   * Never a match over the whole metadata column.
+   *
+   * A draft row's own `status` is ignored: POST /records stores whatever
+   * status the client sends on the draft, so only a `records` row can make a
+   * file public.
    *
    * The id is matched as a LIKE substring, so it MUST be a UUID: anything else
-   * is rejected rather than concatenated into a pattern, which keeps `%`/`_`
-   * (and a bare `''`, which would match every row) out of the query.
+   * answers 'none' rather than being concatenated into a pattern, which keeps
+   * `%`/`_` (and a bare `''`, which would match every row) out of the query.
    */
-  async isFileReferencedByPublishedRecord(fileId: string): Promise<boolean> {
+  async fileRecordVisibility(
+    fileId: string,
+    publicStatuses: readonly string[]
+  ): Promise<'public' | 'unpublished' | 'none'> {
     if (
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
         fileId
       )
     ) {
-      return false;
+      return 'none';
     }
 
     const needle = `%${fileId}%`;
-    const rows = await this.adapter.query<CountRow>(
-      `SELECT COUNT(*) as count FROM records
-       WHERE status = 'published'
-         AND (attached_files LIKE ? OR content LIKE ?)`,
-      [needle, needle]
+    const filePath = `/api/v1/storage/files/${fileId}`;
+    // `CASE WHEN json_valid(...)`, not `json_valid(...) AND json_extract(...)`:
+    // json_extract raises "malformed JSON" on a row that is not valid JSON and
+    // aborts the whole query, and SQLite does not promise to evaluate the left
+    // side of AND first. CASE does evaluate in order.
+    const mediaMatch = MEDIA_FILE_KEYS.map((key) => {
+      const value = `(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.media.${key}') END)`;
+      return `${value} = ? OR ${value} LIKE ? OR ${value} LIKE ? OR ${value} LIKE ?`;
+    }).join(' OR ');
+    const mediaParams = MEDIA_FILE_KEYS.flatMap(() => [
+      fileId,
+      `%${filePath}`,
+      `%${filePath}?%`,
+      `%${filePath}#%`,
+    ]);
+
+    const statuses = await this.adapter.query<{ status: string | null }>(
+      `SELECT DISTINCT status FROM records
+       WHERE attached_files LIKE ? OR content LIKE ? OR ${mediaMatch}`,
+      [needle, needle, ...mediaParams]
     );
-    return (rows[0]?.count ?? 0) > 0;
+    if (statuses.some((row) => publicStatuses.includes(String(row.status)))) {
+      return 'public';
+    }
+    if (statuses.length > 0) return 'unpublished';
+
+    const drafts = await this.adapter.query<{ found: number }>(
+      `SELECT 1 AS found FROM record_drafts
+       WHERE attached_files LIKE ? OR markdown_body LIKE ? OR ${mediaMatch}
+       LIMIT 1`,
+      [needle, needle, ...mediaParams]
+    );
+    return drafts.length > 0 ? 'unpublished' : 'none';
   }
 
   async updateRecord(

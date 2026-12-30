@@ -219,6 +219,67 @@ suites stay on the 5s default.
 
 ---
 
+### W9 — `tests/core/config-discovery.test.ts` fails on macOS (2/12 failing)
+
+**Status:** OPEN (found 2026-12-28 at `ceb4d191`). macOS only; test issue, not a
+product bug.
+
+**Reproduce (on macOS):**
+
+```bash
+pnpm exec vitest run tests/core/config-discovery.test.ts
+```
+
+**Failing cases:** the two `.system-data anchoring (dataDir issue)` tests:
+`anchors systemDataDir to .civicrc even when dataDir is nested elsewhere` and
+`CIVIC_DATA_DIR sets only the data dir — the DB resolves canonically`.
+
+**Root cause:** on macOS `/var` is a symlink to `/private/var`. The code returns
+the resolved path, while the test expects the unresolved temp path.
+
+**Fix outline:** compare against `fs.realpathSync(...)` of the temp directory.
+
+### W10 — UI run sometimes exits 1 with every test passed (`document is not defined`)
+
+**Status:** RESOLVED 2026-12-29 (found by the Mac test session on 2026-12-28,
+see `docs/handoff/2026-12-28-ui-test-findings.md`, "Intermittent failure of the
+UI test run"). One product bug and two order-dependent tests.
+
+**Reproduce:**
+
+```bash
+npx vitest run --config vitest.config.ui.mjs --maxWorkers=3 --sequence.shuffle
+```
+
+**1. A scroll timer outliving the page (product).** `scrollToTop` in
+`pages/records/index.vue` and `pages/records/[type]/index.vue` scrolls 100 ms
+after a change of page or page size, and nothing cancelled it on unmount. When
+`tests/ui/pages/records-search-typing.test.ts` ended within those 100 ms of a
+`pageChange`, the timer fired after the environment was torn down: Vitest
+reported an unhandled `ReferenceError: document is not defined` and exited 1. It
+did not reproduce on the Linux VM in 8 runs of the file and 11 full runs; it
+depends on how fast the rest of the file runs. In the app the same timer
+scrolled a reader who had already left the page. **Fix:** the pending scroll is
+kept in `scrollTimer`, replaced by the next one, and cleared in `onUnmounted`.
+The test `scrolls nothing once the reader has left the page` (both pages) fails
+without the fix, deterministically.
+
+**2. The 200 ms search dedupe across tests (test).** The records store refuses a
+search it ran in the last 200 ms (`searchFetchCache`, module-level, so it
+survives between tests). Two pairs of tests in `records-search-typing.test.ts`
+searched for the same word (`culvert`; `harbour`/`library`). In file order they
+passed; shuffled, the second of a pair could run within 200 ms of the first and
+its search was never sent (`expected [] to deeply equal ['culvert']`, seed
+`1798518914414`). **Fix:** each test searches for a word of its own again.
+
+**3. A stub left behind (test).** In `tests/ui/middleware-guards.test.ts` the
+last test stubs `useNuxtApp` to throw and never put the translator back.
+Shuffled before the French-message test, that one got the English fallback (seed
+`1798518783425`). **Fix:** `beforeEach` restores the translator.
+
+**After the fix:** 8 shuffled + 3 in-order full UI runs with `--maxWorkers=3`,
+all green (751 passed, 1 todo). Logs kept outside the repo.
+
 ## Pre-existing test failures (root vitest, UI env)
 
 ### W6 — `tests/ui/editor/PreviewPanel.test.ts` (4/5 failing)

@@ -2,6 +2,12 @@
 import type { CivicRecord } from '~/stores/records';
 import { useRecordsStore } from '~/stores/records';
 import { useAuthStore } from '~/stores/auth';
+import {
+  LAST_UPDATED_LABEL_KEY,
+  formatRecordDate,
+  recordLastUpdated,
+} from '~/utils/record-dates';
+import { recordPreviewText } from '~/utils/record-preview-text';
 
 // Props
 interface Props {
@@ -58,36 +64,21 @@ const displayRecords = computed(() => {
 });
 
 // Records for display (same as displayRecords since we're cursor-based)
-const createSummary = (record: CivicRecord): string => {
-  const summarySource =
-    record.metadata?.summary ||
-    record.metadata?.description ||
-    record.content ||
-    '';
-
-  const normalized = summarySource.replace(/\s+/g, ' ').trim();
-
-  if (normalized.length === 0) {
-    return '';
-  }
-
-  return normalized.length > 180
-    ? `${normalized.slice(0, 180).trim()}...`
-    : normalized;
-};
-
 const processedRecords = computed(() => {
   // API already handles sorting (kind priority + created_at for listings, relevance for searches)
   // No client-side sorting needed - just format the records for display
   return displayRecords.value.map((record) => {
     return {
       ...record,
-      formattedDate: formatDate(record.created_at),
+      // The one date of a row: the record's last update, the same date its
+      // page shows (not `created_at`, which here is when the row was written).
+      formattedDate: formatRecordDate(recordLastUpdated(record), formatDate),
       statusColor: getStatusColor(record.status),
       statusLabel: getStatusLabel(record.status),
       typeIcon: getTypeIcon(record.type),
       typeLabel: getTypeLabel(record.type),
-      summary: createSummary(record),
+      // Plain text, not the Markdown of the body (nor its "# Title" line).
+      summary: recordPreviewText(record),
     };
   });
 });
@@ -270,12 +261,15 @@ const handlePageSizeChange = (value: any) => {
                         {{ t('records.unpublishedChanges') }}
                       </UBadge>
                       <span
+                        v-if="record.formattedDate"
+                        data-test="record-updated"
                         class="flex items-center gap-1 text-gray-500 dark:text-gray-400"
                       >
                         <UIcon
                           name="i-lucide-calendar"
                           class="w-3 h-3 text-gray-400"
                         />
+                        {{ t(LAST_UPDATED_LABEL_KEY) }}{{ t('common.colon') }}
                         {{ record.formattedDate }}
                       </span>
                     </div>

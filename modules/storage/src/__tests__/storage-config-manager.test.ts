@@ -28,11 +28,58 @@ describe('StorageConfigManager — confidential folder invariant', () => {
     await fs.remove(dir);
   });
 
-  it('defaults: recordings_raw is private and recordings is public', () => {
+  // S4 (2026-12-28): a record's files are not public before the record is, so
+  // the folders that hold record files are `authenticated`; the read gate
+  // opens a file to guests once a public record references it.
+  it('defaults: recordings_raw is private; recordings, transcripts and sessions are authenticated', () => {
     const cfg = mgr.getDefaultConfig();
     expect(cfg.folders.recordings_raw?.access).toBe('private');
-    expect(cfg.folders.recordings?.access).toBe('public');
+    expect(cfg.folders.recordings?.access).toBe('authenticated');
+    expect(cfg.folders.transcripts?.access).toBe('authenticated');
+    expect(cfg.folders.sessions?.access).toBe('authenticated');
     expect(cfg.folders.recordings_raw?.allowed_types).toContain('mp4');
+  });
+
+  it('the shipped storage.yml agrees with the code defaults on those folders', async () => {
+    const yaml = (await import('yaml')).default;
+    const shipped = yaml.parse(
+      await fs.readFile(
+        new URL('../../../../core/src/defaults/storage.yml', import.meta.url),
+        'utf8'
+      )
+    );
+    for (const folder of [
+      'recordings',
+      'transcripts',
+      'sessions',
+      'recordings_raw',
+      'attachments',
+      'public',
+      'icons',
+    ]) {
+      expect(shipped.folders[folder].access, folder).toBe(
+        mgr.getDefaultConfig().folders[folder].access
+      );
+    }
+  });
+
+  describe('describePublicRecordFolders (old storage.yml files)', () => {
+    it('is null for the defaults', () => {
+      expect(
+        mgr.describePublicRecordFolders(mgr.getDefaultConfig())
+      ).toBeNull();
+    });
+
+    it('names every record-file folder still marked public', () => {
+      const cfg = clone(mgr.getDefaultConfig());
+      cfg.folders.recordings.access = 'public';
+      cfg.folders.sessions.access = 'public';
+      const message = mgr.describePublicRecordFolders(cfg);
+      expect(message).toMatch(
+        /^storage\.yml: recordings, sessions are access: public\./
+      );
+      expect(message).toContain('set access: authenticated');
+    });
   });
 
   it('saveConfig rejects a config that makes recordings_raw non-private', async () => {

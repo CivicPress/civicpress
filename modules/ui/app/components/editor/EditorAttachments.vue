@@ -111,6 +111,23 @@ const removeFile = (index: number) => {
   emit('update:attachedFiles', updated);
 };
 
+// The choices for one attachment's Category select. A stored category that
+// the instance does not configure (the BroadcastBox attaches its recording as
+// "Recording") is offered as itself: looked up among the configured types
+// alone it matched nothing and the field showed blank, although the value was
+// still on the record. Showing it changes nothing; the stored value is only
+// replaced when someone picks another category.
+const categoryOptionsFor = (category: string | undefined) => {
+  const options = getAttachmentTypeOptions();
+  if (!category || options.some((opt) => opt.value === category)) {
+    return options;
+  }
+  return [...options, { label: category, value: category, description: '' }];
+};
+
+const selectedCategory = (category: string | undefined) =>
+  categoryOptionsFor(category).find((opt) => opt.value === category);
+
 const updateFileCategory = (
   index: number,
   category: string | { value?: string } | null | undefined
@@ -247,12 +264,8 @@ const downloadFile = async (fileId: string, fileName: string) => {
         <div class="space-y-2">
           <UFormField :label="t('records.attachments.category')" size="xs">
             <USelectMenu
-              :model-value="
-                getAttachmentTypeOptions().find(
-                  (opt) => opt.value === file.category
-                )
-              "
-              :items="getAttachmentTypeOptions()"
+              :model-value="selectedCategory(file.category)"
+              :items="categoryOptionsFor(file.category)"
               @update:model-value="(val) => updateFileCategory(index, val)"
               :disabled="disabled"
               size="xs"

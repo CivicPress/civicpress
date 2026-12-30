@@ -4,10 +4,14 @@ import yaml from 'yaml';
 import { StorageConfig } from './types/storage.types.js';
 import { Logger } from '@civicpress/core';
 
+/** Folders that hold record files and ship `authenticated` since S4. */
+const RECORD_FILE_FOLDERS = ['recordings', 'transcripts', 'sessions'];
+
 export class StorageConfigManager {
   private configPath: string;
   private logger: Logger;
   private defaultConfig: StorageConfig;
+  private warnedPublicRecordFolders = false;
 
   constructor(basePath: string = '.system-data') {
     this.configPath = path.join(basePath, 'storage.yml');
@@ -37,18 +41,19 @@ export class StorageConfigManager {
         },
         sessions: {
           path: 'sessions',
-          access: 'public',
+          access: 'authenticated',
           allowed_types: ['mp4', 'webm', 'mp3', 'wav', 'pdf', 'md'],
           max_size: '100MB',
-          description: 'Meeting recordings and session materials',
+          description:
+            'Meeting recordings and session materials. `authenticated`: guests can read a file here once a public record references it (S4).',
         },
         recordings: {
           path: 'recordings',
-          access: 'public',
+          access: 'authenticated',
           allowed_types: ['mp4', 'webm', 'mov', 'mkv', 'mp3', 'wav', 'm4a'],
           max_size: '4096MB',
           description:
-            'Publicly served BroadcastBox recordings — REDACTED variants only (in-camera windows blanked). Raw originals never land here (FA-BB-002).',
+            'BroadcastBox recordings — REDACTED variants only (in-camera windows blanked); raw originals never land here (FA-BB-002). Served to guests once the session record is public (S4).',
         },
         recordings_raw: {
           path: 'recordings_raw',
@@ -60,10 +65,11 @@ export class StorageConfigManager {
         },
         transcripts: {
           path: 'transcripts',
-          access: 'public',
+          access: 'authenticated',
           allowed_types: ['vtt', 'srt', 'txt', 'json', 'md'],
           max_size: '25MB',
-          description: 'Rendered meeting transcripts (WebVTT, etc.)',
+          description:
+            'Rendered meeting transcripts (WebVTT, etc.). Served to guests once the session record is public (S4).',
         },
         attachments: {
           path: 'attachments',
@@ -88,7 +94,7 @@ export class StorageConfigManager {
           ],
           max_size: '25MB',
           description:
-            "Files uploaded from the record editor. `authenticated` so a DRAFT record's attachments are staff-only; they become publicly readable the moment a record referencing them is published (see isFileReferencedByPublishedRecord).",
+            "Files uploaded from the record editor. `authenticated` so a DRAFT record's attachments are staff-only; they become publicly readable once a record referencing them is public (see RecordStore.fileRecordVisibility).",
         },
         permits: {
           path: 'permits',
@@ -134,6 +140,14 @@ export class StorageConfigManager {
         const mergedConfig = this.mergeWithDefaults(loadedConfig);
         const conflict = this.describeLocalPathConflict(mergedConfig);
         if (conflict) this.logger.warn(conflict);
+        // Once per manager (loadConfig runs on every file request). The
+        // logger prints the message only, so the whole advice is in it.
+        const publicRecordFolders =
+          this.describePublicRecordFolders(mergedConfig);
+        if (publicRecordFolders && !this.warnedPublicRecordFolders) {
+          this.warnedPublicRecordFolders = true;
+          this.logger.warn(publicRecordFolders);
+        }
 
         this.logger.info('Storage configuration loaded from:', this.configPath);
         return mergedConfig;
@@ -382,6 +396,28 @@ export class StorageConfigManager {
       folders: { ...this.defaultConfig.folders, ...config.folders },
       metadata: { ...this.defaultConfig.metadata, ...config.metadata },
     };
+  }
+
+  /**
+   * S4 (2026-12-28): the folders that hold record files ship as
+   * `authenticated`, but an instance created earlier has its own storage.yml
+   * with them `public` (`civic init` copies the file once and never rewrites
+   * it, and a folder the file declares beats the code default). The API's read
+   * gate refuses a non-public record's files there anyway; this says so, so
+   * the operator can close the folders. Returns null when there is nothing to
+   * say. Read by the storage module at load and by `civic doctor`.
+   */
+  describePublicRecordFolders(config: Partial<StorageConfig>): string | null {
+    const open = RECORD_FILE_FOLDERS.filter(
+      (name) => config.folders?.[name]?.access === 'public'
+    );
+    if (open.length === 0) return null;
+    return (
+      `storage.yml: ${open.join(', ')} ${open.length === 1 ? 'is' : 'are'} access: public. ` +
+      `These folders hold record files (recordings, transcripts, session materials); ` +
+      `files of records that are not public are refused to guests regardless, but ` +
+      `set access: authenticated so unlinked files are closed too.`
+    );
   }
 
   /**

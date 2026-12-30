@@ -97,6 +97,8 @@ export type {
 
 // Export database services
 export { DatabaseService } from './database/database-service.js';
+export { newDraftVersion } from './database/stores/draft-store.js';
+export type { DraftSaveGuard } from './database/stores/draft-store.js';
 export {
   DatabaseAdapter,
   DatabaseConfig,
@@ -185,7 +187,19 @@ export { GitEngine } from './git/git-engine.js';
 export type { GitCommit } from './git/git-engine.js';
 export { HookSystem } from './hooks/hook-system.js';
 export { WorkflowEngine } from './workflows/workflow-engine.js';
-export { WorkflowConfigManager } from './config/workflow-config.js';
+export {
+  WorkflowConfigManager,
+  DEFAULT_PUBLIC_RECORD_STATUSES,
+  resolvePublicStatuses,
+  computePublicReachability,
+  describeMissingPublicTransitions,
+} from './config/workflow-config.js';
+export type {
+  WorkflowConfig,
+  WorkflowConfigManagerOptions,
+  PublicReachability,
+  RoleTransitionGap,
+} from './config/workflow-config.js';
 export { Logger } from './utils/logger.js';
 export { TemplateEngine } from './utils/template-engine.js';
 // Export unified cache system
@@ -252,6 +266,7 @@ export {
   RecordNotFoundError,
   RecordValidationError,
   RecordConflictError,
+  DraftConflictError,
   TemplateNotFoundError,
   TemplateExistsError,
   TemplateValidationError,

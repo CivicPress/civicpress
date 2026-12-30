@@ -687,69 +687,124 @@ export class RecordManager {
     } = {}
   ): Promise<Record<string, unknown> | null> {
     const { ResourceLockManager } = await import('../saga/resource-lock.js');
-    const { SagaLockError } = await import('../saga/errors.js');
+    const { serverOwnedFieldsLockKey } =
+      await import('./server-owned-fields.js');
     const lockManager = new ResourceLockManager(this.db);
-    const lockKey = `capture:${id}`;
-    const holderId = `merge-capture-${Date.now()}-${Math.random()
-      .toString(36)
-      .slice(2)}`;
 
-    // Bounded acquire: capture merges are one record update each, but that
-    // update commits through the serialized git index, so N racing writers
-    // legitimately queue for N full update durations (seconds each under
-    // load). Budget generously and still give up loudly rather than write
-    // unlocked.
-    const maxAttempts = 60;
-    for (let attempt = 1; ; attempt++) {
-      try {
-        // External (non-saga) acquisition: writes the saga_states stub the
-        // lock row's enforced FK requires.
-        await lockManager.acquireExternalLock(lockKey, holderId, 30_000);
-        break;
-      } catch (error) {
-        if (error instanceof SagaLockError && attempt < maxAttempts) {
-          await new Promise((r) => setTimeout(r, 250));
-          continue;
-        }
-        throw error;
-      }
+    // Bounded acquire (withExternalLock: 60 × 250 ms): capture merges are one
+    // record update each, but that update commits through the serialized git
+    // index, so N racing writers legitimately queue for N full update
+    // durations (seconds each under load). Budget generously and still give
+    // up loudly rather than write unlocked. Publishing a draft over the record
+    // takes the same lock (PublishDraftSaga), so neither overwrites the other.
+    return lockManager.withExternalLock(
+      serverOwnedFieldsLockKey(id),
+      'merge-capture',
+      () => this.mergeCaptureLocked(id, partialCapture, user, options)
+    );
+  }
+
+  private async mergeCaptureLocked(
+    id: string,
+    partialCapture: Record<string, unknown>,
+    user: AuthUser,
+    options: {
+      precondition?: (existingCapture: Record<string, unknown>) => boolean;
+      appendAttachedFile?: { id: string } & Record<string, unknown>;
+    }
+  ): Promise<Record<string, unknown> | null> {
+    const record = await this.getRecord(id);
+    if (!record) {
+      throw new Error(`Record not found: ${id}`);
+    }
+    // Extension fields may surface top-level after parse.
+    const existing: Record<string, unknown> =
+      (record.metadata?.capture as Record<string, unknown> | undefined) ??
+      ((record as unknown as Record<string, unknown>).capture as
+        | Record<string, unknown>
+        | undefined) ??
+      {};
+
+    if (options.precondition && !options.precondition(existing)) {
+      return null;
     }
 
-    try {
-      const record = await this.getRecord(id);
-      if (!record) {
-        throw new Error(`Record not found: ${id}`);
+    const merged = { ...existing, ...partialCapture };
+    const request: UpdateRecordRequest = {
+      metadata: { capture: merged },
+    };
+    if (options.appendAttachedFile) {
+      const attached = record.attachedFiles ?? [];
+      if (!attached.some((f) => f?.id === options.appendAttachedFile!.id)) {
+        request.attachedFiles = [
+          ...attached,
+          options.appendAttachedFile,
+        ] as RecordData['attachedFiles'];
       }
-      // Extension fields may surface top-level after parse.
-      const existing: Record<string, unknown> =
-        (record.metadata?.capture as Record<string, unknown> | undefined) ??
-        ((record as unknown as Record<string, unknown>).capture as
-          | Record<string, unknown>
-          | undefined) ??
-        {};
-
-      if (options.precondition && !options.precondition(existing)) {
-        return null;
-      }
-
-      const merged = { ...existing, ...partialCapture };
-      const request: UpdateRecordRequest = {
-        metadata: { capture: merged },
-      };
-      if (options.appendAttachedFile) {
-        const attached = record.attachedFiles ?? [];
-        if (!attached.some((f) => f?.id === options.appendAttachedFile!.id)) {
-          request.attachedFiles = [
-            ...attached,
-            options.appendAttachedFile,
-          ] as RecordData['attachedFiles'];
-        }
-      }
-      await this.updateRecord(id, request, user);
-      return merged;
-    } finally {
-      await lockManager.releaseExternalLock(lockKey, holderId).catch(() => {});
     }
+    await this.updateRecord(id, request, user);
+    return merged;
+  }
+
+  /**
+   * Update a record from USER INPUT (PUT /api/v1/records/:id): the request's
+   * metadata and attachedFiles go through guardServerOwnedFieldsOnUpdate
+   * first, so an editor can neither set nor remove the record's server-owned
+   * fields (`capture`, `transcript_status`, `media.transcript*`, an assigned
+   * `document_number`, the public recording attachment) — the record's values
+   * are kept silently, as when a draft is published.
+   *
+   * Runs under serverOwnedFieldsLockKey(id), the lock mergeCapture and
+   * PublishDraftSaga take, and reads the record INSIDE it, so a capture write
+   * cannot land between the read and the update and be reverted.
+   *
+   * API-only. The lock is not re-entrant: a caller already holding it (e.g.
+   * from inside mergeCapture) would wait out the acquire budget and fail with
+   * SagaLockError (409). Internal writers that own these fields call
+   * updateRecord directly.
+   *
+   * @returns null when the record does not exist.
+   */
+  async updateRecordFromUserInput(
+    id: string,
+    request: UpdateRecordRequest,
+    user: AuthUser
+  ): Promise<RecordData | null> {
+    const { ResourceLockManager } = await import('../saga/resource-lock.js');
+    const { serverOwnedFieldsLockKey, guardServerOwnedFieldsOnUpdate } =
+      await import('./server-owned-fields.js');
+    const lockManager = new ResourceLockManager(this.db);
+
+    return lockManager.withExternalLock(
+      serverOwnedFieldsLockKey(id),
+      'user-update',
+      async () => {
+        const record = await this.getRecord(id);
+        if (!record) return null;
+        const guarded = guardServerOwnedFieldsOnUpdate(
+          { metadata: record.metadata, attachedFiles: record.attachedFiles },
+          {
+            metadata: request.metadata,
+            attachedFiles: request.attachedFiles as
+              | Array<{ id?: unknown } & Record<string, unknown>>
+              | undefined,
+          }
+        );
+        const guardedRequest: UpdateRecordRequest = {
+          ...request,
+          metadata: guarded.metadata,
+          attachedFiles:
+            guarded.attachedFiles as UpdateRecordRequest['attachedFiles'],
+          // Internal-only switches; user input never sets them.
+          relativePath: undefined,
+          skipSaga: undefined,
+          skipFileGeneration: undefined,
+          skipAudit: undefined,
+          skipHooks: undefined,
+        };
+        return this.updateRecord(id, guardedRequest, user);
+      }
+    );
   }
 
   /**

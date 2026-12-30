@@ -208,6 +208,8 @@ describe('Broadcast Box Integration', () => {
 
       // Mock session model
       const mockSessionModel = {
+        // No other recording of this record is in flight.
+        list: vi.fn().mockResolvedValue([]),
         create: vi.fn().mockResolvedValue({
           id: 'broadcast-session-id',
           deviceId: device.id,

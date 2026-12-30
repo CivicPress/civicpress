@@ -14,9 +14,14 @@ export const useSearchSuggestions = () => {
   const isLoading = ref(false);
   const error = ref<string | null>(null);
   const currentQuery = ref('');
+  // Bumped by clearSuggestions(): a request asked for before the clear (still
+  // waiting out the debounce, or not yet answered) must not refill the
+  // suggestions after it, e.g. after Enter submitted the search.
+  let generation = 0;
 
   // Debounced function to fetch suggestions
-  const fetchSuggestions = useDebounceFn(async (query: string) => {
+  const debouncedFetch = useDebounceFn(async (query: string, asked: number) => {
+    if (asked !== generation) return;
     if (!query || query.trim().length < 2) {
       suggestions.value = [];
       currentQuery.value = '';
@@ -43,7 +48,7 @@ export const useSearchSuggestions = () => {
       };
 
       // Only update suggestions if this is still the current query
-      if (currentQuery.value === query.trim()) {
+      if (asked === generation && currentQuery.value === query.trim()) {
         // Use new structure if available (words + titles), otherwise fall back to flat array
         if (response.data?.words || response.data?.titles) {
           words.value = response.data.words || [];
@@ -63,20 +68,25 @@ export const useSearchSuggestions = () => {
       }
     } catch (err: unknown) {
       console.error('Failed to fetch search suggestions:', err);
-      error.value = (err instanceof Error ? err.message : '') || 'Failed to fetch suggestions';
+      error.value =
+        (err instanceof Error ? err.message : '') ||
+        'Failed to fetch suggestions';
       // Only clear if this is still the current query
-      if (currentQuery.value === query.trim()) {
+      if (asked === generation && currentQuery.value === query.trim()) {
         suggestions.value = [];
       }
     } finally {
-      if (currentQuery.value === query.trim()) {
+      if (asked === generation && currentQuery.value === query.trim()) {
         isLoading.value = false;
       }
     }
   }, 300);
 
+  const fetchSuggestions = (query: string) => debouncedFetch(query, generation);
+
   // Clear suggestions only when query is actually empty
   const clearSuggestions = () => {
+    generation++;
     suggestions.value = [];
     words.value = [];
     titles.value = [];

@@ -3,11 +3,13 @@
  * just POST /:id/status.
  *
  * Test workflow (fixtures/test-setup.ts): global transitions
- * draft→proposed→reviewed→approved→archived; the `clerk` role may transition
- * draft→proposed and any→archived, but CANNOT reach 'approved'. So a clerk
- * must not be able to fabricate an 'approved' record via create, PUT, or
- * publish. 'published' is not a transition target — the publish flow still
- * sets it under records:edit.
+ * draft→proposed→reviewed→approved→archived, plus draft→published and
+ * approved→published as in the shipped file; the `clerk` role may transition
+ * draft→proposed, draft→published and any→archived, but CANNOT reach
+ * 'approved'. So a clerk must not be able to fabricate an 'approved' record
+ * via create, PUT, or publish. 'published' is gated like every public status
+ * (S2, 2026-12-29): it is reachable here because the graph and the role grant
+ * it — see legacy-workflow-publish.test.ts for a workflow that does not.
  */
 
 import request from 'supertest';
@@ -97,7 +99,7 @@ describe('FA-API-008: status-transition authz on write paths', () => {
     expect(res.status).toBe(403);
   });
 
-  it('a legitimate publish to published is NOT blocked (published is not a controlled target)', async () => {
+  it('a publish to published the workflow grants is NOT blocked', async () => {
     const id = await createDraft(adminToken, 'Normal Publish');
     const res = await request(context.api.getApp())
       .post(`/api/v1/records/${id}/publish`)

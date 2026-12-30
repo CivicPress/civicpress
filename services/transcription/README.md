@@ -12,7 +12,7 @@ Design: [`docs/specs/2026-06-20-transcription-service-design.md`](../../docs/spe
 Pure, fully-tested worker logic behind narrow contracts (`src/types.ts`):
 
 - **`TranscriptionWorker`** (`src/worker.ts`) — one poll cycle:
-  1. if the engine is unavailable → stay idle (A/V stays public);
+  1. if the engine is unavailable → stay idle (the recording is unaffected);
   2. scan for sessions with `capture.av_file` and no `transcript_status`;
   3. exclude in-camera content (`computePublicRanges`), transcribe the public audio;
   4. **atomically** write `media.transcript` + `transcript_status: automated`,

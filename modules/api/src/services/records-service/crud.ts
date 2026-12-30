@@ -9,7 +9,7 @@ import {
   Logger,
 } from '@civicpress/core';
 import type { AuthUser, Geography } from '@civicpress/core';
-import { HttpError } from '../../utils/http-error.js';
+import { assertStatusWritableByRole } from './status-transition-guard.js';
 import fs from 'fs';
 import path from 'path';
 import { normalizeDateString } from './helpers.js';
@@ -182,34 +182,24 @@ export class RecordsCrud {
     }
 
     // FA-API-008: a record is BORN at the workflow's initial status. Creating
-    // one directly at a workflow-controlled status (e.g. 'approved'/'archived')
-    // would skip the review chain, so such a status must be a valid transition
-    // FROM the initial status for this role.
+    // one directly at a gated status (a transition target, or any public
+    // status) would skip the review chain, so such a status must be a valid
+    // transition FROM the initial status for this role — the same rule, through
+    // the same guard, as createDraft and every other write path.
     if (typeof data.status === 'string') {
-      const controlled =
-        await this.deps.workflowManager.getControlledStatuses();
-      if (controlled.has(data.status)) {
-        const statuses = await this.deps.workflowManager.getAvailableStatuses(
-          data.type
-        );
-        const initialStatus = statuses[0];
-        if (initialStatus && data.status !== initialStatus) {
-          const check = await this.deps.workflowManager.validateTransition(
-            initialStatus,
-            data.status,
-            user.role,
-            data.type
-          );
-          if (!check.valid) {
-            throw new HttpError(
-              403,
-              check.reason ||
-                `Cannot create a record directly at status '${data.status}' (role '${user.role}')`,
-              'INVALID_STATUS_TRANSITION'
-            );
-          }
-        }
-      }
+      const statuses = await this.deps.workflowManager.getAvailableStatuses(
+        data.type
+      );
+      // A workflows.yml without a usable `statuses` list has no initial
+      // status: judge from 'draft' (as updateDraft does) rather than skip the
+      // check, which let any role create or publish at a public status.
+      const initialStatus = statuses[0] || 'draft';
+      await assertStatusWritableByRole(this.deps.workflowManager, {
+        fromStatus: initialStatus,
+        toStatus: data.status,
+        type: data.type,
+        userRole: user.role,
+      });
     }
 
     // Create record request
@@ -418,34 +408,18 @@ export class RecordsCrud {
       );
     }
 
-    // FA-API-008: a generic update that moves a record INTO a
-    // workflow-controlled status (approved/archived/…) must satisfy the same
+    // FA-API-008: a generic update that moves a record INTO a gated status
+    // (a transition target, or any public status) must satisfy the same
     // transition rules as POST /:id/status — else a coarse records:edit role
-    // could fabricate an approved/archived record here, bypassing
-    // separation-of-duties. Legal statuses outside the transition graph
-    // (draft/published) are left to their own flows.
-    if (
-      typeof data.status === 'string' &&
-      data.status !== currentRecord.status
-    ) {
-      const controlled =
-        await this.deps.workflowManager.getControlledStatuses();
-      if (controlled.has(data.status)) {
-        const check = await this.deps.workflowManager.validateTransition(
-          currentRecord.status,
-          data.status,
-          user.role,
-          currentRecord.type
-        );
-        if (!check.valid) {
-          throw new HttpError(
-            403,
-            check.reason ||
-              `Invalid status transition from '${currentRecord.status}' to '${data.status}' for role '${user.role}'`,
-            'INVALID_STATUS_TRANSITION'
-          );
-        }
-      }
+    // could fabricate an approved/published/archived record here, bypassing
+    // separation-of-duties.
+    if (typeof data.status === 'string') {
+      await assertStatusWritableByRole(this.deps.workflowManager, {
+        fromStatus: currentRecord.status,
+        toStatus: data.status,
+        type: currentRecord.type,
+        userRole: user.role,
+      });
     }
 
     // Update record request
@@ -463,12 +437,15 @@ export class RecordsCrud {
       source: data.source,
     };
 
-    // Update the record using CivicCore
-    const updatedRecord = await this.deps.recordManager.updateRecord(
-      id,
-      request,
-      user
-    );
+    // Update the record using CivicCore. User input: the guarded update keeps
+    // the record's server-owned fields (capture, transcript, the public
+    // recording, an assigned document_number) whatever the request sends.
+    const updatedRecord =
+      await this.deps.recordManager.updateRecordFromUserInput(
+        id,
+        request,
+        user
+      );
 
     if (!updatedRecord) {
       return null;

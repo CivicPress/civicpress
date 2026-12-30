@@ -255,6 +255,92 @@ describe('broadcast-box operator page — handing off to the session page', () =
 
     expect(navigateTo).toHaveBeenCalledWith('/records/session/rec-2');
   });
+  // S1: the clerk wrote the agenda first, as a session draft. Recording into
+  // it keeps one record per meeting instead of a second, empty one.
+  it('records into a chosen session draft and opens that record', async () => {
+    const navigateTo = (global as any).navigateTo as ReturnType<typeof vi.fn>;
+    navigateTo.mockClear();
+    civicApiMock.mockImplementation((url: string, opts?: any) =>
+      url === '/api/v1/records/drafts'
+        ? Promise.resolve({
+            success: true,
+            data: {
+              drafts: [
+                {
+                  id: 'rec-agenda',
+                  title: 'Agenda',
+                  type: 'session',
+                  status: 'draft',
+                  metadata: {},
+                },
+                // Already recorded, or over: not offered.
+                {
+                  id: 'rec-done',
+                  title: 'Done',
+                  type: 'session',
+                  status: 'draft',
+                  metadata: { capture: { av_file: 'f' } },
+                },
+                {
+                  id: 'rec-old',
+                  title: 'Old',
+                  type: 'session',
+                  status: 'archived',
+                  metadata: {},
+                },
+              ],
+            },
+          })
+        : url === '/api/v1/broadcast-box/sessions' && opts?.method === 'POST'
+          ? Promise.resolve({
+              success: true,
+              session: {
+                ...sessions[0],
+                id: 'sess-3',
+                civicpressSessionId: 'rec-agenda',
+              },
+            })
+          : url === '/api/v1/broadcast-box/sessions'
+            ? Promise.resolve({
+                success: true,
+                sessions: [{ ...sessions[0], status: 'complete' }],
+              })
+            : routeApi(url)
+    );
+    const w = mountWithStartDialog();
+    await flushPromises();
+
+    await buttonByText(w, 'settings.broadcastBox.startSession').trigger(
+      'click'
+    );
+    await flushPromises();
+    const vm = w.vm as any;
+    expect(vm.startTargetOptions.map((o: any) => o.value)).toEqual([
+      'new',
+      'rec-agenda',
+    ]);
+    vm.startTarget = 'rec-agenda';
+    await flushPromises();
+    await buttonByText(w, 'settings.broadcastBox.start').trigger('click');
+    await flushPromises();
+
+    const posted = civicApiMock.mock.calls.filter(
+      (c) =>
+        c[0] === '/api/v1/broadcast-box/sessions' && c[1]?.method === 'POST'
+    );
+    expect(posted).toHaveLength(1);
+    expect(posted[0]![1].body).toEqual({
+      deviceId: 'dev-1',
+      civicpressSessionId: 'rec-agenda',
+    });
+    expect(
+      civicApiMock.mock.calls.some(
+        (c) => c[0] === '/api/v1/broadcast-box/sessions/quick-start'
+      )
+    ).toBe(false);
+    expect(navigateTo).toHaveBeenCalledWith('/records/session/rec-agenda');
+  });
+
   it('will not start a second recording on a device that is already recording', async () => {
     const quickStarts = () =>
       civicApiMock.mock.calls.filter(

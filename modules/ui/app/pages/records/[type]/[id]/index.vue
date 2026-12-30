@@ -6,6 +6,7 @@ import RecordContentBody from './_components/RecordContentBody.vue';
 import RecordDetailAccordion from './_components/RecordDetailAccordion.vue';
 import TranscriptViewer from './_components/TranscriptViewer.vue';
 import LiveSessionPanel from './_components/LiveSessionPanel.vue';
+import StartRecordingAction from '~/components/broadcast-box/StartRecordingAction.vue';
 import { useRecordDetail } from '~/composables/useRecordDetail';
 import { useSessionProcessingRefresh } from '~/composables/useSessionProcessingRefresh';
 
@@ -34,6 +35,7 @@ const {
   statusDisplay,
   statusHistory,
   canEditRecords,
+  recordName,
   breadcrumbItems,
   detailAccordionItems,
   additionalMetadata,
@@ -75,6 +77,13 @@ const transcriptSrc = computed(() => sessionMetadata.value?.media?.transcript);
 const transcriptStatus = computed(
   () => sessionMetadata.value?.transcript_status
 );
+// A recording started from this page: remount the live controls so they
+// pick it up, and re-read the record (a draft now has its record row).
+const liveKey = ref(0);
+const onRecordingStarted = () => {
+  liveKey.value += 1;
+  fetchRecord({ silent: true });
+};
 </script>
 
 <template>
@@ -82,8 +91,10 @@ const transcriptStatus = computed(
     <template #header>
       <UDashboardNavbar>
         <template #title>
-          <h1 class="text-2xl font-semibold">
-            {{ record?.id || t('records.record') }}
+          <!-- A title can be long: one that does not fit ends with "…"
+               instead of being cut off against the buttons. -->
+          <h1 class="text-2xl font-semibold truncate">
+            {{ recordName }}
           </h1>
         </template>
         <template #description>
@@ -118,7 +129,15 @@ const transcriptStatus = computed(
     </template>
 
     <template #body>
-      <UBreadcrumb :items="breadcrumbItems" />
+      <!-- The last item is the record's title, which can be long. The
+           breadcrumb shrinks all its items alike, which left "H… › A… › B…"
+           before a long title: the title takes the room the links leave
+           instead (a quarter of the row at least), and is the one cut
+           short. -->
+      <UBreadcrumb
+        :items="breadcrumbItems"
+        :ui="{ item: 'last:flex-1 last:min-w-1/4' }"
+      />
 
       <!-- Loading State -->
       <div v-if="loading" class="flex justify-center items-center h-64">
@@ -155,11 +174,20 @@ const transcriptStatus = computed(
           :format-date="formatDate"
           :get-type-icon="getTypeIcon"
           :get-type-label="getTypeLabel"
+          :get-metadata-field-label="getMetadataFieldLabel"
+        />
+
+        <!-- BroadcastBox: record this session, when it has no recording yet -->
+        <StartRecordingAction
+          v-if="type === 'session'"
+          :record="record"
+          @started="onRecordingStarted"
         />
 
         <!-- BroadcastBox: live controls while this session is being recorded -->
         <LiveSessionPanel
           v-if="type === 'session'"
+          :key="liveKey"
           :record-id="id"
           @ended="fetchRecord"
         />

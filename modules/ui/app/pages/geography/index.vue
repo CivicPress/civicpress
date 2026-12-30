@@ -102,25 +102,44 @@
             </div>
           </div>
 
-          <!-- Empty State -->
+          <!-- Empty State: "no files yet" when nothing is filtered out,
+               otherwise "nothing matches your filters" -->
           <div v-if="filteredFiles.length === 0" class="py-16">
             <div
               class="mx-auto flex max-w-xl flex-col items-center rounded-xl border border-dashed border-gray-200 bg-white px-8 py-12 text-center shadow-sm dark:border-gray-800 dark:bg-gray-900/40"
             >
               <UIcon
-                name="i-lucide-file-search"
+                :name="noFilesYet ? 'i-lucide-map' : 'i-lucide-file-search'"
                 class="mb-6 h-16 w-16 text-gray-300 dark:text-gray-600"
               />
               <h3
                 class="text-xl font-semibold text-gray-900 dark:text-gray-100"
               >
-                {{ t('messages.noGeographyMatch') }}
+                {{
+                  noFilesYet
+                    ? t('geography.empty.title')
+                    : t('messages.noGeographyMatch')
+                }}
               </h3>
               <p class="mt-2 text-sm text-gray-600 dark:text-gray-400">
-                {{ t('messages.noGeographyMatchHelp') }}
+                {{
+                  noFilesYet
+                    ? t('geography.empty.description')
+                    : t('messages.noGeographyMatchHelp')
+                }}
               </p>
-              <div class="mt-6 flex flex-col items-center gap-3 sm:flex-row">
+              <p
+                v-if="noFilesYet && canCreateGeography"
+                class="mt-2 text-sm text-gray-600 dark:text-gray-400"
+              >
+                {{ t('geography.empty.howToAdd') }}
+              </p>
+              <div
+                v-if="!noFilesYet || canCreateGeography"
+                class="mt-6 flex flex-col items-center gap-3 sm:flex-row"
+              >
                 <UButton
+                  v-if="!noFilesYet"
                   variant="link"
                   color="primary"
                   class="text-sm"
@@ -298,6 +317,23 @@ const filteredFiles = computed(() => {
 
   return filtered;
 });
+
+// A search or filter is active when it can hide files that exist: the same
+// three conditions filteredFiles applies above. Keep the two in step.
+const hasActiveFilters = computed(
+  () =>
+    !!searchQuery.value ||
+    (!!selectedCategory.value && selectedCategory.value !== 'all') ||
+    (!!selectedType.value && selectedType.value !== 'all')
+);
+
+// "No geography files yet" is only said when it is true: nothing is filtered
+// out and the server counted none. An empty list in any other case (a filter
+// or search with no hit, or a page past the end) stays a "no match", which
+// keeps the reset link as the way back.
+const noFilesYet = computed(
+  () => !hasActiveFilters.value && totalFiles.value === 0
+);
 
 // Methods
 const loadGeographyFiles = async () => {

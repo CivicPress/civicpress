@@ -250,9 +250,54 @@ transitions:
   archived: []                            # archived is final state
 ```
 
-A status that appears as a target anywhere in this map is **controlled**: moving
-a record into it is validated against the map and the role's `can_transition`,
-on every write path. A status that appears nowhere as a target is not.
+A status that appears as a target anywhere in this map is **controlled**. A
+write that moves a record into a controlled status **or into any public status**
+(`public: true` in `record_statuses_config`: `published`, `archived`, `expired`
+by default) is **gated**: it must be a transition the map and the role's
+`can_transition` allow, on every write path (create, PUT, draft save, publish,
+`POST /:id/status`). Otherwise the answer is `403 INVALID_STATUS_TRANSITION`.
+Gating public statuses even where no transition leads into them is fail-closed:
+a public status the map never reaches can be set by nobody, not by everybody. If
+the public-status list cannot be read, the shipped public set is used.
+
+Known gap (CLI): the gate is the API's. `civic publish <id>` (with or without
+`--target-status`), `civic create` and the CLI edit paths do not run it; they
+need a session token but any role holding one can publish at a public status.
+Tracked as follow-up: run the same check in the CLI, or move it into
+`RecordManager.publishDraft`.
+
+A status that is neither controlled nor public (`draft`, `pending_review`, … in
+the default schema) is not gated.
+
+`GET /api/v1/records/:id/transitions` lists exactly the gated moves the role may
+make from the record's status: the map's targets that the role's
+`can_transition` grants from that status (or via `any`). A role with no grant
+from a status is offered nothing, matching what the server accepts. The editor's
+Status field offers the record's saved status plus that list (a new record: its
+initial status only).
+
+Known limitation: for a published record with an unpublished draft, the list is
+judged from the PUBLISHED status (the publish view), while a draft save is
+judged from the draft's own status. When the two differ, the Status field can
+offer a move the draft save refuses (shown as a refusal toast, the field
+reverts) or leave out one it would accept. UX only; the server guard decides.
+
+**Publish.** Publishing lands the record at the requested status (or the draft's
+own status when none is given), gated the same way. The move is judged from the
+published record's status, or from the initial status for a first publish (the
+first entry of `statuses`; `draft` when the file has no usable `statuses` list,
+also for create and draft create). For a first publish with an explicit target,
+a valid move from the draft's own status is also accepted, since that is what
+`/transitions` lists — so `approved → published` publishes an approved draft
+without a `draft → published` edge.
+
+**No transition into a public status.** A `workflows.yml` whose map (or a record
+type's own map) has no edge into a public status other than `archived` leaves
+records unable to become public through the editor. The API logs a warning at
+startup, `civic doctor` reports it with the edges to add, and validating the
+file (`civic config:validate workflows`, the settings editor) returns it as a
+warning. Defaults are **not** merged into an instance's own file: adding edges
+or role grants on the operator's behalf would change its separation of duties.
 
 #### Roles
 
@@ -409,9 +454,24 @@ then keeps its own copy:
   status: every write that lands a record at `published` is checked against the
   graph and the role's `can_transition`. The chain ends on a public status
   instead of beside one. A status the graph never names (`pending_review`,
-  `under_review`, `rejected`, `expired` in the default schema) is still writable
-  directly, but a record in one of them cannot be published until the graph says
-  how — that is what "controlled" means.
+  `under_review`, `rejected` in the default schema) is still writable directly,
+  but a record in one of them cannot be published until the graph says how —
+  that is what "controlled" means.
+
+⚠️ Since 2026-12-29 every **public** status is gated too (see Transitions
+above). Two consequences:
+
+- An instance still on the pre-2026-09-30 file has no edge into `published`, so
+  nobody can publish there until one is added (`approved → published`, and
+  `draft → published` for roles that publish directly, each granted in
+  `can_transition`). If the file was never edited,
+  `civic config:reset workflows` replaces it with the shipped one; diff it
+  first. Restart the API afterwards — the workflow config is read once. Until
+  then any `records:edit` role could set Status = Published and publish without
+  review.
+- `expired` is public but the shipped map has no edge into it, so it can no
+  longer be set by hand. Add one (e.g. `published: [archived, expired]`, and the
+  grant) if your clerks mark records expired.
 
 ---
 

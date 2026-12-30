@@ -245,6 +245,15 @@ export function useRecordDetail(deps: UseRecordDetailDeps) {
     return userRole === 'admin' || userRole === 'clerk';
   });
 
+  // What the page calls the record, in its heading and at the end of its
+  // breadcrumb: the title. The ID stands in only for a record that has no
+  // title, and the word "Record" until a record is loaded.
+  const recordName = computed(() => {
+    const current = record.value;
+    const title = String(current?.title ?? '').trim();
+    return title || current?.id || t('records.record');
+  });
+
   const breadcrumbItems = computed(() => [
     {
       label: t('common.home'),
@@ -259,7 +268,7 @@ export function useRecordDetail(deps: UseRecordDetailDeps) {
       to: `/records/${type}`,
     },
     {
-      label: record.value?.id || t('records.record'),
+      label: recordName.value,
     },
   ]);
 
@@ -502,6 +511,7 @@ export function useRecordDetail(deps: UseRecordDetailDeps) {
     statusDisplay,
     statusHistory,
     canEditRecords,
+    recordName,
     breadcrumbItems,
     detailAccordionItems,
     additionalMetadata,

@@ -11,6 +11,12 @@ import { fileURLToPath } from 'url';
 import { existsSync } from 'fs';
 import { parse, stringify } from 'yaml';
 import { coreWarn } from '../utils/core-output.js';
+import {
+  computePublicReachability,
+  describeMissingPublicTransitions,
+  resolvePublicStatuses,
+  type WorkflowConfig,
+} from './workflow-config.js';
 
 export interface ConfigurationServiceOptions {
   dataPath?: string;
@@ -414,7 +420,7 @@ export class ConfigurationService {
   async validateConfiguration(
     configType: string,
     content?: string
-  ): Promise<{ valid: boolean; errors: string[] }> {
+  ): Promise<{ valid: boolean; errors: string[]; warnings: string[] }> {
     try {
       let config: ConfigurationContent;
 
@@ -430,6 +436,7 @@ export class ConfigurationService {
             errors: [
               `YAML syntax error: ${errorMessage(parseError) || String(parseError)}`,
             ],
+            warnings: [],
           };
         }
       } else {
@@ -438,6 +445,8 @@ export class ConfigurationService {
       }
 
       const errors: string[] = [];
+      // Valid but probably not what the operator meant; never blocks a save.
+      const warnings: string[] = [];
 
       // Basic validation - ensure required fields exist
       switch (configType) {
@@ -457,6 +466,18 @@ export class ConfigurationService {
           if (!config.statuses) errors.push('Status definitions are required');
           if (!config.transitions)
             errors.push('Status transitions are required');
+          // Every write into a public status is checked against this graph,
+          // so a graph with no edge into one leaves records unpublishable.
+          if (config.transitions) {
+            warnings.push(
+              ...describeMissingPublicTransitions(
+                computePublicReachability(
+                  config as unknown as Partial<WorkflowConfig>,
+                  resolvePublicStatuses()
+                )
+              )
+            );
+          }
           break;
 
         case 'hooks':
@@ -479,11 +500,13 @@ export class ConfigurationService {
       return {
         valid: errors.length === 0,
         errors,
+        warnings,
       };
     } catch (error) {
       return {
         valid: false,
         errors: [`Failed to validate configuration: ${error}`],
+        warnings: [],
       };
     }
   }

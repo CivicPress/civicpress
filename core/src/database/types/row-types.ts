@@ -123,6 +123,10 @@ export interface DraftRow extends SqlRow {
   last_draft_saved_at?: string;
   created_at?: string;
   updated_at?: string;
+  /** Incremented by every write; see DraftStore.saveDraft. */
+  version?: number;
+  /** Editor session that wrote the row last; never returned by the API. */
+  last_edit_session?: string | null;
 }
 
 export interface StorageFileRow extends SqlRow {

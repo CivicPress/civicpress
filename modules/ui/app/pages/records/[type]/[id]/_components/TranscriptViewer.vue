@@ -30,8 +30,8 @@ async function load() {
   cues.value = [];
   try {
     const authStore = useAuthStore();
-    // Public records UI: only attach a token if we have one — public A/V and its
-    // transcript are served via the storage public-folder bypass.
+    // Only attach a token if we have one: guests get the transcript once the
+    // session record is public (S4); staff reviewing a draft need the token.
     const headers: Record<string, string> = {};
     if (authStore.token) headers.Authorization = `Bearer ${authStore.token}`;
     const res = await fetch(resolveUrl(props.src), { headers });

@@ -142,6 +142,76 @@ describe('Schema migration ledger', () => {
     );
   });
 
+  // Bug 1 (2026-12-28): drafts gained `version` + `last_edit_session` for the
+  // stale-tab conflict check. A database created before that has neither; the
+  // next initialize() must add both, and existing drafts start at version 1.
+  it('upgrades an existing record_drafts: old rows get version 1 and no editor session', async () => {
+    // The table as every database created before the change has it.
+    await exec.execute('DROP TABLE record_drafts');
+    await exec.execute(
+      `CREATE TABLE record_drafts (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        type TEXT NOT NULL,
+        status TEXT DEFAULT 'draft',
+        workflow_state TEXT DEFAULT 'draft',
+        markdown_body TEXT,
+        metadata TEXT,
+        geography TEXT,
+        attached_files TEXT,
+        linked_records TEXT,
+        linked_geography_files TEXT,
+        author TEXT,
+        created_by TEXT,
+        last_draft_saved_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      )`
+    );
+    await exec.execute(
+      "INSERT INTO record_drafts (id, title, type, markdown_body, author, created_by) VALUES ('old-draft', 'Old draft', 'policy', 'kept as is', 'clerk', 'clerk')"
+    );
+    await exec.execute(
+      "DELETE FROM schema_migrations WHERE id IN ('record_drafts.version', 'record_drafts.last_edit_session')"
+    );
+
+    // Restart on that file: initialize() runs the migrations.
+    await dbService.close();
+    dbService = await makeService(tempDir);
+    exec = {
+      query: (sql, params) => dbService.query(sql, params),
+      execute: (sql, params) => dbService.execute(sql, params),
+    };
+
+    expect(
+      await exec.query(
+        'SELECT id, markdown_body, version, last_edit_session FROM record_drafts'
+      )
+    ).toEqual([
+      {
+        id: 'old-draft',
+        markdown_body: 'kept as is',
+        version: 1,
+        last_edit_session: null,
+      },
+    ]);
+    const ledger = await listAppliedMigrations(exec);
+    expect(ledger.find((r) => r.id === 'record_drafts.version')?.outcome).toBe(
+      'applied'
+    );
+    expect(
+      ledger.find((r) => r.id === 'record_drafts.last_edit_session')?.outcome
+    ).toBe('applied');
+    // Listed as column migrations, so the drift guard above also checks that a
+    // NEW database gets both columns from the CREATE TABLE.
+    expect(COLUMN_MIGRATION_IDS).toEqual(
+      expect.arrayContaining([
+        'record_drafts.version',
+        'record_drafts.last_edit_session',
+      ])
+    );
+  });
+
   // The heart of it: a migration that fails must stop initialization, not log
   // at debug and let the caller proceed against a schema it does not have.
   describe('a genuine failure propagates', () => {

@@ -43,6 +43,28 @@ export class RecordConflictError extends ConflictError {
 }
 
 /**
+ * A draft save was based on an outdated copy of the draft, so nothing was
+ * written (optimistic concurrency on `record_drafts.version`).
+ * `currentVersion` is the draft's version at the time of the refusal, or null
+ * when the draft no longer exists (published or deleted since it was loaded).
+ */
+export class DraftConflictError extends ConflictError {
+  override code = 'DRAFT_CONFLICT';
+  readonly currentVersion: number | null;
+
+  constructor(draftId: string, currentVersion: number | null) {
+    super(
+      currentVersion === null
+        ? `Draft '${draftId}' no longer exists`
+        : `Draft '${draftId}' has a newer saved version`,
+      draftId
+    );
+    this.currentVersion = currentVersion;
+    this.context = { resourceId: draftId, details: { currentVersion } };
+  }
+}
+
+/**
  * Template Domain Errors
  */
 

@@ -135,6 +135,29 @@ export interface BroadcastSession {
   updatedAt: string;
 }
 
+/** Record statuses a meeting is over in (the server refuses to record them). */
+export const FINAL_SESSION_STATUSES = ['archived', 'expired', 'rejected'];
+
+interface RecordableCandidate {
+  id: string;
+  title?: string;
+  type?: string;
+  status?: string;
+  metadata?: { capture?: { av_file?: string | null } } | null;
+}
+
+/**
+ * Can a recording be started into this session record? Not when it already
+ * has one (recording again would replace it) or its status is final — the
+ * same rules the server applies.
+ */
+export function isRecordable(record: RecordableCandidate): boolean {
+  return (
+    !record.metadata?.capture?.av_file &&
+    !FINAL_SESSION_STATUSES.includes(record.status || 'draft')
+  );
+}
+
 export function useBroadcastBox() {
   const { $civicApi } = useNuxtApp();
   const base = '/api/v1/broadcast-box';
@@ -193,6 +216,41 @@ export function useBroadcastBox() {
       session: res.session,
       civicpressSessionId: res.civicpressSessionId,
     };
+  }
+
+  /**
+   * Start recording into a session record that already exists — published,
+   * or a draft (the agenda written before the meeting). The server refuses a
+   * record that already has a recording or is being recorded.
+   */
+  async function startSessionOnRecord(body: {
+    deviceId: string;
+    civicpressSessionId: string;
+  }): Promise<BroadcastSession> {
+    const res = (await $civicApi(`${base}/sessions`, {
+      method: 'POST',
+      body,
+    })) as { success: boolean; session: BroadcastSession };
+    return res.session;
+  }
+
+  /**
+   * Session drafts that can be recorded into: no recording yet, status not
+   * final. Never throws: a list that cannot be read is empty.
+   */
+  async function listRecordableSessionDrafts(): Promise<
+    Array<{ id: string; title: string }>
+  > {
+    try {
+      const res = (await $civicApi('/api/v1/records/drafts', {
+        query: { type: 'session' },
+      })) as ApiResponse<{ drafts?: RecordableCandidate[] }>;
+      return (res?.data?.drafts ?? [])
+        .filter((d) => d.type === 'session' && isRecordable(d))
+        .map((d) => ({ id: d.id, title: d.title || d.id }));
+    } catch {
+      return [];
+    }
   }
 
   async function stopSession(id: string): Promise<BroadcastSession> {
@@ -347,6 +405,8 @@ export function useBroadcastBox() {
     listSessions,
     listSessionsForRecord,
     quickStartSession,
+    startSessionOnRecord,
+    listRecordableSessionDrafts,
     stopSession,
     setSessionVisibility,
     getRedactionStatus,

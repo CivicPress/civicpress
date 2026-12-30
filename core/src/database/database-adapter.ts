@@ -13,6 +13,7 @@ import { CORE_TABLE_STATEMENTS } from './schema/tables.js';
 import {
   runSimpleColumnMigrations,
   runAuditLogMigrations,
+  runDraftVersionMigrations,
   ensureRecordLocksWithoutFk,
   ensureWorkflowStateColumn,
   runUserSecurityMigrations,
@@ -225,6 +226,8 @@ export class SQLiteAdapter implements DatabaseAdapter {
     // Step 4: verbose workflow_state migrations for records + drafts
     await ensureWorkflowStateColumn(exec, 'records');
     await ensureWorkflowStateColumn(exec, 'record_drafts');
+    // Step 4b: draft version + last editor session (stale-save check)
+    await runDraftVersionMigrations(exec);
 
     // Step 5: user security migrations
     await runUserSecurityMigrations(exec);

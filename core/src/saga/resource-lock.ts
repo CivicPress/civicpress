@@ -68,6 +68,40 @@ export class ResourceLockManager {
     }
   }
 
+  /**
+   * Run `fn` holding an external lock on `resourceKey`, waiting for a current
+   * holder (bounded: `maxAttempts` × `retryMs`) and giving up loudly with the
+   * SagaLockError rather than running unlocked. Released however `fn` ends.
+   */
+  async withExternalLock<T>(
+    resourceKey: string,
+    holderPrefix: string,
+    fn: () => Promise<T>,
+    options: { maxAttempts?: number; retryMs?: number; ttlMs?: number } = {}
+  ): Promise<T> {
+    const { maxAttempts = 60, retryMs = 250, ttlMs = 30_000 } = options;
+    const holderId = `${holderPrefix}-${Date.now()}-${Math.random()
+      .toString(36)
+      .slice(2)}`;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await this.acquireExternalLock(resourceKey, holderId, ttlMs);
+        break;
+      } catch (error) {
+        if (error instanceof SagaLockError && attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, retryMs));
+          continue;
+        }
+        throw error;
+      }
+    }
+    try {
+      return await fn();
+    } finally {
+      await this.releaseExternalLock(resourceKey, holderId).catch(() => {});
+    }
+  }
+
   /** Release an external holder's lock and its saga_states stub. */
   async releaseExternalLock(
     resourceKey: string,

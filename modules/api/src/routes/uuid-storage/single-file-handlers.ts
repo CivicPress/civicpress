@@ -17,6 +17,17 @@ import {
 } from './handlers-common.js';
 import { auditFor, actorOf } from '../../utils/audit.js';
 
+/**
+ * Who may read a file depends on who asks (a reviewer sees a draft's files, a
+ * guest does not) and changes when its record's status changes. So no shared
+ * cache may store the response, and a browser must ask again each time:
+ * `private, no-cache` plus `Vary: Authorization`, on success and refusal.
+ */
+function noSharedCache(res: Response): void {
+  res.setHeader('Cache-Control', 'private, no-cache');
+  res.vary('Authorization');
+}
+
 export function registerSingleFileRoutes(router: Router): void {
   // POST /api/v1/storage/files - Upload file (unified endpoint)
   router.post(
@@ -164,6 +175,7 @@ export function registerSingleFileRoutes(router: Router): void {
         operation: 'get_file_info',
         file_id: req.params.id,
       });
+      noSharedCache(res);
 
       const errors = validationResult(req);
       if (!errors.isEmpty()) {
@@ -208,15 +220,25 @@ export function registerSingleFileRoutes(router: Router): void {
           }
         }
         const folderConfig = config.folders?.[fileInfo.folder];
-        // FA-STOR-002: same three-tier gate as download — /info leaks file
-        // metadata (name, size, path) so it must honor the private tier too —
-        // plus the published-record override, so a citizen reading a published
-        // record can resolve its attachments' names/sizes.
+        // FA-STOR-002 + S4: the SAME decision as the download. /info leaks
+        // file metadata (name, size, path, uploader), so it honors the private
+        // tier and refuses a file whose record is not public yet exactly as
+        // the download does; once the record is public a citizen can resolve
+        // its attachments' names and sizes.
         const access = await checkFileReadAccess(
-          folderConfig?.access,
+          { name: fileInfo.folder, access: folderConfig?.access },
           fileId,
           req
         );
+        if (access.notFound) {
+          return handleStorageError(
+            'get_file_info',
+            new Error(`File with ID '${fileId}' not found`),
+            req,
+            res,
+            404
+          );
+        }
         if (!access.ok) {
           res.status(access.status ?? 403).json({
             success: false,
@@ -263,6 +285,7 @@ export function registerSingleFileRoutes(router: Router): void {
         operation: 'download_file',
         file_id: req.params.id,
       });
+      noSharedCache(res);
 
       const errors = validationResult(req);
       if (!errors.isEmpty()) {
@@ -307,14 +330,25 @@ export function registerSingleFileRoutes(router: Router): void {
           }
         }
         const folderConfig = config.folders?.[fileInfo.folder];
-        // FA-STOR-002: three-tier gate (public / authenticated / private),
-        // widened only by the published-record override so that publishing a
-        // record makes its attachments citizen-readable.
+        // FA-STOR-002 + S4: three-tier gate (public / authenticated /
+        // private), with the record deciding first for the public and
+        // authenticated tiers: a file a non-public record owns is refused to
+        // guests (as a missing file), and making the record public opens it.
+        // Full, streamed and Range/206 responses all pass through here.
         const access = await checkFileReadAccess(
-          folderConfig?.access,
+          { name: fileInfo.folder, access: folderConfig?.access },
           fileId,
           req
         );
+        if (access.notFound) {
+          return handleStorageError(
+            'download_file',
+            new Error(`File with ID '${fileId}' not found`),
+            req,
+            res,
+            404
+          );
+        }
         if (!access.ok) {
           res.status(access.status ?? 403).json({
             success: false,

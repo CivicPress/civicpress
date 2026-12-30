@@ -402,10 +402,10 @@ export class DatabaseService {
     return this.records.getRecord(...args);
   }
 
-  async isFileReferencedByPublishedRecord(
-    ...args: Parameters<RecordStore['isFileReferencedByPublishedRecord']>
-  ): ReturnType<RecordStore['isFileReferencedByPublishedRecord']> {
-    return this.records.isFileReferencedByPublishedRecord(...args);
+  async fileRecordVisibility(
+    ...args: Parameters<RecordStore['fileRecordVisibility']>
+  ): ReturnType<RecordStore['fileRecordVisibility']> {
+    return this.records.fileRecordVisibility(...args);
   }
 
   async updateRecord(
@@ -478,6 +478,15 @@ export class DatabaseService {
     return this.drafts.updateDraft(...args);
   }
 
+  // createDraft/updateDraft stay Promise<void>: modules/realtime assigns this
+  // service to an interface with those signatures. The versioned write is a
+  // separate method.
+  async saveDraft(
+    ...args: Parameters<DraftStore['saveDraft']>
+  ): ReturnType<DraftStore['saveDraft']> {
+    return this.drafts.saveDraft(...args);
+  }
+
   async deleteDraft(
     ...args: Parameters<DraftStore['deleteDraft']>
   ): Promise<void> {
@@ -537,9 +546,13 @@ export class DatabaseService {
   }
 
   async getLock(recordId: string): Promise<RecordLockRow | null> {
-    // Clean up expired locks first
+    // Clean up expired locks first. ISO-to-ISO, as in acquireLock:
+    // CURRENT_TIMESTAMP ('YYYY-MM-DD HH:MM:SS') does not order against the
+    // stored toISOString() form, so an expired lock stayed "locked" until the
+    // UTC date changed.
     await this.adapter.execute(
-      'DELETE FROM record_locks WHERE expires_at < CURRENT_TIMESTAMP'
+      'DELETE FROM record_locks WHERE expires_at <= ?',
+      [new Date().toISOString()]
     );
 
     const rows = await this.adapter.query<RecordLockRow>(

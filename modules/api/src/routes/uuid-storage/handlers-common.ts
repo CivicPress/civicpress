@@ -4,7 +4,8 @@ import {
   StorageConfigManager,
   initializeStorageService,
 } from '@civicpress/storage';
-import { userCan } from '@civicpress/core';
+import { CentralConfigManager, userCan } from '@civicpress/core';
+import { canSeeUnpublished } from '../../services/records-service/visibility.js';
 import path from 'path';
 import os from 'os';
 import fs from 'fs';
@@ -21,6 +22,11 @@ export interface StorageAccessDecision {
   code?: string;
   message?: string;
   required?: string;
+  /**
+   * Refuse with the SAME response as a missing file, so the answer does not
+   * tell the caller that an unpublished record owns it.
+   */
+  notFound?: boolean;
 }
 
 /**
@@ -77,45 +83,137 @@ export async function checkFileAccess(
 }
 
 /**
+ * Folders whose files are site assets rather than record files: map icons,
+ * referenced by geography layers (GeographyMap), which are not records. A
+ * clerk who also drops such an icon into a draft must not take it off every
+ * public map until the draft is published, so the record lookup is skipped
+ * and the folder tier alone decides.
+ */
+const SITE_ASSET_FOLDERS: ReadonlySet<string> = new Set(['icons']);
+
+/**
+ * Folders that exist only to hold record artifacts: the BroadcastBox public
+ * video (`recordings`), the rendered transcript (`transcripts`), meeting
+ * materials (`sessions`) and editor attachments (`attachments`). Only staff
+ * upload there, and a file no record references yet — the moment between
+ * upload and link, a superseded transcript, a rejected redaction, an
+ * attachment taken off a draft — still holds unpublished record content.
+ *
+ * So a file there that no record references is served only to callers who
+ * may see unpublished records (`records:view_unpublished`), whatever the
+ * folder tier says: not to guests (even when an old storage.yml still marks
+ * the folder `public`) and not to a free self-registered `public` account
+ * whose storage:download satisfies the `authenticated` tier. The same set
+ * gates folder LISTING (listing-handlers.ts), which is what hands out the ids.
+ */
+export const RECORD_FILE_FOLDERS: ReadonlySet<string> = new Set([
+  'recordings',
+  'transcripts',
+  'sessions',
+  'attachments',
+]);
+
+/**
  * The read gate for a SINGLE file (download + `/info`), layered on top of
- * {@link checkFileAccess}: a file the folder tier would refuse is still served
- * when a PUBLISHED record references it.
+ * {@link checkFileAccess}.
  *
- * This is what lets an editor attachment be staff-only while its record is a
- * draft and public once the record goes live, without the bytes moving between
- * folders (which would mean provider-specific copy/delete and a window where a
- * half-moved attachment 404s).
+ * Maintainer decision S4 (2026-12-28): nothing that belongs to a record — the
+ * video, the transcript, the attachments, any other file — is reachable by
+ * guests before the record is public. "Public" is the record status list
+ * (CentralConfigManager.getPublicRecordStatuses(): published, archived and
+ * expired by default), the same list the record routes use. This replaces the
+ * earlier "A/V is public regardless" rule.
  *
- * Deliberately narrow, since it is the one path that can turn a deny into a
- * serve:
- *   - ONLY the `authenticated` tier is overridable. `private` (and any
- *     unrecognized level, which falls through to private) is never opened by
- *     publishing a record — `recordings_raw` holds unredacted closed-session
- *     A/V and attaching it to a published record must not expose it (FA-BB-002).
+ * So, for the `public` and `authenticated` tiers, the records index decides
+ * first (RecordStore.fileRecordVisibility):
+ *   - 'public' (a public record references the file) → served to everyone,
+ *     without the bytes moving between folders when the record goes live;
+ *   - 'unpublished' (only records that are not public yet reference it) →
+ *     served only to callers who may see unpublished records
+ *     (`records:view_unpublished`, as on the record routes) and whom the
+ *     folder tier admits. Everyone else — a guest, a bad token, a
+ *     self-registered `public` account — gets the same 404 as a missing file,
+ *     as the record routes answer for a draft, so the answer does not reveal
+ *     that an unpublished record owns the file;
+ *   - 'none' → the folder tier decides, except in a record-file folder
+ *     (RECORD_FILE_FOLDERS), where it is served only to callers with
+ *     `records:view_unpublished`: a guest gets the 401 of the authenticated
+ *     tier, a signed-in account without the permission the 404.
+ * This holds whatever an instance's storage.yml says about those folders.
+ *
+ * Deliberately narrow where it can turn a deny into a serve:
+ *   - `private` (and any unrecognized level, which falls through to private)
+ *     is never opened by publishing a record — `recordings_raw` holds
+ *     unredacted closed-session A/V and attaching it to a published record
+ *     must not expose it (FA-BB-002). The lookup is not even consulted.
  *   - NEVER used for folder listing: enumeration stays authenticated
  *     (FA-STOR-001), so this cannot become a way to walk a folder.
- *   - Fails CLOSED: if the lookup throws, the original deny stands.
+ *   - Fails CLOSED: if the lookup throws, nothing is served on its account —
+ *     503 where the folder tier would have served, the folder's own deny
+ *     otherwise.
  */
 export async function checkFileReadAccess(
-  folderAccess: string | undefined,
+  folder: { name: string; access: string | undefined },
   fileId: string,
   req: AuthenticatedRequest
 ): Promise<StorageAccessDecision> {
-  const decision = await checkFileAccess(folderAccess, req.user);
-  if (decision.ok) return decision;
-  if (folderAccess !== 'authenticated') return decision;
+  const tier = folder.access ?? 'private';
+  const user = req.user;
+  const decision = await checkFileAccess(tier, user);
 
-  const civicPress = req.context?.civicPress || req.civicPress;
+  if (tier !== 'public' && tier !== 'authenticated') return decision;
+  if (SITE_ASSET_FOLDERS.has(folder.name)) return decision;
+  // Staff who review drafts, admitted by the folder: no lookup needed.
+  if (decision.ok && (await canSeeUnpublished(user))) return decision;
+
+  let visibility: 'public' | 'unpublished' | 'none';
   try {
+    const civicPress = req.context?.civicPress || req.civicPress;
     const db = civicPress?.getDatabaseService?.();
-    if (await db?.isFileReferencedByPublishedRecord(fileId)) {
-      return { ok: true };
-    }
+    if (!db) throw new Error('records index unavailable');
+    visibility = await db.fileRecordVisibility(
+      fileId,
+      CentralConfigManager.getPublicRecordStatuses()
+    );
   } catch (error: unknown) {
-    // Fail closed — an unreachable index must not open a file up.
-    logApiError('published_attachment_check', error, req, { file_id: fileId });
+    // Fail closed — an unreachable index must not open a file up. Not a 401
+    // when the folder would have served: the caller did nothing wrong.
+    logApiError('file_record_visibility', error, req, { file_id: fileId });
+    return decision.ok
+      ? {
+          ok: false,
+          status: 503,
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'File access could not be checked; try again',
+        }
+      : decision;
   }
 
+  if (visibility === 'public') return { ok: true };
+  if (visibility === 'unpublished') {
+    // A reviewer the folder tier refused keeps that tier's own answer.
+    if (await canSeeUnpublished(user)) return decision;
+    return {
+      ok: false,
+      status: 404,
+      code: 'FILE_NOT_FOUND',
+      message: 'File not found',
+      notFound: true,
+    };
+  }
+  if (RECORD_FILE_FOLDERS.has(folder.name)) {
+    // Reviewers the folder admits returned above, before the lookup.
+    const signedIn = await checkFileAccess('authenticated', user);
+    if (!signedIn.ok) return signedIn;
+    if (!decision.ok) return decision;
+    return {
+      ok: false,
+      status: 404,
+      code: 'FILE_NOT_FOUND',
+      message: 'File not found',
+      notFound: true,
+    };
+  }
   return decision;
 }
 

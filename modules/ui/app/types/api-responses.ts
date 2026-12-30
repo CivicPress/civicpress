@@ -85,7 +85,12 @@ export interface RecordExportResponse {
 /** Lock state response from /records/:id/lock. */
 export interface RecordLockResponse {
   locked: boolean;
+  /** The caller holds this lock (GET and POST /records/:id/lock). */
+  heldByMe?: boolean;
+  /** Holder key: a user id as a string (older locks: a username). */
   lockedBy?: string | null;
+  /** Display name or username of the holder; never an email. */
+  lockedByName?: string | null;
   lockedAt?: string | null;
   expiresAt?: string | null;
 }

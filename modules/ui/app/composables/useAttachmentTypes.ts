@@ -1,3 +1,4 @@
+import { readonly, ref } from 'vue';
 import type { ApiResponse } from '~/utils/api-response';
 
 export const useAttachmentTypes = () => {

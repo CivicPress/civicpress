@@ -5,7 +5,11 @@ import type {
   RecordExportResponse,
 } from '~/types/api-responses';
 import type { useAutosave } from '~/composables/useAutosave';
-import type { useRecordLock } from '~/composables/useRecordLock';
+import {
+  useDraftSync,
+  statusTransitionRefusal,
+} from '~/composables/useDraftSync';
+import type { DraftSave, DraftSync } from '~/composables/useDraftSync';
 import {
   extractTitleFromMarkdown,
   stripFirstLineFromMarkdown,
@@ -70,7 +74,6 @@ export interface UseRecordEditorActionsDeps {
   isDraft: Ref<boolean>;
   hasUnpublishedChanges: Ref<boolean>;
   autosave: ReturnType<typeof useAutosave>;
-  lockComposable: () => ReturnType<typeof useRecordLock> | null;
   // Additional state shared with the SFC.
   autosaveStatus: Ref<'idle' | 'saving' | 'saved' | 'error'>;
   lastSaved: Ref<Date | null>;
@@ -82,6 +85,22 @@ export interface UseRecordEditorActionsDeps {
   // startAutosave is a thin wrapper around autosave.start() the SFC defines;
   // mirrored here to keep handler bodies byte-for-byte the same.
   startAutosave: () => void;
+  /**
+   * The draft version the editor's copy is based on (bug 1). Optional: without
+   * it, saves carry no version and behave as before.
+   */
+  draftSync?: DraftSync;
+  /**
+   * The status the server holds (S2). Optional: kept in step after a save
+   * when given.
+   */
+  savedStatus?: Ref<string>;
+  /**
+   * A save was refused with 403 INVALID_STATUS_TRANSITION: show the reason
+   * and put the Status field back. Optional: without it the refusal is a
+   * plain "Save failed".
+   */
+  revertRefusedStatus?: (reason: string) => void;
 }
 
 /**
@@ -107,6 +126,9 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
     startAutosave,
   } = deps;
 
+  const draftSync =
+    deps.draftSync ?? useDraftSync(form, { versioned: () => false });
+
   const toast = useToast();
   const $civicApi = useNuxtApp().$civicApi;
   const authStore = useAuthStore();
@@ -123,28 +145,19 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
       return;
     }
 
+    let save: DraftSave | null = null;
     try {
       if (props.isEditing && form.id) {
-        // Update existing draft
-        await $civicApi(`/api/v1/records/${form.id}/draft`, {
+        // Update existing draft (with the version this copy is based on)
+        save = draftSync.beginSave({ explicit: true })!;
+        const response = (await $civicApi(`/api/v1/records/${form.id}/draft`, {
           method: 'PUT',
-          body: {
-            title: form.title,
-            type: form.type,
-            status: form.status, // Legal status (stored in YAML + DB)
-            workflowState: form.workflowState, // Internal editorial status (DB-only, never in YAML)
-            markdownBody: prependTitleToMarkdown(form.title, form.markdownBody),
-            metadata: {
-              ...form.metadata,
-              tags: form.tags,
-              description: form.description,
-            },
-            geography: form.geography,
-            attachedFiles: form.attachedFiles,
-            linkedRecords: form.linkedRecords,
-            linkedGeographyFiles: form.linkedGeographyFiles,
-          },
-        });
+          body: save.body,
+        })) as ApiResponse<RecordResponse>;
+        save.done(response?.data);
+        if (deps.savedStatus && typeof save.body.status === 'string') {
+          deps.savedStatus.value = save.body.status;
+        }
       } else {
         // Create new draft
         const response = (await $civicApi('/api/v1/records', {
@@ -212,6 +225,9 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
             const data = refreshResponse.data;
             // Store current workflowState before updating (to preserve if API doesn't return it)
             const currentWorkflowState = form.workflowState;
+            // Only a form nobody changed during the save is in sync after the
+            // copy below; a change made meanwhile must still be autosaved.
+            const clean = draftSync.isClean();
 
             // Update isDraft based on response (record might have been published externally)
             isDraft.value = data.isDraft || false;
@@ -222,6 +238,7 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
             // Update form with the latest data from the server
             form.type = data.type;
             form.status = data.status; // Legal status (stored in YAML + DB)
+            if (deps.savedStatus && data.status) deps.savedStatus.value = data.status;
             // Preserve workflowState if API returns a valid value, otherwise keep current form value
             // This prevents resetting to 'draft' if the API returns null/undefined
             if (
@@ -241,6 +258,7 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
             form.markdownBody = extractedTitle
               ? stripFirstLineFromMarkdown(rawContent)
               : rawContent;
+            if (clean) draftSync.markSynced();
 
             // Update metadata for YAML display
             recordAuthor.value =
@@ -277,6 +295,23 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
         sidebarRef.value.refreshYaml();
       }
     } catch (err: unknown) {
+      // Refused: a newer version was saved elsewhere. The form is untouched;
+      // the notice above the editor offers the choices.
+      if (save?.conflicted(err) && draftSync.conflict.value) {
+        autosaveStatus.value = 'error';
+        toast.add({
+          title: t('records.editor.notSaved'),
+          description: t('records.editor.conflictUseNotice'),
+          color: 'warning',
+        });
+        return;
+      }
+      const refusal = statusTransitionRefusal(err);
+      if (refusal !== null && deps.revertRefusedStatus) {
+        deps.revertRefusedStatus(refusal);
+        autosaveStatus.value = 'idle';
+        return;
+      }
       toast.add({
         title: 'Save failed',
         description:
@@ -297,7 +332,19 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
       });
       return;
     }
+    // Publishing does not send the form and navigates away: with a conflict
+    // unresolved, the person's text would be dropped.
+    if (draftSync.conflict.value) {
+      toast.add({
+        title: t('records.editor.conflictPublishBlockedTitle'),
+        description: t('records.editor.conflictPublishBlocked'),
+        color: 'warning',
+      });
+      return;
+    }
 
+    // No autosave while the draft is being published.
+    draftSync.closing.value = true;
     try {
       const response = (await $civicApi(`/api/v1/records/${form.id}/publish`, {
         method: 'POST',
@@ -322,8 +369,11 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
 
         // Navigate to view page
         navigateTo(`/records/${form.type}/${form.id}`);
+      } else {
+        draftSync.closing.value = false;
       }
     } catch (err: unknown) {
+      draftSync.closing.value = false;
       toast.add({
         title: 'Publish failed',
         description:
@@ -345,10 +395,13 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
   const handleDeleteUnpublishedChanges = async () => {
     if (!form.id) return;
 
+    // No autosave while the draft is being deleted.
+    draftSync.closing.value = true;
     try {
       const response = (await $civicApi(`/api/v1/records/${form.id}/draft`, {
         method: 'DELETE',
       })) as ApiResponse<RecordResponse>;
+      if (!response?.success) draftSync.closing.value = false;
 
       if (response?.success) {
         toast.add({
@@ -362,6 +415,7 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
         navigateTo('/records/drafts');
       }
     } catch (err: unknown) {
+      draftSync.closing.value = false;
       const errorMessage =
         (err instanceof Error ? err.message : '') ||
         t('records.editor.failedToDeleteUnpublishedChanges');
@@ -393,6 +447,8 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
         });
 
         form.status = 'draft';
+        // The Status field's options are built from the saved status.
+        if (deps.savedStatus) deps.savedStatus.value = 'draft';
         isDraft.value = true;
 
         // Start autosave after unpublishing (now it's a draft)
@@ -409,6 +465,7 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
             if (refreshResponse?.success && refreshResponse?.data) {
               const data = refreshResponse.data;
               form.status = data.status;
+              if (deps.savedStatus && data.status) deps.savedStatus.value = data.status;
               emit('saved', data);
             }
           } catch (err) {
@@ -447,6 +504,7 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
         });
 
         form.status = 'archived';
+        if (deps.savedStatus) deps.savedStatus.value = 'archived';
 
         // Refresh record data
         if (props.isEditing && form.id) {
@@ -457,6 +515,7 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
             if (refreshResponse?.success && refreshResponse?.data) {
               const data = refreshResponse.data;
               form.status = data.status;
+              if (deps.savedStatus && data.status) deps.savedStatus.value = data.status;
               emit('saved', data);
             }
           } catch (err) {

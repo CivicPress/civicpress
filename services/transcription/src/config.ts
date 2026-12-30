@@ -2,8 +2,8 @@
  * Transcription service configuration (BroadcastBox W2).
  *
  * The optional worker is launched by `civic start` ONLY when `enabled` and the
- * selected engine reports `available()` (graceful degradation — the A/V is
- * public regardless). This block is the contract the launcher + the engine
+ * selected engine reports `available()` (graceful degradation — the
+ * recording is unaffected). This block is the contract the launcher + the engine
  * factory read; it is intentionally small for the transcript-only MVP.
  *
  * Example `data/.civic/config.yml`:

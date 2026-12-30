@@ -51,6 +51,12 @@ const updateURL = () => {
     pageSize: pageSize.value,
     sort: sort.value,
   });
+  // The route changes a moment after this call (the router waits for the
+  // browser to paint), and the watcher below then sees a new query. Mark it as
+  // ours: it says what the page already holds, so there is nothing to restore.
+  // Restoring it put the text of that moment back over what had been typed
+  // since.
+  initialQuery.value = JSON.stringify(query);
   navigateTo({ query }, { replace: true });
 };
 
@@ -88,6 +94,18 @@ const restoreFromURL = () => {
 
 // Handle search query changes (for suggestions only, doesn't trigger search)
 const handleSearch = (query: string) => {
+  // The first character makes this a search, and a search is sorted by
+  // relevance unless the reader chose another order. Choose it here, quietly,
+  // as restoreFromURL and handleSearchSubmit do. Left to RecordSearch, the
+  // switch comes back as a sortChange event — the event for a sort the reader
+  // picked — and the page answered a keystroke by going to page 1, writing the
+  // unfinished text to the URL and loading the list (or searching) again.
+  // RecordSearch has nothing left to announce because it is told the sort
+  // before it is told that a search has begun: `sort` comes before
+  // `is-searching`, in the template below and among its own props.
+  if (query && !searchQuery.value && sort.value === 'created_desc') {
+    sort.value = 'relevance';
+  }
   // Only update local state, don't trigger actual search
   // This is used for suggestions display while typing
   searchQuery.value = query;
@@ -98,6 +116,9 @@ const handleSearch = (query: string) => {
 const handleSearchSubmit = (query: string) => {
   searchQuery.value = query;
   filters.value.search = query;
+  // A plain list cannot be sorted by relevance (the server answers 400), so
+  // an empty search goes back to the list's own order, in the URL too.
+  if (!query?.trim() && sort.value === 'relevance') sort.value = 'created_desc';
   page.value = 1; // Reset to page 1 for new search
   updateURL();
 
@@ -206,14 +227,12 @@ const resetFilters = async () => {
     statuses: [],
   };
   page.value = 1; // Reset to page 1 when filters are reset
+  if (sort.value === 'relevance') sort.value = 'created_desc';
   filtersResetKey.value += 1;
   updateURL();
-  // Sanitize sort: relevance is only valid for search, not for records listing
-  const sanitizedSort =
-    sort.value === 'relevance' ? 'created_desc' : sort.value;
   await recordsStore.loadPage(1, {
     type,
-    sort: sanitizedSort,
+    sort: sort.value,
   });
   await ensureBylawHierarchyLoaded();
 };
@@ -306,9 +325,14 @@ const loadRecordsFromState = async () => {
 };
 
 // Scroll to top helper - scrolls the scrollable pane inside the dashboard panel
+// The pending scroll is dropped when the page goes away: a reader who has left
+// must not be scrolled, and the timer must not outlive the page's DOM.
+let scrollTimer: ReturnType<typeof setTimeout> | undefined;
+onUnmounted(() => clearTimeout(scrollTimer));
 const scrollToTop = () => {
   // Use a small delay to ensure DOM updates are complete before scrolling
-  setTimeout(() => {
+  clearTimeout(scrollTimer);
+  scrollTimer = setTimeout(() => {
     // Find the scrollable container (the div with overflow-y-auto inside dashboard panel)
     const dashboardPanel = document.querySelector('[id^="dashboard-panel"]');
     if (dashboardPanel) {
@@ -374,7 +398,9 @@ const handlePageSizeChange = async (newPageSize: number) => {
   }
 };
 
-// Track initial query to detect actual changes
+// The query the page state is in step with: the one it was last restored
+// from, or the one updateURL last wrote. A route change to anything else came
+// from outside the page (a link, back/forward).
 const initialQuery = ref<string | null>(null);
 const isInitialMount = ref(true);
 const isLoading = ref(false); // Guard to prevent duplicate loads

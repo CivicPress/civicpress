@@ -785,7 +785,8 @@ export function createStorageConfig(config: TestConfig) {
       },
       sessions: {
         path: 'sessions',
-        access: 'public',
+        // Matches the shipped default since S4 (2026-12-28).
+        access: 'authenticated',
         allowed_types: ['mp4', 'webm', 'mp3', 'wav', 'pdf', 'md'],
         max_size: '100MB',
         description: 'Session files for testing',
@@ -844,6 +845,18 @@ export function createOrgConfig(config: TestConfig) {
   writeFileSync(join(config.civicDir, 'org-config.yml'), yaml.dump(orgConfig));
 }
 
+/**
+ * The workflows.yml `civic init` shipped until 2026-09-30 (`git show
+ * d3f4fcdb^:core/src/defaults/workflows.yml`), kept verbatim. Shared with the
+ * core and CLI tests so all three judge the same file.
+ */
+export const LEGACY_WORKFLOWS_YML = join(
+  process.cwd(),
+  'tests',
+  'fixtures',
+  'legacy-workflows-2026-09.yml'
+);
+
 export function createWorkflowConfig(config: TestConfig) {
   const workflowConfig = {
     statuses: [
@@ -854,11 +867,17 @@ export function createWorkflowConfig(config: TestConfig) {
       'published',
       'archived',
     ],
+    // `published` is a transition target, as in the shipped workflows.yml
+    // (draft -> published, approved -> published): every write into a public
+    // status is gated, so without these edges nothing here could publish. For
+    // the pre-2026-09-30 shape with no edge into `published`, see
+    // LEGACY_WORKFLOWS_YML and `createAPITestContext({ legacyWorkflow })`.
     transitions: {
-      draft: ['proposed'],
+      draft: ['proposed', 'published'],
       proposed: ['reviewed', 'archived'],
       reviewed: ['approved', 'archived'],
-      approved: ['archived'],
+      approved: ['published', 'archived'],
+      published: ['archived'],
       archived: [],
     },
     roles: {
@@ -867,7 +886,8 @@ export function createWorkflowConfig(config: TestConfig) {
         can_edit: ['bylaw', 'policy', 'resolution'],
         can_delete: ['bylaw', 'policy', 'resolution'],
         can_transition: {
-          draft: ['proposed'],
+          draft: ['proposed', 'published'],
+          approved: ['published'],
           any: ['archived'],
         },
       },
@@ -875,7 +895,7 @@ export function createWorkflowConfig(config: TestConfig) {
         can_create: ['bylaw', 'policy', 'resolution'],
         can_edit: ['bylaw', 'policy', 'resolution'],
         can_transition: {
-          draft: ['proposed'],
+          draft: ['proposed', 'published'],
           any: ['archived'],
         },
       },
@@ -884,7 +904,7 @@ export function createWorkflowConfig(config: TestConfig) {
         can_edit: ['bylaw', 'policy', 'resolution'],
         can_delete: ['bylaw', 'policy', 'resolution'],
         can_transition: {
-          draft: ['proposed'],
+          draft: ['proposed', 'published'],
           any: ['archived'],
         },
       },
@@ -1493,6 +1513,14 @@ export async function createAPITestContext(
      * green for months — nothing exercised the files an instance is born with.
      */
     shippedDefaults?: boolean;
+    /**
+     * Run this instance on the workflows.yml shipped before 2026-09-30
+     * (LEGACY_WORKFLOWS_YML): no `published` status and no transition into
+     * any public status except `archived`. Instances born then still run it.
+     */
+    legacyWorkflow?: boolean;
+    /** Raw `workflows.yml` content for this instance (wins over the others). */
+    workflowsYml?: string;
     /** Extra `.civicrc` fields for this instance (e.g. `auth.registration`). */
     civicrc?: Record<string, unknown>;
   } = {}
@@ -1516,6 +1544,15 @@ export async function createAPITestContext(
         readFileSync(join(defaultsDir, file), 'utf-8')
       );
     }
+  }
+  if (options.legacyWorkflow) {
+    writeFileSync(
+      join(config.civicDir, 'workflows.yml'),
+      readFileSync(LEGACY_WORKFLOWS_YML, 'utf-8')
+    );
+  }
+  if (options.workflowsYml !== undefined) {
+    writeFileSync(join(config.civicDir, 'workflows.yml'), options.workflowsYml);
   }
   const port = getRandomPort();
 

@@ -11,12 +11,44 @@
 import { DatabaseAdapter, SqlParam } from '../database-adapter.js';
 import { errorMessage, errorStack } from '../../utils/error-narrow.js';
 import { Logger } from '../../utils/logger.js';
+import { DraftConflictError } from '../../errors/domain-errors.js';
 import type {
   DraftRow,
   TableInfoRow,
   SqliteMasterNameRow,
   TotalRow,
 } from '../types/row-types.js';
+
+/**
+ * The version a NEW draft row starts at. Time-based rather than 1, so a draft
+ * that is published or deleted and later re-created under the same id never
+ * hands out a number an old tab may still hold: each save adds 1, and the
+ * clock moves 1000 per millisecond. Rows that existed before the column did
+ * start at 1 (the column default).
+ */
+export const newDraftVersion = (): number => Date.now() * 1000;
+
+/** Columns DraftStore.saveDraft / updateDraft may write. */
+type DraftUpdateFields = {
+  title?: string;
+  type?: string;
+  status?: string;
+  workflow_state?: string;
+  markdown_body?: string;
+  metadata?: string;
+  geography?: string;
+  attached_files?: string;
+  linked_records?: string;
+  linked_geography_files?: string;
+};
+
+/** Optional compare-and-set condition for DraftStore.saveDraft. */
+export interface DraftSaveGuard {
+  /** Write only if the row still has this version (or `editSession` wrote it last). */
+  expectedVersion?: number;
+  /** Opaque id of the editor making the save; recorded as `last_edit_session`. */
+  editSession?: string;
+}
 
 export class DraftStore {
   private adapter: DatabaseAdapter;
@@ -42,7 +74,14 @@ export class DraftStore {
     linked_geography_files?: string | null;
     author: string;
     created_by: string;
+    /** Defaults to newDraftVersion(); given only to restore a row as it was. */
+    version?: number;
+    /** Editor session creating the row, if any. */
+    last_edit_session?: string | null;
   }): Promise<void> {
+    const version = draftData.version ?? newDraftVersion();
+    const lastEditSession = draftData.last_edit_session ?? null;
+
     // Track if we had to add the column - if so, we may need to UPDATE after INSERT
     let columnAdded = false;
 
@@ -108,7 +147,7 @@ export class DraftStore {
     // Attempt INSERT with workflow_state column
     try {
       await this.adapter.execute(
-        'INSERT INTO record_drafts (id, title, type, status, workflow_state, markdown_body, metadata, geography, attached_files, linked_records, linked_geography_files, author, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO record_drafts (id, title, type, status, workflow_state, markdown_body, metadata, geography, attached_files, linked_records, linked_geography_files, author, created_by, version, last_edit_session) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
           draftData.id,
           draftData.title,
@@ -123,6 +162,8 @@ export class DraftStore {
           draftData.linked_geography_files || null,
           draftData.author,
           draftData.created_by,
+          version,
+          lastEditSession,
         ]
       );
     } catch (error: unknown) {
@@ -143,7 +184,7 @@ export class DraftStore {
           );
           // Retry INSERT
           await this.adapter.execute(
-            'INSERT INTO record_drafts (id, title, type, status, workflow_state, markdown_body, metadata, geography, attached_files, linked_records, linked_geography_files, author, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            'INSERT INTO record_drafts (id, title, type, status, workflow_state, markdown_body, metadata, geography, attached_files, linked_records, linked_geography_files, author, created_by, version, last_edit_session) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             [
               draftData.id,
               draftData.title,
@@ -158,6 +199,8 @@ export class DraftStore {
               draftData.linked_geography_files || null,
               draftData.author,
               draftData.created_by,
+              version,
+              lastEditSession,
             ]
           );
           this.logger.info(
@@ -387,21 +430,37 @@ export class DraftStore {
     };
   }
 
-  async updateDraft(
+  /**
+   * Unconditional write, as every caller without a version uses it (the
+   * collaborative snapshot writer, the CLI, scripts). It still bumps the
+   * version, so editors that do check it learn about this write.
+   */
+  async updateDraft(id: string, updates: DraftUpdateFields): Promise<void> {
+    await this.saveDraft(id, updates);
+  }
+
+  /**
+   * Write draft fields; with `guard.expectedVersion`, as a compare-and-set.
+   *
+   * Every write increments `version` and sets `last_edit_session` to
+   * `guard.editSession` (NULL when absent) in the same statement. A guarded
+   * write is applied only if the row still has `expectedVersion`, or if
+   * `editSession` wrote it last: an editor never conflicts with its own
+   * previous save (a retry whose reply was lost, overlapping saves of one
+   * tab). That is sound because every write replaces `last_edit_session`, so
+   * while it still names this editor nobody else has written since. Check and
+   * write are one UPDATE, so two saves racing on the same base cannot both win.
+   *
+   * Returns the version THIS write produced. Returns null when nothing was
+   * written without a guard (no fields given, or no such row — a silent no-op,
+   * as before). A guarded write that matches no row writes nothing and throws
+   * DraftConflictError (currentVersion null when the draft no longer exists).
+   */
+  async saveDraft(
     id: string,
-    updates: {
-      title?: string;
-      type?: string;
-      status?: string;
-      workflow_state?: string;
-      markdown_body?: string;
-      metadata?: string;
-      geography?: string;
-      attached_files?: string;
-      linked_records?: string;
-      linked_geography_files?: string;
-    }
-  ): Promise<void> {
+    updates: DraftUpdateFields,
+    guard: DraftSaveGuard = {}
+  ): Promise<number | null> {
     // Ensure workflow_state column exists before updating
     if (updates.workflow_state !== undefined) {
       try {
@@ -473,16 +532,29 @@ export class DraftStore {
     }
 
     if (fields.length === 0) {
-      return; // No updates to perform
+      return null; // No updates to perform
     }
 
     // Always update last_draft_saved_at and updated_at
     fields.push('last_draft_saved_at = CURRENT_TIMESTAMP');
     fields.push('updated_at = CURRENT_TIMESTAMP');
+    fields.push('version = version + 1');
+    fields.push('last_edit_session = ?');
+    values.push(guard.editSession ?? null);
 
-    values.push(id);
+    let where = 'id = ?';
+    const whereValues: SqlParam[] = [id];
+    if (guard.expectedVersion !== undefined) {
+      if (guard.editSession !== undefined) {
+        where += ' AND (version = ? OR last_edit_session = ?)';
+        whereValues.push(guard.expectedVersion, guard.editSession);
+      } else {
+        where += ' AND version = ?';
+        whereValues.push(guard.expectedVersion);
+      }
+    }
 
-    const sql = `UPDATE record_drafts SET ${fields.join(', ')} WHERE id = ?`;
+    const sql = `UPDATE record_drafts SET ${fields.join(', ')} WHERE ${where} RETURNING version`;
 
     // Debug logging for workflow_state updates
     if (updates.workflow_state !== undefined) {
@@ -491,11 +563,30 @@ export class DraftStore {
         workflow_state: updates.workflow_state,
         sql,
         fields,
-        values: values.map((v, i) => (i === values.length - 1 ? '[id]' : v)),
+        // the last SET value is the editor session; keep it out of the log
+        values: values.map((v, i) =>
+          i === values.length - 1 && v !== null ? '[session]' : v
+        ),
       });
     }
 
-    await this.adapter.execute(sql, values);
+    // RETURNING needs SQLite >= 3.35 (the bundled sqlite3 has 3.44); query()
+    // is what hands back the rows it returns.
+    const written = await this.adapter.query<{ version: number }>(sql, [
+      ...values,
+      ...whereValues,
+    ]);
+    if (written.length > 0) {
+      return written[0].version;
+    }
+    if (guard.expectedVersion === undefined) {
+      return null;
+    }
+    const current = await this.adapter.query<{ version: number }>(
+      'SELECT version FROM record_drafts WHERE id = ?',
+      [id]
+    );
+    throw new DraftConflictError(id, current[0]?.version ?? null);
   }
 
   async deleteDraft(id: string): Promise<void> {

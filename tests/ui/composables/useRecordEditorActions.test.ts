@@ -38,7 +38,6 @@ function makeDeps(
     isDraft,
     hasUnpublishedChanges: ref(false),
     autosave,
-    lockComposable: () => null,
     autosaveStatus: ref('idle'),
     lastSaved: ref(null),
     recordAuthor: ref(''),
@@ -148,5 +147,73 @@ describe('useRecordEditorActions', () => {
     handleDelete();
 
     expect(emit).toHaveBeenCalledWith('delete', 'r9');
+  });
+});
+
+describe('useRecordEditorActions: unpublish/archive move the saved status', () => {
+  // The Status field's options come from savedStatus (useRecordSidebar):
+  // left at the old value, it offered transitions from a status the record
+  // no longer has, and not necessarily the status now in the field.
+  it('handleUnpublish sets savedStatus from the refreshed record', async () => {
+    civicApiMock.mockImplementation((url: string) =>
+      url.includes('?edit=true')
+        ? Promise.resolve({ success: true, data: { status: 'draft' } })
+        : Promise.resolve({ success: true })
+    );
+    const { deps } = makeDeps(
+      { id: 'r1', type: 'bylaw', status: 'published' },
+      { isEditing: true }
+    );
+    const savedStatus = ref('published');
+    const { handleUnpublish } = useRecordEditorActions({
+      ...deps,
+      savedStatus,
+    } as any);
+
+    await handleUnpublish();
+
+    expect(savedStatus.value).toBe('draft');
+  });
+
+  it('handleUnpublish sets savedStatus even when the refresh fails', async () => {
+    civicApiMock.mockImplementation((url: string) =>
+      url.includes('?edit=true')
+        ? Promise.reject(new Error('offline'))
+        : Promise.resolve({ success: true })
+    );
+    const { deps } = makeDeps(
+      { id: 'r1', type: 'bylaw', status: 'published' },
+      { isEditing: true }
+    );
+    const savedStatus = ref('published');
+    const { handleUnpublish } = useRecordEditorActions({
+      ...deps,
+      savedStatus,
+    } as any);
+
+    await handleUnpublish();
+
+    expect(savedStatus.value).toBe('draft');
+  });
+
+  it('handleArchive sets savedStatus to the stored status', async () => {
+    civicApiMock.mockImplementation((url: string, opts?: { method?: string }) =>
+      opts?.method === 'PUT'
+        ? Promise.resolve({ success: true })
+        : Promise.resolve({ success: true, data: { status: 'archived' } })
+    );
+    const { deps } = makeDeps(
+      { id: 'r1', type: 'bylaw', status: 'published' },
+      { isEditing: true }
+    );
+    const savedStatus = ref('published');
+    const { handleArchive } = useRecordEditorActions({
+      ...deps,
+      savedStatus,
+    } as any);
+
+    await handleArchive();
+
+    expect(savedStatus.value).toBe('archived');
   });
 });

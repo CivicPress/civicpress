@@ -5,9 +5,14 @@ import {
   roleChecks,
 } from '../utils/role-status.js';
 import {
+  collectPublicRecordFolders,
   collectStoragePathConflict,
   storageChecks,
 } from '../utils/storage-status.js';
+import {
+  collectWorkflowStatus,
+  workflowChecks,
+} from '../utils/workflow-status.js';
 
 /**
  * `civic doctor` — an environment preflight. Answers "will this instance run,
@@ -29,15 +34,21 @@ export function registerDoctorCommand(cli: CAC) {
         ? await collectClerkRecordingStatus().catch(() => null)
         : null;
       let storageConflict: string | null = null;
+      let publicRecordFolders: string | null = null;
       try {
         storageConflict = collectStoragePathConflict();
+        publicRecordFolders = collectPublicRecordFolders();
       } catch {
         // An unreadable storage.yml is reported by the storage module itself.
       }
+      // An unreadable workflows.yml is the API's to report; never let it
+      // break the preflight.
+      const workflow = await collectWorkflowStatus().catch(() => null);
       const checks = [
         ...toChecks(status),
         ...roleChecks(status.broadcastBox, clerk),
-        ...storageChecks(storageConflict),
+        ...storageChecks(storageConflict, publicRecordFolders),
+        ...workflowChecks(workflow),
       ];
       const failed = checks.filter((c) => c.status === 'fail');
       const warned = checks.filter((c) => c.status === 'warn');

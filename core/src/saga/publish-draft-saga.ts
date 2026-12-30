@@ -21,6 +21,12 @@ import { RecordSchemaValidator } from '../records/record-schema-validator.js';
 import { ensureDirectoryForRecordPath } from '../utils/record-paths.js';
 import { parseFrontmatter } from '../utils/frontmatter.js';
 import { RecordValidationError } from '../errors/domain-errors.js';
+import {
+  keepServerOwnedFields,
+  serverOwnedFieldsLockKey,
+  stripServerOwnedFields,
+} from '../records/server-owned-fields.js';
+import { ResourceLockManager } from './resource-lock.js';
 
 /**
  * Context for PublishDraft saga
@@ -65,120 +71,14 @@ class MoveToRecordsStep extends BaseSagaStep<PublishDraftContext, RecordData> {
     this.logStep('start', context);
 
     try {
-      // Get draft
-      const draft = await this.db.getDraft(context.draftId);
-      if (!draft) {
-        throw new Error(`Draft not found: ${context.draftId}`);
-      }
-
-      context.draft = draft;
-
-      // Use target status or draft's current status (schema default: 'draft')
-      const finalStatus = context.targetStatus || draft.status || 'draft';
-
-      // Check if record already exists
-      const existingRecord = await this.db.getRecord(context.draftId);
-      context.recordExisted = !!existingRecord;
-
-      let record: RecordData;
-
-      if (existingRecord) {
-        // Record exists: UPDATE it
-        // We need to update the DB without calling updateRecordFile (saga handles file separately)
-        // So we'll update the DB directly
-        const updatedRecord: RecordData = {
-          ...existingRecord,
-          author: existingRecord.author || draft.author || '',
-          created_at: existingRecord.created_at || new Date().toISOString(),
-          title: draft.title,
-          content: draft.markdown_body,
-          status: finalStatus,
-          workflowState: null, // Clear editorial state (published records have no workflowState)
-          updated_at: new Date().toISOString(),
-          metadata: draft.metadata ? JSON.parse(draft.metadata) : {},
-          geography: draft.geography ? JSON.parse(draft.geography) : undefined,
-          attachedFiles: draft.attached_files
-            ? JSON.parse(draft.attached_files)
-            : undefined,
-          linkedRecords: draft.linked_records
-            ? JSON.parse(draft.linked_records)
-            : undefined,
-          linkedGeographyFiles: draft.linked_geography_files
-            ? JSON.parse(draft.linked_geography_files)
-            : undefined,
-        };
-
-        // Ensure path is set (use existing path or generate new one)
-        if (!updatedRecord.path) {
-          const { buildRecordRelativePath } =
-            await import('../utils/record-paths.js');
-          updatedRecord.path = buildRecordRelativePath(
-            updatedRecord.type,
-            updatedRecord.id,
-            updatedRecord.created_at
-          );
-        }
-
-        // Update in database directly (without file operations)
-        const dbUpdates: Record<string, unknown> = {
-          title: updatedRecord.title,
-          content: updatedRecord.content,
-          status: updatedRecord.status,
-          workflow_state: null, // Clear editorial state
-          updated_at: updatedRecord.updated_at,
-          geography: updatedRecord.geography
-            ? JSON.stringify(updatedRecord.geography)
-            : undefined,
-          attached_files: updatedRecord.attachedFiles
-            ? JSON.stringify(updatedRecord.attachedFiles)
-            : undefined,
-          linked_records: updatedRecord.linkedRecords
-            ? JSON.stringify(updatedRecord.linkedRecords)
-            : undefined,
-          linked_geography_files: updatedRecord.linkedGeographyFiles
-            ? JSON.stringify(updatedRecord.linkedGeographyFiles)
-            : undefined,
-          metadata: JSON.stringify({
-            ...updatedRecord.metadata,
-            ...(updatedRecord.authors && { authors: updatedRecord.authors }),
-            ...(updatedRecord.source && { source: updatedRecord.source }),
-          }),
-        };
-
-        await this.db.updateRecord(context.draftId, dbUpdates);
-
-        record = updatedRecord;
-      } else {
-        // Record doesn't exist: CREATE it
-        const createRequest: CreateRecordRequest = {
-          title: draft.title,
-          type: draft.type,
-          content: draft.markdown_body,
-          metadata: draft.metadata ? JSON.parse(draft.metadata) : {},
-          geography: draft.geography ? JSON.parse(draft.geography) : undefined,
-          attachedFiles: draft.attached_files
-            ? JSON.parse(draft.attached_files)
-            : undefined,
-          linkedRecords: draft.linked_records
-            ? JSON.parse(draft.linked_records)
-            : undefined,
-          linkedGeographyFiles: draft.linked_geography_files
-            ? JSON.parse(draft.linked_geography_files)
-            : undefined,
-          status: finalStatus,
-          workflowState: null, // Clear editorial state (published records have no workflowState)
-          createdAt: draft.created_at,
-          updatedAt: new Date().toISOString(),
-          skipFileGeneration: true, // Saga will handle file creation separately
-        };
-
-        record = await this.recordManager.createRecordWithId(
-          context.draftId,
-          createRequest,
-          context.user
-        );
-      }
-
+      // Read the record and write it under the lock its server-owned fields'
+      // writers take (mergeCapture), so a capture write cannot land between
+      // the read and the write and be overwritten by this stale snapshot.
+      const record = await new ResourceLockManager(this.db).withExternalLock(
+        serverOwnedFieldsLockKey(context.draftId),
+        'publish-draft',
+        () => this.moveToRecords(context)
+      );
       context.record = record;
       this.logStep('complete', context, record);
 
@@ -187,6 +87,146 @@ class MoveToRecordsStep extends BaseSagaStep<PublishDraftContext, RecordData> {
       this.logStep('fail', context, undefined, error as Error);
       throw error;
     }
+  }
+
+  private async moveToRecords(
+    context: PublishDraftContext
+  ): Promise<RecordData> {
+    // Get draft
+    const draft = await this.db.getDraft(context.draftId);
+    if (!draft) {
+      throw new Error(`Draft not found: ${context.draftId}`);
+    }
+
+    context.draft = draft;
+
+    // Use target status or draft's current status (schema default: 'draft')
+    const finalStatus = context.targetStatus || draft.status || 'draft';
+
+    // Check if record already exists
+    const existingRecord = await this.db.getRecord(context.draftId);
+    context.recordExisted = !!existingRecord;
+
+    let record: RecordData;
+
+    if (existingRecord) {
+      // Record exists: UPDATE it
+      // We need to update the DB without calling updateRecordFile (saga handles file separately)
+      // So we'll update the DB directly
+      //
+      // The draft replaces the record's metadata and attachments, EXCEPT
+      // what the server wrote onto the record (BroadcastBox capture and
+      // recording, transcript, document number) and the draft minutes the
+      // draft does not hold: the draft was taken before those writes or
+      // never loaded them. See server-owned-fields.
+      const kept = keepServerOwnedFields(
+        {
+          metadata: existingRecord.metadata,
+          attachedFiles: existingRecord.attached_files,
+        },
+        {
+          metadata: draft.metadata ? JSON.parse(draft.metadata) : {},
+          attachedFiles: draft.attached_files
+            ? JSON.parse(draft.attached_files)
+            : undefined,
+        }
+      );
+      const updatedRecord: RecordData = {
+        ...existingRecord,
+        author: existingRecord.author || draft.author || '',
+        created_at: existingRecord.created_at || new Date().toISOString(),
+        title: draft.title,
+        content: draft.markdown_body,
+        status: finalStatus,
+        workflowState: null, // Clear editorial state (published records have no workflowState)
+        updated_at: new Date().toISOString(),
+        metadata: kept.metadata,
+        geography: draft.geography ? JSON.parse(draft.geography) : undefined,
+        attachedFiles: kept.attachedFiles as RecordData['attachedFiles'],
+        linkedRecords: draft.linked_records
+          ? JSON.parse(draft.linked_records)
+          : undefined,
+        linkedGeographyFiles: draft.linked_geography_files
+          ? JSON.parse(draft.linked_geography_files)
+          : undefined,
+      };
+
+      // Ensure path is set (use existing path or generate new one)
+      if (!updatedRecord.path) {
+        const { buildRecordRelativePath } =
+          await import('../utils/record-paths.js');
+        updatedRecord.path = buildRecordRelativePath(
+          updatedRecord.type,
+          updatedRecord.id,
+          updatedRecord.created_at
+        );
+      }
+
+      // Update in database directly (without file operations)
+      const dbUpdates: Record<string, unknown> = {
+        title: updatedRecord.title,
+        content: updatedRecord.content,
+        status: updatedRecord.status,
+        workflow_state: null, // Clear editorial state
+        updated_at: updatedRecord.updated_at,
+        geography: updatedRecord.geography
+          ? JSON.stringify(updatedRecord.geography)
+          : undefined,
+        attached_files: updatedRecord.attachedFiles
+          ? JSON.stringify(updatedRecord.attachedFiles)
+          : undefined,
+        linked_records: updatedRecord.linkedRecords
+          ? JSON.stringify(updatedRecord.linkedRecords)
+          : undefined,
+        linked_geography_files: updatedRecord.linkedGeographyFiles
+          ? JSON.stringify(updatedRecord.linkedGeographyFiles)
+          : undefined,
+        metadata: JSON.stringify({
+          ...updatedRecord.metadata,
+          ...(updatedRecord.authors && { authors: updatedRecord.authors }),
+          ...(updatedRecord.source && { source: updatedRecord.source }),
+        }),
+      };
+
+      await this.db.updateRecord(context.draftId, dbUpdates);
+
+      record = updatedRecord;
+    } else {
+      // Record doesn't exist: CREATE it
+      const createRequest: CreateRecordRequest = {
+        title: draft.title,
+        type: draft.type,
+        content: draft.markdown_body,
+        // A draft never sets server-owned keys, on a first publish either
+        // (see server-owned-fields).
+        metadata: stripServerOwnedFields(
+          draft.metadata ? JSON.parse(draft.metadata) : {}
+        ),
+        geography: draft.geography ? JSON.parse(draft.geography) : undefined,
+        attachedFiles: draft.attached_files
+          ? JSON.parse(draft.attached_files)
+          : undefined,
+        linkedRecords: draft.linked_records
+          ? JSON.parse(draft.linked_records)
+          : undefined,
+        linkedGeographyFiles: draft.linked_geography_files
+          ? JSON.parse(draft.linked_geography_files)
+          : undefined,
+        status: finalStatus,
+        workflowState: null, // Clear editorial state (published records have no workflowState)
+        createdAt: draft.created_at,
+        updatedAt: new Date().toISOString(),
+        skipFileGeneration: true, // Saga will handle file creation separately
+      };
+
+      record = await this.recordManager.createRecordWithId(
+        context.draftId,
+        createRequest,
+        context.user
+      );
+    }
+
+    return record;
   }
 
   async compensate(
@@ -233,7 +273,8 @@ class CreateOrUpdateFileStep extends BaseSagaStep<PublishDraftContext, string> {
 
   constructor(
     private recordManager: RecordManager,
-    private dataDir: string
+    private dataDir: string,
+    private db: DatabaseService
   ) {
     super(30000);
   }
@@ -245,58 +286,41 @@ class CreateOrUpdateFileStep extends BaseSagaStep<PublishDraftContext, string> {
       throw new Error('Record not available in context');
     }
 
-    const record = context.record;
-    const filePath = record.path;
+    const filePath = context.record.path;
     if (!filePath) {
-      throw new Error(`Record ${record.id} has no path`);
+      throw new Error(`Record ${context.record.id} has no path`);
     }
 
     try {
-      // Normalize source field
-      const normalizedRecord = { ...record };
-      if (
-        normalizedRecord.source &&
-        typeof normalizedRecord.source === 'string'
-      ) {
-        normalizedRecord.source = {
-          reference: normalizedRecord.source,
-        };
-      }
-
-      // Create markdown content
-      const content = this.createMarkdownContent(normalizedRecord);
-
-      // Validate schema
-      const { data: frontmatter } = parseFrontmatter(content);
-      const normalizedFrontmatter =
-        this.normalizeFrontmatterForValidation(frontmatter);
-
-      const schemaValidation = RecordSchemaValidator.validate(
-        normalizedFrontmatter,
-        record.type,
-        {
-          includeModuleExtensions: true,
-          includeTypeExtensions: true,
-          strict: false,
+      // The file is written from MoveToRecords' snapshot. A server write can
+      // land on the row after that step released the lock (and the
+      // transcription write-back takes none): re-read the row under the lock
+      // and take its server-owned fields, so the file says what the row says.
+      await new ResourceLockManager(this.db).withExternalLock(
+        serverOwnedFieldsLockKey(context.record.id),
+        'publish-draft-file',
+        async () => {
+          const row = await this.db.getRecord(context.record!.id);
+          if (row) {
+            const current = context.record!;
+            const kept = keepServerOwnedFields(
+              { metadata: row.metadata, attachedFiles: row.attached_files },
+              {
+                metadata: current.metadata ?? {},
+                attachedFiles: current.attachedFiles as
+                  | Array<{ id?: unknown } & Record<string, unknown>>
+                  | undefined,
+              }
+            );
+            context.record = {
+              ...current,
+              metadata: kept.metadata,
+              attachedFiles: kept.attachedFiles as RecordData['attachedFiles'],
+            };
+          }
+          await this.writeRecordFile(context.record!, filePath);
         }
       );
-
-      if (!schemaValidation.isValid && schemaValidation.errors.length > 0) {
-        const errorMessages = schemaValidation.errors
-          .map((err) => `${err.field}: ${err.message}`)
-          .join('; ');
-        throw new RecordValidationError(
-          `Schema validation failed: ${errorMessages}`,
-          { recordId: record.id, validationErrors: schemaValidation.errors }
-        );
-      }
-
-      // Ensure directory exists
-      ensureDirectoryForRecordPath(this.dataDir, filePath);
-      const fullPath = path.join(this.dataDir, filePath);
-
-      // Write file (without committing)
-      await fs.writeFile(fullPath, content, 'utf8');
 
       context.filePath = filePath;
       this.logStep('complete', context, filePath);
@@ -306,6 +330,57 @@ class CreateOrUpdateFileStep extends BaseSagaStep<PublishDraftContext, string> {
       this.logStep('fail', context, undefined, error as Error);
       throw error;
     }
+  }
+
+  private async writeRecordFile(
+    record: RecordData,
+    filePath: string
+  ): Promise<void> {
+    // Normalize source field
+    const normalizedRecord = { ...record };
+    if (
+      normalizedRecord.source &&
+      typeof normalizedRecord.source === 'string'
+    ) {
+      normalizedRecord.source = {
+        reference: normalizedRecord.source,
+      };
+    }
+
+    // Create markdown content
+    const content = this.createMarkdownContent(normalizedRecord);
+
+    // Validate schema
+    const { data: frontmatter } = parseFrontmatter(content);
+    const normalizedFrontmatter =
+      this.normalizeFrontmatterForValidation(frontmatter);
+
+    const schemaValidation = RecordSchemaValidator.validate(
+      normalizedFrontmatter,
+      record.type,
+      {
+        includeModuleExtensions: true,
+        includeTypeExtensions: true,
+        strict: false,
+      }
+    );
+
+    if (!schemaValidation.isValid && schemaValidation.errors.length > 0) {
+      const errorMessages = schemaValidation.errors
+        .map((err) => `${err.field}: ${err.message}`)
+        .join('; ');
+      throw new RecordValidationError(
+        `Schema validation failed: ${errorMessages}`,
+        { recordId: record.id, validationErrors: schemaValidation.errors }
+      );
+    }
+
+    // Ensure directory exists
+    ensureDirectoryForRecordPath(this.dataDir, filePath);
+    const fullPath = path.join(this.dataDir, filePath);
+
+    // Write file (without committing)
+    await fs.writeFile(fullPath, content, 'utf8');
   }
 
   async compensate(
@@ -460,6 +535,12 @@ class DeleteDraftStep extends BaseSagaStep<PublishDraftContext, void> {
           (backup.linked_geography_files as string | null) ?? null,
         author: String(backup.author ?? ''),
         created_by: String(backup.created_by ?? backup.author ?? ''),
+        // Same version and last editor as before the delete, so the editor
+        // that still has this draft open is not told of a conflict on its
+        // next save after a failed publish.
+        version:
+          typeof backup.version === 'number' ? backup.version : undefined,
+        last_edit_session: (backup.last_edit_session as string | null) ?? null,
       });
       coreDebug(`Restored draft ${context.draftId} after saga rollback`, {
         draftId: context.draftId,
@@ -594,7 +675,7 @@ export class PublishDraftSaga implements Saga<PublishDraftContext, RecordData> {
   ) {
     this.steps = [
       new MoveToRecordsStep(db, recordManager),
-      new CreateOrUpdateFileStep(recordManager, dataDir),
+      new CreateOrUpdateFileStep(recordManager, dataDir, db),
       new CommitToGitStep(git),
       new DeleteDraftStep(db),
       new QueueIndexingStep(indexingService),

@@ -79,6 +79,7 @@ describe('SessionController', () => {
 
     mockRecordManager = {
       getRecord: vi.fn(),
+      createRecordWithId: vi.fn(async (id: string) => ({ id })),
       // Emulates RecordManager.mergeCapture (FA-BB-002 E): field merge onto the
       // record's current capture + precondition gate, minus the DB lock.
       mergeCapture: vi.fn(
@@ -108,6 +109,7 @@ describe('SessionController', () => {
         query: vi.fn(),
       }),
       getDraft: vi.fn().mockResolvedValue(null),
+      deleteDraft: vi.fn().mockResolvedValue(undefined),
     };
 
     // Mock session model
@@ -117,7 +119,7 @@ describe('SessionController', () => {
       update: vi.fn(),
       delete: vi.fn(),
       getByCivicPressSessionId: vi.fn(),
-      list: vi.fn(),
+      list: vi.fn().mockResolvedValue([]),
     };
 
     // Mock device event model
@@ -378,6 +380,356 @@ describe('SessionController', () => {
       );
       expect(mockDb.getDraft).toHaveBeenCalledWith(civicpressSessionId);
       expect(result.civicpressSessionId).toBe(civicpressSessionId);
+    });
+  });
+
+  // S1 (UI test 2026-12-28): recording into a session record that already
+  // exists — the agenda the clerk wrote first — instead of a new one.
+  describe('startSession — into an existing session record (S1)', () => {
+    const agendaDraft = {
+      id: 'record-agenda',
+      title: 'Council, 12 January',
+      type: 'session',
+      status: 'draft',
+      workflow_state: 'draft',
+      markdown_body: '# Agenda\n\n1. Opening\n2. Budget',
+      metadata: JSON.stringify({ location: 'Council room', authorId: 7 }),
+      geography: null,
+      attached_files: null,
+      linked_records: JSON.stringify([
+        { id: 'meeting-1', type: 'meeting', description: 'Meeting' },
+      ]),
+      linked_geography_files: null,
+      author: 'test-clerk',
+      created_by: '7',
+      created_at: '2026-12-28T10:00:00.000Z',
+    };
+
+    let db: any;
+    let sm: any;
+    beforeEach(() => {
+      db = (sessionController as any).db;
+      db.deleteDraft = vi.fn().mockResolvedValue(undefined);
+      sm = (sessionController as any).sessionModel;
+      mockRecordManager.createRecordWithId = vi
+        .fn()
+        .mockResolvedValue({ id: agendaDraft.id });
+      mockDeviceManager.getDevice.mockResolvedValue({
+        id: 'device-id',
+        status: 'active',
+      });
+      mockConnectionTracker.isConnected.mockReturnValue(true);
+      mockConnectionTracker.getConnectionState.mockReturnValue({
+        state: { status: 'idle' },
+      });
+      mockRoomManager.getRoom.mockReturnValue({ broadcast: vi.fn() });
+      sm.create.mockImplementation(async (s: any) => s);
+      sm.update.mockImplementation(async (id: string, patch: any) => ({
+        id,
+        civicpressSessionId: agendaDraft.id,
+        ...patch,
+      }));
+    });
+
+    it('moves a draft-only agenda into the records table so the recording can land on it', async () => {
+      mockRecordManager.getRecord.mockResolvedValue(null);
+      db.getDraft.mockResolvedValue(agendaDraft);
+
+      await sessionController.startSession({
+        deviceId: 'device-id',
+        civicpressSessionId: agendaDraft.id,
+        metadata: {},
+      });
+
+      // linkFileToSession, applySessionManifest, the redaction worker and the
+      // transcription worker all read the `records` table: a record that
+      // exists only in record_drafts never received its video.
+      expect(mockRecordManager.createRecordWithId).toHaveBeenCalledWith(
+        agendaDraft.id,
+        expect.objectContaining({
+          title: agendaDraft.title,
+          type: 'session',
+          status: 'draft',
+          content: agendaDraft.markdown_body,
+          metadata: expect.objectContaining({ location: 'Council room' }),
+          linkedRecords: [
+            { id: 'meeting-1', type: 'meeting', description: 'Meeting' },
+          ],
+          createdAt: agendaDraft.created_at,
+        }),
+        expect.objectContaining({ username: 'test-clerk' })
+      );
+      // The draft row goes: publishing it later would replace the record's
+      // metadata with the draft's, which has no capture.
+      expect(db.deleteDraft).toHaveBeenCalledWith(agendaDraft.id);
+      // Named in the sessions list like a quick-start session.
+      expect(sm.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          civicpressSessionId: agendaDraft.id,
+          metadata: expect.objectContaining({ title: agendaDraft.title }),
+        })
+      );
+    });
+
+    it('does not touch the draft when the device cannot record', async () => {
+      mockRecordManager.getRecord.mockResolvedValue(null);
+      db.getDraft.mockResolvedValue(agendaDraft);
+      mockConnectionTracker.isConnected.mockReturnValue(false);
+
+      await expect(
+        sessionController.startSession({
+          deviceId: 'device-id',
+          civicpressSessionId: agendaDraft.id,
+          metadata: {},
+        })
+      ).rejects.toThrow('not connected');
+      expect(mockRecordManager.createRecordWithId).not.toHaveBeenCalled();
+      expect(db.deleteDraft).not.toHaveBeenCalled();
+    });
+
+    it('leaves a record that is already in the records table where it is', async () => {
+      mockRecordManager.getRecord.mockResolvedValue({
+        id: 'record-1',
+        type: 'session',
+        status: 'published',
+        title: 'Published agenda',
+      });
+
+      await sessionController.startSession({
+        deviceId: 'device-id',
+        civicpressSessionId: 'record-1',
+        metadata: {},
+      });
+
+      expect(mockRecordManager.createRecordWithId).not.toHaveBeenCalled();
+      expect(db.deleteDraft).not.toHaveBeenCalled();
+      expect(sm.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          metadata: expect.objectContaining({ title: 'Published agenda' }),
+        })
+      );
+    });
+
+    it.each(['pending', 'recording', 'stopping'])(
+      'refuses a record that is already being recorded (%s)',
+      async (status) => {
+        mockRecordManager.getRecord.mockResolvedValue({
+          id: 'record-1',
+          type: 'session',
+          status: 'draft',
+        });
+        sm.list.mockResolvedValue([
+          { id: 'other', civicpressSessionId: 'record-1', status },
+        ]);
+
+        await expect(
+          sessionController.startSession({
+            deviceId: 'device-id',
+            civicpressSessionId: 'record-1',
+            metadata: {},
+          })
+        ).rejects.toThrow('already being recorded');
+        expect(sm.list).toHaveBeenCalledWith({
+          civicpressSessionId: 'record-1',
+        });
+        expect(sm.create).not.toHaveBeenCalled();
+      }
+    );
+
+    it('accepts a record whose earlier sessions are over', async () => {
+      mockRecordManager.getRecord.mockResolvedValue({
+        id: 'record-1',
+        type: 'session',
+        status: 'draft',
+      });
+      sm.list.mockResolvedValue([
+        { id: 'a', civicpressSessionId: 'record-1', status: 'failed' },
+      ]);
+
+      await sessionController.startSession({
+        deviceId: 'device-id',
+        civicpressSessionId: 'record-1',
+        metadata: {},
+      });
+      expect(sm.create).toHaveBeenCalled();
+    });
+
+    it.each(['archived', 'expired', 'rejected'])(
+      'refuses a record whose status is final (%s)',
+      async (status) => {
+        mockRecordManager.getRecord.mockResolvedValue({
+          id: 'record-1',
+          type: 'session',
+          status,
+        });
+
+        await expect(
+          sessionController.startSession({
+            deviceId: 'device-id',
+            civicpressSessionId: 'record-1',
+            metadata: {},
+          })
+        ).rejects.toThrow('cannot be recorded');
+        expect(sm.create).not.toHaveBeenCalled();
+      }
+    );
+
+    it('refuses a record that already has a recording when asked to', async () => {
+      mockRecordManager.getRecord.mockResolvedValue({
+        id: 'record-1',
+        type: 'session',
+        status: 'draft',
+        metadata: { capture: { av_file: 'raw-1' } },
+      });
+
+      await expect(
+        sessionController.startSession(
+          {
+            deviceId: 'device-id',
+            civicpressSessionId: 'record-1',
+            metadata: {},
+          },
+          { refuseIfRecorded: true }
+        )
+      ).rejects.toThrow('already has a recording');
+      expect(sm.create).not.toHaveBeenCalled();
+    });
+
+    it('still lets the workflow callers record a session again', async () => {
+      mockRecordManager.getRecord.mockResolvedValue({
+        id: 'record-1',
+        type: 'session',
+        status: 'draft',
+        metadata: { capture: { av_file: 'raw-1' } },
+      });
+
+      await sessionController.startSession({
+        deviceId: 'device-id',
+        civicpressSessionId: 'record-1',
+        metadata: {},
+      });
+      expect(sm.create).toHaveBeenCalled();
+    });
+
+    // The editor stores who wrote a draft in created_by (the user id) and
+    // author (the username), never in metadata.authorId. The record keeps
+    // that person as its author, with their own role, name and email.
+    it('keeps the draft creator as the record author', async () => {
+      mockRecordManager.getRecord.mockResolvedValue(null);
+      db.getDraft.mockResolvedValue({
+        ...agendaDraft,
+        metadata: JSON.stringify({ location: 'Council room' }),
+        author: 'agnes',
+        created_by: '12',
+      });
+      db.getUserById = vi.fn(async (id: number) =>
+        id === 12
+          ? {
+              id: 12,
+              username: 'agnes',
+              role: 'editor',
+              name: 'Agnes Roy',
+              email: 'agnes@example.org',
+            }
+          : null
+      );
+
+      await sessionController.startSession({
+        deviceId: 'device-id',
+        civicpressSessionId: agendaDraft.id,
+        metadata: {},
+      });
+
+      expect(db.getUserById).toHaveBeenCalledWith(12);
+      const [, , author] = mockRecordManager.createRecordWithId.mock.calls[0];
+      expect(author).toMatchObject({
+        id: 12,
+        username: 'agnes',
+        role: 'editor',
+        name: 'Agnes Roy',
+        email: 'agnes@example.org',
+      });
+    });
+
+    it('makes up no author id or role when the creator account is gone', async () => {
+      mockRecordManager.getRecord.mockResolvedValue(null);
+      db.getDraft.mockResolvedValue({
+        ...agendaDraft,
+        metadata: JSON.stringify({}),
+        author: 'former-clerk',
+        created_by: '99',
+      });
+      db.getUserById = vi.fn().mockResolvedValue(null);
+      db.getUserByUsername = vi.fn().mockResolvedValue(null);
+
+      await sessionController.startSession({
+        deviceId: 'device-id',
+        civicpressSessionId: agendaDraft.id,
+        metadata: {},
+      });
+
+      const [, request, author] =
+        mockRecordManager.createRecordWithId.mock.calls[0];
+      expect(author.username).toBe('former-clerk');
+      // createRecordWithId writes authorId only for a truthy id, and takes
+      // request.authors over one built from the user's role.
+      expect(author.id).toBeFalsy();
+      expect(request.authors).toEqual([
+        { name: 'former-clerk', username: 'former-clerk' },
+      ]);
+    });
+
+    // Two clicks, or two operators, at the same moment: both used to pass the
+    // in-flight check; the second then failed on the duplicate record id and
+    // the route answered 500.
+    it('refuses a second start on the same record while the first is under way', async () => {
+      mockRecordManager.getRecord.mockResolvedValue(null);
+      db.getDraft.mockResolvedValue(agendaDraft);
+      let release: () => void = () => {};
+      mockRecordManager.createRecordWithId = vi.fn(
+        () =>
+          new Promise((resolve) => {
+            release = () => resolve({ id: agendaDraft.id });
+          })
+      );
+      const req = {
+        deviceId: 'device-id',
+        civicpressSessionId: agendaDraft.id,
+        metadata: {},
+      };
+
+      const first = sessionController.startSession(req);
+      await vi.waitFor(() =>
+        expect(mockRecordManager.createRecordWithId).toHaveBeenCalled()
+      );
+      await expect(sessionController.startSession(req)).rejects.toThrow(
+        'already being recorded'
+      );
+      release();
+      await first;
+
+      expect(mockRecordManager.createRecordWithId).toHaveBeenCalledTimes(1);
+      expect(sm.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets the record be started again once a start has failed', async () => {
+      mockRecordManager.getRecord.mockResolvedValue({
+        id: 'record-1',
+        type: 'session',
+        status: 'draft',
+      });
+      sm.create.mockRejectedValueOnce(new Error('disk full'));
+      const req = {
+        deviceId: 'device-id',
+        civicpressSessionId: 'record-1',
+        metadata: {},
+      };
+
+      await expect(sessionController.startSession(req)).rejects.toThrow(
+        'disk full'
+      );
+      await sessionController.startSession(req);
+      expect(sm.create).toHaveBeenCalledTimes(2);
     });
   });
 

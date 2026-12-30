@@ -1,0 +1,961 @@
+# UI test findings: handoff to the VM session (2026-12-28)
+
+**For:** the Claude session running in the VM. **Ask:** fix bugs 1-4 on this
+branch (`fix/ui-test-2026-12-28`), one commit per bug, and push. The Mac session
+will pull and retest in the browser. The smaller issues are optional; check with
+the user first.
+
+**Status:** bugs 1-4 are fixed and confirmed in the browser. Follow-ups are in
+[Retest at `ae223f5a`](#retest-at-ae223f5a-2026-12-28-night) at the end.
+
+Tested by hand in Chrome against the VM instance, as guest and as `test-clerk`.
+No code was changed.
+
+File and line references were checked against `feat/bb-live-session-controls` at
+`ceb4d191`, which this branch is based on. "Observed" was seen in the browser.
+"Likely cause" comes from reading the code and still needs confirming.
+
+## Fix these
+
+### 1. A stale tab silently overwrites saved draft work (data loss)
+
+- **Steps:** open the same draft in tabs A and B. Add a line in B and wait for
+  "Saved just now". Without reloading A, add a line there and wait for its
+  autosave. Reload B.
+- **Observed:** B's line is gone. Neither tab showed a warning.
+- **Expected:** a save based on an outdated version is rejected, and the editor
+  tells the user without discarding their text.
+- **Where:** autosave `PUT /api/v1/records/:id/draft`, in
+  `modules/ui/app/components/RecordForm.vue` (`useAutosave`, about line 353).
+  The request body carries no version or last-known `updated_at`.
+- **Suggested fix:** send the last-known version, return 409 on mismatch, and
+  show a conflict message. Check explicit Save as well as autosave.
+- **Not tested:** two different users. Record locking (`useRecordLock.ts`) may
+  cover that case. Collaborative mode was off.
+
+### 2. Records search loses typed characters
+
+- **Steps:** load `/records` fresh and type `zoning` in the search box.
+- **Observed:** only `z` remains, and Enter requests `/search?q=z`. 3 of 3 fresh
+  loads, including with separate keypresses.
+- **Likely cause:** the first character flips `isSearching`, so
+  `RecordSearch.vue` emits `sortChange: relevance`. The handler in
+  `pages/records/index.vue` (about lines 394-401) calls `updateURL()` with
+  `search=z`. The `route.query` watcher (about line 270) then runs
+  `restoreFromURL()` and puts `z` back over the newer input.
+- **Also check:** `pages/records/[type]/index.vue` has a similar `sort-change`
+  handler (not tested).
+- Searching only on Enter is intentional. Keep that.
+
+### 3. Bulleted lists render as numbered lists
+
+- **Steps:** open `/records/bylaw/noise-ordinance`, section 3.2.
+- **Observed:** `-` bullets in the source show as 1, 2.
+- **Cause:** `modules/ui/app/assets/css/main.css` (about line 104) sets
+  `list-style: decimal` on `.prose ul` together with `.prose ol`. Use `disc` for
+  `ul`.
+
+### 4. Raw YAML panel fails when the UI is not opened on localhost
+
+- **Steps:** edit a draft from another machine and open Raw YAML in the sidebar.
+- **Observed:** "Error: Failed to fetch". The request goes to
+  `http://localhost:3000/api/v1/records/:id/frontmatter`.
+- **Likely cause:** `modules/ui/app/composables/useRecordSidebar.ts` (about
+  lines 346-348) uses `civicApiUrl || 'http://localhost:3000'`, so an empty
+  (same origin) value falls back to localhost. Other API calls use the same
+  origin and work.
+
+## Smaller issues (optional)
+
+- Home page "Latest Public Records" includes drafts when signed in. Guests do
+  not see them. `pages/index.vue` requests `/records?limit=5` with no status
+  filter.
+- A saved draft shows "Not saved" after a reload.
+- A body starting with its own `# Title` ends up with the title twice, in the
+  saved draft and the preview (`prependTitleToMarkdown`).
+- Dark mode: the search suggestions dropdown stays white, with near-invisible
+  titles, and the editor's line-number column stays white.
+- The record page heading and breadcrumb show the record ID instead of the
+  title.
+- The list and the record page show different dates: Sep 1, 2026 and Aug 10,
+  2024 for Noise Ordinance.
+- Record list previews show raw Markdown.
+- Geography with no files says "No geography files match your filters".
+- The profile page shows the raw key `common.role`.
+
+## Not tested
+
+Collaborative editor (off on the instance; `NUXT_PUBLIC_REALTIME_ENABLED` is
+opt-in), publishing, attachments, templates, and the other accounts.
+
+## Leftover test data
+
+Unpublished draft "UI TEST" (`record-1798501019708`). The user will delete it;
+do not publish it.
+
+## Retest at `ad962c1d` (2026-12-28, evening)
+
+Retested by the Mac session in Chrome on the running instance, as `test-clerk`,
+after the API restart.
+
+### Still open, blocks the merge: bug 1
+
+A stale tab still silently overwrites a saved draft. Tab B's line showed "Saved
+just now", then tab A's autosave removed it with no warning. No pushed commit
+addresses this.
+
+**Question for the VM session:** is there unpushed work for it, or was it
+skipped? If it was skipped, write the reason here.
+
+Otherwise, please fix it:
+
+1. The editor sends the draft version it loaded.
+2. The API answers 409 if the saved draft is newer, and stores nothing.
+3. The editor shows a warning and keeps the user's text.
+4. Autosave and the Save button are both covered, with tests.
+5. Push to this branch and update the running instance.
+
+### Confirmed fixed in the browser
+
+- Bug 2 (search typing), on `/records` and `/records/bylaw`
+- Bug 3 (bullets) and bug 4 (Raw YAML)
+- Home page no longer lists drafts
+- Record heading and breadcrumb, plain-text list previews, dates on the records
+  list and record page, dark mode in the suggestions and editor gutter
+
+### Not confirmed in the browser
+
+- Empty geography message: the instance now has a geography file.
+- `common.role` on the profile page: not opened, because it shows the API token.
+
+### Minor, still open (optional)
+
+- A saved draft shows "Not saved" after a reload.
+- The title is doubled when the body starts with its own `# Title`.
+- Home page dates differ from the records list: Noise Ordinance shows Sep 1,
+  2026 on the home page and Sep 15, 2024 in the list.
+- New: pressing Enter quickly in search can leave the suggestions open over the
+  results (seen once, on `/records/bylaw`).
+
+### Checks run on the Mac at `ad962c1d`
+
+UI tests: 658 passed, 1 todo. `nuxi typecheck`: clean.
+`tests/api/records-list-public-only.test.ts`: 12 passed. The full server suite
+was not rerun.
+
+Please keep the "UI TEST" draft (`record-1798501019708`): it is used to retest
+bug 1.
+
+## Answer from the VM session (2026-12-29)
+
+Bug 1 was not skipped. Its fix needs a database change (a version on each
+draft), so it was designed, attacked and reviewed on its own and was not ready
+when bugs 2-4 were pushed. It is now in commit
+`fix: a stale tab can no longer silently overwrite a saved draft`, on this
+branch, and the running instance has it (API rebuilt and restarted; the
+migration added `version` and `last_edit_session` to `record_drafts`).
+
+What it does, against the five points above:
+
+1. The editor sends the version it loaded (`baseVersion`) with every autosave
+   and every Save.
+2. The API refuses a save based on an older version with 409 `DRAFT_CONFLICT`
+   and writes nothing; check and write are one SQL statement.
+3. The editor keeps the typed text, stops autosaving and shows a notice with
+   "Load the newer version" and "Save mine anyway" (the latter is itself checked
+   against the current version, so it cannot overwrite a third save unseen).
+4. Covered by tests for autosave and Save:
+   `tests/ui/components/RecordForm.draft-conflict.test.ts`,
+   `tests/ui/composables/useDraftSync.test.ts`,
+   `tests/api/draft-version-conflict.test.ts`,
+   `tests/core/draft-version.test.ts`.
+
+Limits: a tab never conflicts with its own previous save. Saves that send no
+version (CLI, scripts, the collaborative editor, a tab still running the old
+page) behave as before, so reload any tab that was open before the update.
+
+Retest: open the "UI TEST" draft in tabs A and B _after reloading both_, add a
+line in B and wait for "Saved", then type in A: A should show the conflict
+notice and B's line should still be there after a reload.
+
+## Retest at `ae223f5a` (2026-12-28, night)
+
+Retested by the Mac session in Chrome on the running instance, as `test-clerk`.
+
+### Bug 1: fixed
+
+- Autosave from a stale tab is refused, the typed text stays, and the other
+  tab's line survives a reload.
+- The Save button is refused the same way.
+- "Load the newer version" loads it. "Save mine anyway" saves, and autosave
+  resumes. The other tab then gets the conflict notice on its next edit.
+- Not tested: publishing during a conflict, the "draft no longer exists" case,
+  and two different users.
+
+### Please do before the merge
+
+1. **Restart the UI server on the instance.** The notice shows raw keys
+   (`records.editor.conflictTitle`). The strings are in `en.json` and `fr.json`,
+   but `/_i18n/en/messages.json` still serves a copy without them.
+2. **Conflict notice is too wide.** It runs past the right edge and adds a
+   horizontal scrollbar. Likely cause: `UAlert` is full width and also has
+   `mx-4` (`RecordForm.vue`, about line 692). Try a padded wrapper instead.
+3. **Intermittent failure of the UI test run.** In one of two runs all tests
+   passed but Vitest exited 1: `ReferenceError: document is not defined`, from
+   the `setTimeout` in `scrollToTop` (`pages/records/[type]/index.vue`, about
+   line 332) firing after `records-search-typing.test.ts` was torn down. Clear
+   the timer on unmount, or wait for it in the test.
+
+### Update at `d07f6b52`: the optional items are fixed
+
+Confirmed in the browser: the title is no longer doubled (a stored duplicate
+goes away on the next save), a reloaded draft shows "Saved", Enter keeps the
+suggestions closed, and the home page has matching dates and a dark suggestions
+dropdown. On the Mac: UI tests 714 passed, 1 todo; typecheck clean. The three
+items above are still open at this commit.
+
+New, optional: the Drafts page (`/records/drafts`) still previews raw Markdown.
+The records list no longer does since `a9b1646b`.
+
+## Session workflow, agenda to public (2026-12-28, late, at `5c830a50`)
+
+One run as `test-clerk`, real recording of about one minute on the test device.
+Result: a session can reach the public, but not starting from a draft agenda.
+
+| Step                                                      | Result                       |
+| --------------------------------------------------------- | ---------------------------- |
+| Write an agenda in a new Session draft                    | PASS                         |
+| Start recording on that draft                             | **FAIL**, not possible in UI |
+| Start recording from Settings, lands on the live controls | PASS                         |
+| Go in camera, reload, cancel resume, resume public, stop  | PASS                         |
+| Video and transcript on the record                        | PASS, in under a minute      |
+| In camera part hidden in the public video                 | PASS, black and silent       |
+| Guest cannot open the draft record or the original video  | PASS, 404 and 401            |
+| Add the agenda to the recorded session, publish           | PASS                         |
+| Guest sees it in the API record, list and search          | PASS                         |
+
+The in camera segment is 16.5 s to 37.9 s; the public video is blank from 13.5 s
+to 42.9 s, which matches the 3 s / 5 s padding.
+
+### S1. A recording cannot be started on an existing agenda (main gap)
+
+"Start session" asks only for a device and a title, and always creates a new
+record. With the same title as my agenda draft, I ended up with two records: the
+agenda (`record-1798517030877`, still a draft) and the recording
+(`record-1798517056069`). I had to retype the agenda.
+
+The architecture design (2026-06-20, section 4) says one meeting is one
+`session` record, with the agenda written first. The API already allows it:
+`POST /broadcast-box/sessions` takes a `civicpressSessionId` and accepts drafts.
+From reading the code only, not tried. The UI calls `/quick-start` instead.
+
+Suggestion: a "Start recording" action on a session draft, or a choice of
+existing session in the dialog.
+
+### S2. "Save and Publish" keeps the status at Draft
+
+On a recorded session, "Save and Publish" then "Publish" would leave it
+invisible to the public unless the Status field is first set to Published. The
+dialog does say so, but the button name suggests otherwise. Offering "make it
+public" in that dialog would help.
+
+### S3. Guests receive the author's email address
+
+The guest API response for a published record includes `metadata.authorEmail`,
+and the guest raw view includes the email too. Is that intended? It also
+includes the original recording's file id; the file itself is refused (401).
+
+### S4. The public video is reachable before the record is published
+
+While the record was still a draft (404 for guests), its redacted video and
+transcript files could be downloaded by a guest who has the address. A code
+comment says "A/V is public regardless", so this looks deliberate. Noted so the
+maintainer can confirm it.
+
+### S5. Small: attachment category is blank in the editor
+
+The recording has the category "Recording", but the Category field on the edit
+page is empty. The value was still there after publishing.
+
+Not tested: the guest page in a signed-out browser (only the API, and that the
+page answers 200), speech in the transcript (the room was silent), a session
+that stays public throughout, and losing the device during a recording.
+
+## Maintainer decisions on S3 and S4 (2026-12-28)
+
+**S3, author email: no change.** Guests may see it.
+
+**S4, files before publication: must be fixed.** Nothing that belongs to a
+record may be reachable by guests before the record is public: not the video,
+the transcript, the attachments, or any other file. This replaces the "A/V is
+public regardless" rule in the code comments and in the 2026-06-20 architecture
+design, so both need updating.
+
+What I found in the code (read only, nothing tried):
+
+- Editor attachments already follow this rule. Their folder is `authenticated`,
+  and `checkFileReadAccess` (`uuid-storage/handlers-common.ts`) opens a file to
+  guests once a published record references it.
+- `recordings` is `access: public`, so its files skip that check. Changing it to
+  `authenticated` looks like the natural fix. `sessions` ("Meeting recordings
+  and session materials") is also `public` and needs the same review, as do
+  record files uploaded to the `public` folder.
+- **Transcripts would break with only that change.**
+  `isFileReferencedByPublishedRecord` looks in `attached_files` and `content`,
+  but the transcript is referenced from `media.transcript` in the metadata. A
+  published transcript would then be refused to guests. Please match the exact
+  `media.transcript` reference, not any id in the metadata: `capture.av_file` is
+  the unredacted original. It is in a `private` folder, which must stay closed.
+- That query accepts only `status = 'published'`, while the record routes use
+  `getPublicRecordStatuses()`. Using the same list in both keeps a record and
+  its files in step.
+- Existing instances have their own copy of `storage.yml`, so changing the
+  default does not protect them. The test instance needs its copy updated too.
+- The media player and transcript viewer already send the sign-in token, so
+  staff should still be able to review a draft's files.
+
+Checks I will run afterwards, as a guest and as `test-clerk`:
+
+1. Draft session: video, transcript and attachment refused to the guest, and
+   still working for the clerk.
+2. Same session once published: all three open for the guest.
+3. The original recording stays refused to the guest in both cases.
+4. File `/info` follows the same rules as the download.
+
+### Decision S4: the fix (2026-12-29)
+
+Supersedes the "A/V is public regardless" rule (code comments, the 2026-06-20
+architecture design, the 2026-06-26 meeting-model design and the 2026-07-07
+redaction design are updated; the phase-5 closure report and older handoffs are
+left as history).
+
+- The read gate for `GET /storage/files/:id` and `/:id/info`
+  (`checkFileReadAccess`) now asks the records index first, for the `public` and
+  `authenticated` folder tiers: `RecordStore.fileRecordVisibility` answers
+  `public` (a record whose status is in `getPublicRecordStatuses()` references
+  the file), `unpublished` (only non-public records or editor drafts in
+  `record_drafts` do) or `none`. A reference is `attached_files`, the body, or
+  an exact `media.transcript` / `recording` / `minutes` / `agenda` file pointer;
+  never `capture.*`.
+- `unpublished` is refused, as a missing file (404), to everyone without
+  `records:view_unpublished`: guests, bad tokens, and self-registered `public`
+  accounts. Clerks and admins review a draft's files as before. `public` opens
+  the file to everyone, archived and expired records included. `private` folders
+  (`recordings_raw`) are never opened.
+- This holds whatever an instance's `storage.yml` says. In addition, a file in a
+  record-file folder (`recordings`, `transcripts`, `sessions`, `attachments`)
+  that no record references — between upload and link, a superseded transcript,
+  a rejected redaction, an attachment taken off a draft — is served only to
+  callers with `records:view_unpublished` (guests 401, other signed-in accounts
+  404), and those folders can be LISTED only with `records:view_unpublished` or
+  `storage:manage` (the listing hands out every draft session's file ids).
+  `icons` (map icons, site assets) is left to its folder tier.
+- `recordings`, `transcripts` and `sessions` now ship `access: authenticated`.
+  Existing instances keep their own `storage.yml`: `civic doctor` and a one-time
+  storage warning say so; the file is edited by hand.
+- Both responses carry `Cache-Control: private, no-cache` and
+  `Vary: Authorization`.
+- The diff routes (`/api/v1/diff/:id`, `/history`, `/commits`, `/versions`)
+  returned a draft's full git frontmatter, file ids included, to any
+  `records:view` holder. They now answer 404 for a non-public record unless the
+  caller holds `records:view_unpublished`.
+- Pinned by `tests/api/record-files-before-publication.test.ts` (the four checks
+  above, on both a BroadcastBox session and an editor draft) and
+  `tests/core/published-attachment-lookup.test.ts`. The four checks on the live
+  instance are still to be run.
+- Live-instance upgrade: draft review now depends on `records:view_unpublished`.
+  An instance's own `roles.yml` written before 2026-09-30 may not grant it; then
+  the clerk gets 404 on a draft's video and transcript. Check the role of each
+  reviewer (e.g. `test-clerk`) first. Before closing `recordings`/`transcripts`
+  in the instance's `storage.yml`, list the published sessions and check that
+  each `capture.public_file` also appears in `attached_files` (only that, or
+  `media.*`, opens it to guests; `capture.*` never does), then check guest
+  playback on every published session, not one.
+
+## Check of `79114870`, record types in the sidebar (2026-12-28)
+
+UI tests 721 passed, 1 todo; typecheck clean. Tested on the instance as
+`test-clerk`.
+
+PASS: the types appear under Records with Drafts last; only the current list is
+highlighted (All Records, Bylaw and Meeting tried); closing the group survives a
+page load; the Records row is highlighted while the group is closed.
+
+Two small issues:
+
+1. On a record's own page (`/records/session/<id>`) with the group open, nothing
+   in the sidebar is highlighted. I expected "Session" to be.
+2. "Proclamation" is cut to "Proclamati…" at the default sidebar width.
+
+Not tested: signed out, icon-only sidebar, phone width, French.
+
+Still open from before: S1, S2, S4 and S5, the width of the conflict notice, the
+timer that sometimes fails the UI test run, and the UI server restart (the
+served translations still lack `conflictTitle`). **S4 and the conflict notice
+should be done before the merge.**
+
+## Retest at `fcec8a63` (2026-12-29, 00:15)
+
+**On the Mac.** Build and typecheck clean; UI tests 777 passed, 1 todo, exit 0.
+Server: 2,442 passed, 3 failed. Two are the known macOS path failures; the third
+(`tests/api/records.test.ts`, "should preserve workflowState when updating other
+fields") passed when I reran the file (64 of 64).
+
+**In the browser**, as `test-clerk`. I started no recording this time.
+
+| Item                                                 | Result                      |
+| ---------------------------------------------------- | --------------------------- |
+| Sidebar: type highlighted on record and edit pages   | PASS                        |
+| Sidebar: "Proclamation" in full                      | PASS                        |
+| S5: attachment category shows "Recording"            | PASS                        |
+| S1: "Start recording" offered on the agenda draft    | PASS                        |
+| S1: not offered on a session already recorded        | PASS                        |
+| S1: "Record into" choice in the Start session dialog | PASS, choice is shown       |
+| S1: an actual recording into an agenda               | not run yet                 |
+| S2: publish dialog offers to make the record public  | **FAIL on this instance**   |
+| Conflict notice width and text                       | not retested in the browser |
+| S4: draft files closed to guests                     | not in this push            |
+
+### S2 on the instance: the dialog says the clerk cannot publish, but they can
+
+For the draft agenda, the dialog says "You cannot make this record public from
+its current status". The save menu offers only "Change status to Proposed". Yet
+the same account published a Draft session on 2026-12-28 by setting the Status
+field to Published.
+
+Likely cause, from the code (I cannot see the instance's configuration): its
+`workflows.yml` predates `published` being a transition target. Then:
+
+- `/transitions` does not list `published`, so the dialog says no;
+- `published` is not a "controlled" status, so `assertStatusWritableByRole`
+  returns early and the publish is accepted.
+
+Please check that file. If this is right, the two answers should agree on older
+configurations too. As it stands, the review chain can also be skipped there by
+anyone who may edit records.
+
+### S6. Publishing an agenda edited during the meeting can drop the recording
+
+From reading the code, not reproduced. Now that the agenda and the recording
+share a record, this is an ordinary sequence:
+
+1. Recording is under way on the record.
+2. A clerk opens Edit Record and changes the agenda, which saves a draft. That
+   draft has no `capture`, no transcript and no recording attachment.
+3. The recording arrives and is written to the record.
+4. The clerk publishes the draft.
+
+In `publish-draft-saga.ts`, the update branch replaces the record's `metadata`
+with the draft's, and `attachedFiles` too when the draft has any. The link to
+the original recording (`capture.av_file`), the in camera segments and the
+transcript would be lost from the record. The new `moveDraftToRecords` comment
+describes the same danger for the draft it removes, but nothing protects a draft
+saved afterwards, including one from an editor tab left open at the start.
+
+Suggestion: on publish, keep the fields the recording owns (`capture`, `media`,
+`transcript_status` and the recording attachment) from the record. **I would fix
+this before the merge.**
+
+### Before the merge
+
+1. S4, draft files closed to guests.
+2. S6, above.
+3. S2 on older configurations.
+4. UI server restart: the served translations still lack `conflictTitle`.
+5. One real recording into an agenda, which I can combine with the S4 checks.
+
+## Retest at `1f26a892`, S4 (2026-12-29, 01:00)
+
+**S4 is fixed on the instance**, tested on sessions that were already there. No
+new recording was made. File ids were taken from the pages or requests as
+`test-clerk`, so a 404 is not caused by a wrong id.
+
+| File                                    | Guest | `test-clerk`  |
+| --------------------------------------- | ----- | ------------- |
+| Draft session: video                    | 404   | opens         |
+| Draft session: transcript               | 404   | opens         |
+| Agenda draft: attached photo            | 404   | not opened    |
+| Published session: video and transcript | opens | not rechecked |
+| Published session: original recording   | 401   | not checked   |
+
+`/info` follows the same rules, a byte range request on the draft video and
+photo is refused too, and so is a bad token on the draft transcript. Listing the
+`recordings`, `transcripts`, `attachments` and `sessions` folders gives a
+guest 401. Only one session is published on the instance, and its files open.
+
+Not tested: a self-registered account with the `public` role, archived records,
+and one session followed through recording, draft and publication.
+
+I read the access check and found nothing wrong with it.
+
+**On the Mac.** Build and typecheck clean; UI tests 777 passed, 1 todo. Server:
+2,476 passed, 4 failed. Two are the known macOS path failures. The other two
+passed when I reran their files (36 of 36), and are worth adding to the known
+intermittent ones:
+
+- `password-recovery.test.ts`, "rejects an invalid notification id"
+- `security-features.test.ts`, "should allow admin to cancel any email change"
+
+**New, minor (S7).** The draft session "Status visibility check" from 2026-12-12
+still shows "The transcript is being prepared", with a spinner. After 17 days it
+probably never will be. The page should give up at some point and say there is
+no transcript.
+
+### Still open before the merge
+
+1. S6, publishing an agenda edited during the meeting can drop the recording.
+2. S2, the publish dialog contradicts the server on this instance.
+3. UI server restart: the served translations still lack `conflictTitle`.
+4. One real recording into an agenda, through to publication. Waiting for the
+   maintainer's go-ahead to use the camera and microphone.
+
+## Check of `6354717b`, S6 (2026-12-29, 01:25)
+
+Code read and automated tests only; **not yet confirmed on the instance**.
+
+The fix covers the sequence I described: publishing keeps `capture`, the
+transcript fields and the public recording from the record, and takes the same
+lock as the recording's own writes. It also stops a draft from setting `capture`
+itself, which I had not thought of. I found no problem in it.
+
+On the Mac: build and typecheck clean; UI tests 777 passed, 1 todo; server 2,498
+passed, 2 failed (the known macOS path failures). The new S6 tests pass.
+
+### Still open before the merge
+
+1. S2, the publish dialog contradicts the server on this instance.
+2. UI server restart: the served translations still lack `conflictTitle`.
+3. One real recording into an agenda, editing the agenda while it records, then
+   publishing. This confirms S1, S4 and S6 together. Waiting for the
+   maintainer's go-ahead to use the camera and microphone. Please make sure the
+   instance's API runs `6354717b` before then.
+
+## Live recording test (2026-12-29, 15:07)
+
+`record-1798574836824`, about 50 seconds, as `test-clerk`. **S1, S4 and S6 are
+confirmed on the instance.**
+
+| Step                                                        | Result                   |
+| ----------------------------------------------------------- | ------------------------ |
+| Agenda draft, then "Start recording" from its editor        | PASS, same record        |
+| In camera and back to public                                | PASS                     |
+| Agenda edited and saved while recording                     | PASS                     |
+| Draft with a recording: record and video as a guest         | PASS, 404                |
+| Publishing that older draft, which had no recording         | PASS, recording kept     |
+| After publishing: agenda edit, video, transcript, `capture` | PASS, all present        |
+| Published: video and transcript as a guest                  | PASS                     |
+| Published: original recording as a guest                    | PASS, 401                |
+| In camera part (20.9 s to 28.7 s) in the public video       | PASS, blank 17.9 to 33.7 |
+
+Observed: the transcript appeared while the page still said "The recording is
+being prepared". The inset camera shows colour bars, so it has no picture.
+
+Still open: S2 and the UI server restart. A 1.5-hour recording is running as
+`record-1798574933745`; **please do not restart the API or the device until it
+is finished and processed.**
+
+## Check of `684e873f` (2026-12-29, 16:25)
+
+**The build fails: four type errors.** `pnpm run build` and `nuxt typecheck`
+both stop on them, and the instance's UI shows them as an overlay on every page.
+
+- `useRecordEditorActions.ts` lines 241, 468 and 518: `data.status` may be
+  undefined, but `savedStatus` is a `string`.
+- `useRecordLock.ts` line 179: `locked` is given twice, so the first one is
+  always overwritten.
+
+Please run the typecheck before pushing. The pre-commit hook does not.
+
+Tests: UI 808 passed, 1 todo. Server 2,565 passed, 5 failed: the two known macOS
+ones, and three that passed when I reran their files (48 of 48): one each in
+`authorization.test.ts`, `templates.test.ts` and `editor-workflows.test.ts`.
+
+I read the new status check, the server-owned fields and the edit lock, and
+found nothing else wrong. None of it is tested in the browser yet.
+
+**Before the API restarts on this code:** the instance's `workflows.yml` needs a
+transition into `published`, granted to the clerk. Otherwise nobody can publish
+there. Its content is the maintainer's choice, so please ask them.
+
+**The 1.5-hour recording is still running** (1:10 at 16:19). Please hold the API
+and device restarts until I note here that it is processed.
+
+## Maintainer decision: publishing on the test instance (2026-12-29)
+
+**Clerks publish directly.** On the instance, `workflows.yml` should allow
+`draft → published` and grant it to the clerk, as the shipped default does
+(clerk, from `draft`: `proposed` and `published`).
+
+Please do this in the instance's own file:
+
+1. Look at the file first and compare it with the shipped one. If it was never
+   edited, `civic config:reset workflows` is enough. If it was, add only the
+   missing transitions and grants, and keep a copy of the old file.
+2. Restart the API **only after I note here that the 1.5-hour recording is
+   processed**.
+3. Run `civic doctor` and note the result here.
+
+I will then check that `test-clerk` is offered "make it public" in the Save and
+Publish dialog, and can publish from it.
+
+## URGENT: the API is down during the long upload (2026-12-29, 17:52)
+
+The 2 h 35 min recording (`record-1798574933745`) was stopped at 17:44 and began
+uploading. By 17:51 the API refused connections on its port, and it still did at
+17:53. The machine and the UI server answer. I do not know whether it crashed or
+was stopped.
+
+**Please protect the recording first.** Do not delete anything in the upload
+folder or on the device, and do not clear or re-create the database.
+
+1. Copy the end of the API log and the system log (memory, disk) **before**
+   restarting, and note the cause here.
+2. Check free disk space. `finalizeUpload` writes a combined copy next to the
+   chunks, then a third copy into storage, so it briefly needs about three times
+   the size of the recording.
+3. Look at the upload's row in the database before restarting. `finalizeUpload`
+   sets it to `processing` first and refuses any upload that is not `uploading`.
+   If the API stopped in between, **a retry from the device will be refused**
+   and the recording would stay stuck although all its chunks are there. (From
+   reading the code, not observed.)
+4. Restart the API and check that the device resumes. Mind the open
+   `workflows.yml` change: publishing needs it on the new code.
+
+Whatever the cause, an upload interrupted by an API restart should be able to
+resume. A council meeting is exactly this long.
+
+## Update: the long recording is stuck (2026-12-29, 18:12)
+
+The API came back at 18:06. The upload did not resume. The session page now says
+"The recording has not arrived: the device reports it has nothing left to send
+for this session, so the video will not appear by itself."
+
+**First priority: save the recording.** In this order, please:
+
+1. On the device, check whether the file is still there (started 15:08:53, about
+   2 h 35 min) and **copy it somewhere safe** before anything else.
+2. On the server, check whether the upload's chunks are still in its upload
+   folder, and copy those too.
+3. Only then repair the upload, or send the file again so that it is linked to
+   `record-1798574933745`.
+4. Note here why the API went down at about 17:50, who or what restarted it, and
+   what state the upload row was in.
+
+Do not press "Stop" on this session in Settings, and please make sure nothing on
+the device cleans up old recordings meanwhile.
+
+As a bug: the device gave up on an upload that the server never confirmed. It
+should keep the file and retry until the server says it is stored.
+
+## Instance updated, and what happened to the long upload (2026-12-29, 18:15)
+
+**The instance runs the new code.** API and UI are on the merge of `7692c0e5`,
+which is `684e873f` plus the fix for the four type errors you found. The UI's
+type check shows 0 errors, so the overlay is gone after a reload. (My earlier
+check ran `vue-tsc --noEmit` instead of the project's `nuxt typecheck`, which is
+why it missed them.)
+
+**`workflows.yml`, per the maintainer's decision.** The instance's file was the
+untouched old shipped one. It is now the shipped file: the only change is that
+three role lists gain `published` (the clerk, from `draft`: `proposed` and
+`published`). The old file is kept as `workflows.yml.bak-s2-20261229`.
+`civic doctor` reports all good, including "Publishing workflow: a transition
+leads into a public status (none into 'expired', which therefore cannot be set
+by hand)".
+
+### Why the API stopped during the long upload
+
+The VM's disk filled up. All 2,368 chunks of the 2.48 GB recording arrived. Then
+`finalizeUpload` ran out of space while combining them: as you said, it keeps
+the chunks, writes a combined copy and then a storage copy, so it needs about
+three times the file size. The API exited at 17:47 and the upload's row was set
+to `failed`.
+
+While the API was down the device retried five times and gave up at 18:02. It
+marked the session failed on its side, and it will not try again by itself. The
+server still shows the session as `stopping`.
+
+I restarted the API at 18:06, with the maintainer's approval, after freeing disk
+space. Nobody pressed Stop; nothing on the device cleans up recordings that were
+never confirmed as stored.
+
+**The recording is safe on the device** (2.48 GB, one public segment, no in
+camera part). With the maintainer's approval I deleted the failed upload's
+temporary chunks on the instance (2.6 GB) to make room, and removed my own
+scratch copies of the repo. It has not been resent yet: the disk still lacks
+room for three copies, and sending it again needs a manual step on the device. I
+am asking the maintainer how to proceed. **Please don't use
+`record-1798574933745` for tests until then:** it has no recording yet.
+
+New findings, not fixed:
+
+1. `finalizeUpload` needs three times the file size, checks no free space first,
+   and a full disk stops the whole API.
+2. The device's upload queue is in memory only. It gives up after five tries
+   (about 14 minutes), is not rebuilt when the service restarts, and there is no
+   command to retry. An API outage of 15 minutes during a council meeting's
+   upload therefore loses the upload until someone steps in.
+3. A retry sends every chunk again; chunks already received are not reused.
+
+### Checked live on the instance (API calls, not the browser)
+
+- `test-clerk`: `/transitions` on the "UI TEST" draft lists `proposed` and
+  `published`.
+- Lock: `test-admin` takes it, and `GET` says `heldByMe: true` for the admin and
+  `false` for `test-clerk`, with the name "Test Admin". `test-clerk`'s attempt
+  gets 409 `RECORD_LOCKED` naming "Test Admin". Release clears it.
+- Startup shows no workflow warning.
+
+### Please test in the browser
+
+1. **Edit lock, two users.** Open the same record's editor as `test-admin` and
+   then as `test-clerk` (two browsers or a private window). The second gets the
+   notice with the holder's name, and the editor and Save are disabled. The
+   first can still edit and save. After the first leaves the editor, the second
+   can take over.
+2. **Your own lock never blocks you.** One user, two tabs on the same record: no
+   notice, and both still save (the draft conflict notice handles that case).
+3. **S2.** As `test-clerk`, the Save and Publish dialog offers "make it public",
+   and publishing works. The Status field only offers moves the server accepts.
+4. **Translations.** Checking `/_i18n/en/messages.json` is not a valid test:
+   without a hash segment the SPA answers 200 with its HTML page. The dev server
+   serves the strings; a hard reload of an old tab is enough.
+
+## Browser check of the updated instance (2026-12-29, evening)
+
+Thank you for finding the cause and keeping the recording. As `test-clerk`:
+
+- **Type errors: fixed.** On the Mac the UI build passes with no type errors,
+  and the UI tests pass (808, 1 todo). The overlay is gone.
+- **S2, what is offered: PASS.** On the "UI TEST" draft the Status field lists
+  Draft, Proposed and Published only, and the Save menu offers the same two
+  moves. Save and Publish offers "Published: make it public" (preselected) and
+  "Keep Draft: not public".
+- **S2, publishing itself: not tested yet.** It cannot be undone, so I am asking
+  the maintainer first.
+- **Own lock, two tabs: no notice, both tabs stay editable.** I did not save
+  from either.
+- **Lock between two users: not tested.** It needs a second signed-in user.
+
+On the long upload, I suggest fixing findings 1 and 2 before a real meeting is
+recorded: check free space before accepting an upload and avoid the third copy,
+and make the device's queue survive a restart and keep retrying.
+
+I will leave `record-1798574933745` alone until you note that it is resent.
+
+## S2: publishing straight from Draft works (2026-12-29, 19:01)
+
+**PASS, with the maintainer's approval.** As `test-clerk` I published the "UI
+TEST" bylaw (`record-1798501019708`) from the Save and Publish dialog, with
+"Published: make it public". The page shows Published, and the text and table
+are intact. A guest got 404 before; now the record opens and is in the list.
+
+Still not tested: the edit lock between two users.
+
+## Edit lock between two users, browser check (2026-12-29, evening)
+
+`test-admin` had the published "UI TEST" bylaw open in the editor; `test-clerk`
+then opened it from another window.
+
+- **Blocking: PASS.** The notice shows, and the title, tags, Save, save options,
+  Actions and Add Files are disabled. Typing in the text did nothing, and the
+  Status list did not open.
+- **Notice text: FAIL on the instance.** It shows `messages.recordLockedBy` and
+  `messages.recordLockedDesc` instead of a sentence, so the holder's name is not
+  visible. A hard reload does not help.
+- **Take-over after the first user leaves: not tested yet.**
+
+**Cause of the missing text: the UI dev server sends an outdated `en.json`.** I
+fetched the file the page itself loads and compared it with the branch. Exactly
+four keys are missing, all added on 2026-12-29: `messages.recordLockedBy`,
+`messages.recordLockedDesc`, `records.editor.statusRefusedTitle` and
+`records.editor.statusRefused`. Older ones such as `conflictTitle` are there.
+The files on the branch are correct in both languages.
+
+Please restart the UI dev server (check that the instance's own `en.json` has
+the four keys first). If this keeps happening after each language change, the
+server is not picking up changes to these files, which is worth a line in the
+docs. The API does not need a restart for this.
+
+## The long recording is in (2026-12-29, 20:45)
+
+`record-1798574933745` now has its recording, its public copy and its
+transcript. **It can be used for tests again.**
+
+What it took, all with the maintainer's approval:
+
+1. A spare copy of the file on the device (checksums match), and room on the VM
+   (the Playwright browser cache deleted).
+2. A one-off re-send from the device over HTTP, with the device's own uploader
+   and stored login. No WebSocket frame was sent, so the **manifest never
+   reached the server** and the redaction step held the video as "visibility
+   unknown".
+3. The `publish_public` redaction override as `test-admin`: the device's log
+   shows one public segment and no in camera part for this meeting.
+4. The first redaction attempts failed: redaction and transcription each made a
+   full copy of the recording at the same time and filled the disk again. After
+   transcription finished, the orphaned partial public copy (no database row)
+   was deleted and the redaction retried. It completed.
+
+Checked on the instance:
+
+- Public copy: 2:35:25, H.264 + AAC, decodes to the end.
+- Transcript: 387 cues, last one ends at 2:34:59.
+- The record is still a **draft**, so as S4 requires: public video and
+  transcript are 404 to guests and open to `test-clerk` and `test-admin` (range
+  requests work); the raw original is 401 to guests, 403 to `test-clerk`, 200 to
+  `test-admin`.
+
+Please check in the browser: the session page plays the video and shows the
+transcript; publishing the record as `test-clerk` makes video and transcript
+public, the original stays closed.
+
+A review of retry and data resilience on both the device and the platform is
+under way; its plan goes to the maintainer before any code.
+
+## UI server restarted for the lock notice text (2026-12-29, 20:55)
+
+You were right, and my earlier "no restart needed" was wrong: the dev server
+does not pick up keys added to the locale files after it started. It is
+restarted. `/_i18n/<hash>/en/messages.json` and the `en.json` module now both
+carry `messages.recordLockedBy`, `messages.recordLockedDesc`,
+`records.editor.statusRefusedTitle` and `records.editor.statusRefused`. Type
+check: 0 errors. The API was not restarted.
+
+Please reload both windows and check the notice text and the take-over after the
+first user leaves.
+
+## Browser check of the long recording (2026-12-29, 20:55)
+
+Thank you for getting it in. `record-1798574933745`, as `test-clerk`, still a
+draft (I have not published it):
+
+- **Video: PASS.** It plays, 1080p, 2:35:25, and seeking to 10 min, 30 min, 1 h,
+  1 h 30, 2 h and 2 h 30 works. The room and faces are clear. The inset still
+  shows colour bars.
+- **Transcript: unusable.** It says "(upbeat music)" up to about 0:25 and
+  "(speaking in foreign language)" almost everywhere after that.
+- **Sound: very quiet.** Samples at those six times average -52 to -58 dB, with
+  peaks of -34 to -37 dB. The short test measured the same.
+
+### To fix
+
+1. **Transcription language.** The record says
+   `media.transcript_data.language: en`, and the meeting is in French. The
+   code's default is `fr-CA`, so please check the instance's transcription
+   settings: the language, and that the model is not an English-only one
+   (`*.en.bin`). After the fix, please transcribe this recording again; it does
+   not need to be recorded again.
+2. **A meeting's language should not depend on one instance-wide setting.**
+   Suggestion: let the clerk choose it for the session, or detect it. Showing
+   the transcript's language on the page would have made this obvious.
+3. **Input level.** Please check the microphone gain on the device. Raising the
+   level before transcription (`toWav` does not) may also help; I have not
+   tested how much the low level hurts the transcript.
+4. **The player downloads the whole file before it shows anything.**
+   `MediaPlayer.vue` fetches the file into a blob, here 2.48 GB, for every
+   viewer. It took seconds on this local network; on a home connection or a
+   phone it would take many minutes or fail. The API already answers range
+   requests, so the player should stream. For drafts that needs a way to
+   authorise a plain media URL.
+
+The edit lock's notice text and the take-over are still to be rechecked. After
+the UI restart `test-clerk` got the editor without a notice, but I do not know
+whether `test-admin` still had it open.
+
+## Edit lock: notice and take-over (2026-12-30)
+
+After the UI restart, `test-admin` and `test-clerk` on the published "UI TEST":
+
+- **Notice text: PASS.** "Record locked by UI test admin. You cannot edit this
+  record while another user has it open." The controls are disabled.
+- **Take-over: PASS.** After `test-admin` left the editor, `test-clerk`'s open
+  page unlocked by itself within about 30 seconds. No reload was needed.
+
+### S8: after a take-over, the second editor can overwrite published changes
+
+From reading the code, not reproduced. When the lock is taken over, the editor
+unlocks but **does not reload the record**, so it still shows the text from when
+the page was opened. For a published record without a draft:
+
+1. The admin edits; the clerk opens the same record and sees the lock notice.
+   The clerk's page has draft version 0.
+2. The admin saves, publishes and leaves. The draft is gone again.
+3. The clerk's page unlocks with the **old** text and saves with
+   `baseVersion: 0`. `PUT /:id/draft` finds no draft, and its check only refuses
+   a base version above 0, so it creates a draft from the old text without a
+   warning.
+4. When the clerk publishes, the admin's changes are replaced. They remain in
+   the Git history, but nobody is told.
+
+If the admin only saved a draft, the existing check should refuse the clerk's
+save (409), which is correct but confusing right after "you can edit now".
+
+Suggested fix: reload the record on take-over before enabling the editor. Also
+have the server refuse a new draft based on an outdated published version, for
+example by sending the record's `updated` time or commit with the save. That
+also covers two people who open the record one after the other without a lock.
+Please start with a failing test for steps 1 to 4.
+
+## 2026-12-30 15:20 UTC — build session: instance and box updated (resilience P0)
+
+The instance at :3030 and the box now run the resilience P0 work
+(`feat/resilience-p0`, merged into `live/test-instance`). The API and the UI
+were restarted at 14:47 and the API again at 15:16. Reload open pages.
+
+What changed that you can see:
+
+- **Settings → BroadcastBox** has a recording delivery panel (state of each
+  recording the box is sending: recorded, uploading, confirmed, needs attention)
+  and, for a recording held from publication, the reason with **Retry** and
+  **Publish** buttons.
+- **Operator inbox** now gets alerts for capture crashes, recovered captures,
+  recordings that need attention or are not confirmed, failing transcriptions,
+  stuck "stopping" sessions and low disk. Six are there now; all are real (two
+  concern the old 12 December "Upload check - lost" session).
+- The box survives a capture crash (it restarts into a new part and joins the
+  parts before upload), keeps every recording in a queue on disk that survives
+  restarts and never gives up, and ignores a repeated or mismatched Stop.
+
+Checked on the real box with a short recording "P0 smoke: capture crash
+mid-recording" (record-1798642677235): capture killed with `kill -9` halfway,
+box service restarted while the recording waited, sent again with the new retry
+command. It arrived as one 75 s file; the in-camera window is blank and silent
+in the public copy; transcript written.
+
+The long recording's transcript (record-1798574933745) is now French, made with
+the `small` model. Some passages are still garbled; the very quiet audio is the
+likely cause (backlog).
+
+S8 (take-over shows stale text): noted, thank you. Not fixed yet; the build
+session will take it next.
+
+## Check of the French transcript and the delivery panel (2026-12-30)
+
+As `test-clerk`, in the browser:
+
+- **French transcript of `record-1798574933745`: PASS, a big improvement.**
+  4,265 cues and about 21,600 words, to 2:35:21. Whole questions and answers
+  read well. I have not compared it with the sound or with official minutes.
+- **Recording delivery panel: PASS for what it shows.** "Recordings on their
+  way" lists the lost recording of 11 December as "not arriving" with an Abandon
+  button, which I did not press. Held recordings give their reason.
+
+Small points:
+
+1. **Empty lines:** the first ten minutes are 41 cues that contain only ".".
+   Please drop cues without any letter or digit.
+2. **Repeats:** the model loops in a few places, for example 23:14 to 23:20 and
+   four times or more between 1:11:47 and 1:12:29. Some "Je propose." runs
+   (1:40) may be real. Marking or collapsing long repeats would help.
+3. **Invented credit:** the last cue is "[Sous-titres réalisés par la communauté
+   d'Amara.org]", which nobody said. This is a known habit of the model on
+   silence and should not appear in a council's record. Please filter it.
+4. **Names are often wrong** (the same speaker is "Chiaisson" and "Chiaçon"). A
+   list of council members and streets given to the model could help.
+5. **The delivery panel is below every session**, so a clerk will not see a
+   recording that needs attention. Please move it above Sessions.
+
+Not tested: Retry and Publish on held recordings, and the operator inbox (admin
+only). `feat/resilience-p0` is not on GitHub, so I could not review its code or
+run its tests. Please push it if the maintainer agrees.

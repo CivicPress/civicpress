@@ -10,7 +10,11 @@ import {
 } from '../../utils/api-logger.js';
 import { requirePermission } from '../../middleware/auth.js';
 import { AuthenticatedRequest } from '../../middleware/auth.js';
-import { requireRecordPath, parseRecordMetadata } from './record-paths.js';
+import {
+  requireRecordPath,
+  requireVisibleRecord,
+  parseRecordMetadata,
+} from './record-paths.js';
 import { compareRecordVersions } from './diff-engine.js';
 import {
   getRecordCommitHistory,
@@ -123,6 +127,7 @@ export function registerDiffRoutes(router: Router): void {
 
         const dataDir = civicPress.getDataDir();
         const recordPath = requireRecordPath(dataDir, recordId);
+        await requireVisibleRecord(civicPress, req.user, recordPath, recordId);
 
         const git = simpleGit(dataDir);
 
@@ -221,6 +226,7 @@ export function registerDiffRoutes(router: Router): void {
 
         const dataDir = civicPress.getDataDir();
         const recordPath = requireRecordPath(dataDir, recordId);
+        await requireVisibleRecord(civicPress, req.user, recordPath, recordId);
 
         const git = simpleGit(dataDir);
 
@@ -287,6 +293,7 @@ export function registerDiffRoutes(router: Router): void {
 
         const dataDir = civicPress.getDataDir();
         const recordPath = requireRecordPath(dataDir, recordId);
+        await requireVisibleRecord(civicPress, req.user, recordPath, recordId);
 
         const git = simpleGit(dataDir);
 
@@ -363,6 +370,7 @@ export function registerDiffRoutes(router: Router): void {
 
         const dataDir = civicPress.getDataDir();
         const recordPath = requireRecordPath(dataDir, recordId);
+        await requireVisibleRecord(civicPress, req.user, recordPath, recordId);
 
         const git = simpleGit(dataDir);
 

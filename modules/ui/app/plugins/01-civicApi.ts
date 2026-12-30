@@ -1,4 +1,18 @@
+import type { ResponseType } from 'ofetch';
 import { setHeader } from '~/utils/http-headers';
+
+declare module 'ofetch' {
+  // Must repeat ofetch's own type parameters to merge with it.
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars, @typescript-eslint/no-explicit-any
+  interface FetchOptions<R extends ResponseType = ResponseType, T = any> {
+    /**
+     * Skip the generic error toast for this call (401 handling still runs).
+     * For calls whose caller explains the failure itself, such as a record
+     * lock held by someone else (409), polled every 30 seconds.
+     */
+    suppressErrorToast?: boolean;
+  }
+}
 
 export default defineNuxtPlugin(async (_nuxtApp) => {
   // Initialize CSRF token on plugin load (client-side only)
@@ -128,6 +142,11 @@ export default defineNuxtPlugin(async (_nuxtApp) => {
         return false;
       })();
 
+      // The caller handles this failure itself: no generic toast.
+      const showToast =
+        (options as { suppressErrorToast?: boolean } | undefined)
+          ?.suppressErrorToast !== true;
+
       // Handle specific HTTP status codes
       switch (response.status) {
         case 401:
@@ -157,7 +176,7 @@ export default defineNuxtPlugin(async (_nuxtApp) => {
           // Forbidden - show permission error
           handleError(apiError, {
             title: 'Access Denied',
-            showToast: true,
+            showToast,
           });
           break;
 
@@ -165,7 +184,7 @@ export default defineNuxtPlugin(async (_nuxtApp) => {
           // Validation error - show validation details
           handleError(apiError, {
             title: 'Validation Error',
-            showToast: true,
+            showToast,
           });
           break;
 
@@ -173,7 +192,7 @@ export default defineNuxtPlugin(async (_nuxtApp) => {
           // Server error - show generic error
           handleError(apiError, {
             title: 'Server Error',
-            showToast: true,
+            showToast,
           });
           break;
 
@@ -181,7 +200,7 @@ export default defineNuxtPlugin(async (_nuxtApp) => {
           // Generic error handling
           handleError(apiError, {
             title: translate('messages.requestFailed', 'Request failed'),
-            showToast: true,
+            showToast,
           });
       }
 

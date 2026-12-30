@@ -24,7 +24,8 @@ record. Hard boundaries:
   (validation + audit + Git), never the DB directly.
 - **NOT on the appliance.** The Pi captures and uploads; heavy AI runs here.
 - **Optional + degrades gracefully.** If the service is absent/disabled/unhealthy,
-  the **A/V is still public** — only the transcript/minutes are missing (or
+  the **A/V still lands** and is served to guests once the session record is
+  public (S4, 2026-12-28) — only the transcript/minutes are missing (or
   queued). The primary evidence is never blocked on AI.
 
 ```
@@ -78,7 +79,8 @@ Backends:
   "affordable / no vendor lock-in / data-sovereignty" ethos.
 - **`http` (cloud or external self-hosted GPU box):** POST audio to a configured
   endpoint. Covers both a cloud API and a municipality's own GPU machine.
-- **`noop`/absent:** engine unavailable → service inactive, A/V still public.
+- **`noop`/absent:** engine unavailable → service inactive; the A/V still lands
+  and is served once the session record is public.
 
 Speaker **diarization** is an optional engine capability (`segments[].speaker`);
 absent engines just omit it. Engine choice + endpoint/keys come from CivicPress
@@ -133,8 +135,11 @@ separate repo (keep it in the monorepo with the rest of `civic start`).
 
 ## 7. Trust, privacy, security
 
-- Trust tiers (parent §6): A/V auto-public; transcript auto-public but **labeled**
-  `transcript_status: automated`; structured minutes gated by clerk review.
+- Trust tiers (parent §6): A/V and transcript are public **with the record** —
+  guests get them once the session's status is in the public status list, never
+  before (S4, 2026-12-28, replaced "A/V auto-public"); the transcript is
+  **labeled** `transcript_status: automated`; structured minutes gated by clerk
+  review.
 - **Privacy:** council audio can include citizens → **self-hosted default**
   (`whisper-cpp`); cloud is opt-in. In-camera segments (`capture.segments[]`
   visibility) are **excluded** from transcription/publication.
@@ -143,7 +148,8 @@ separate repo (keep it in the monorepo with the rest of `civic start`).
 ## 8. Scope
 
 - **MVP:** poll → whisper-cpp transcript → `media.transcript` +
-  `transcript_status: automated`; A/V already public.
+  `transcript_status: automated`; the A/V is already linked to the session and
+  public once the session is.
 - **Next:** agenda-aligned draft `topics[]`; diarization (speaker turns);
   audio-version render; event-driven trigger; clerk-review UI for adoption.
 
@@ -310,7 +316,8 @@ The worker now boots with the API server, mirroring the realtime precedent
 exports `startInProcessTranscription(civicPress, rawConfig, logger, opts?)`:
 config-gated (`transcription.enabled` + a `TRANSCRIPTION_ENABLED=false` env opt-out),
 engine-availability-gated, and crash-safe (every failure path logs + returns
-`{ worker: null, started: false }` — the A/V stays public). It resolves storage via
+`{ worker: null, started: false }` — the A/V still lands and is served once the
+session record is public). It resolves storage via
 `civicPress.getService('storage')` + `initializeStorageService`, builds the
 `CoreRecordsGateway` + engine (`createEngine`), and runs `worker.start(pollIntervalMs)`.
 `CivicPressAPI.start()` calls it after the HTTP listener + realtime; `shutdown()` stops

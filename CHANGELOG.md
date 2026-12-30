@@ -55,6 +55,76 @@ database guarantee rather than a convention.
 
 ### Security
 
+- **Any editor could publish without review on an older workflow** (S2,
+  2026-12-29). The status-write guard checked only statuses that some transition
+  leads into. On the `workflows.yml` shipped before 2026-09-30 — which every
+  instance initialised before then still runs, since the file is copied once and
+  never migrated — no transition leads into `published`, so `published` passed
+  unchecked: the editor's Status field offered Published, any `records:edit`
+  role could set it on a draft and publish, and the review chain was skipped,
+  while the publish dialog (from `GET /:id/transitions`) said the record could
+  not be made public. `expired` was the same hole on the current shipped file.
+  Every write path — create, `PUT /records/:id`, draft save, publish — now gates
+  a move into a transition target **or into any public status** through one
+  guard, fail-closed (if the public-status list cannot be read, the shipped
+  public set is used), and answers `403 INVALID_STATUS_TRANSITION` when the
+  role's `can_transition` does not allow it. `/transitions` and the guard now
+  agree on every config: a role with no `can_transition` entry for a status used
+  to be _listed_ every graph transition from it and then refused each one; it is
+  now listed none. A first publish with an explicit target is also judged from
+  the draft's own status, as `/transitions` lists it, so `approved → published`
+  works without a `draft → published` edge. A `workflows.yml` with no usable
+  `statuses` list (so no initial status) used to skip the check on create, draft
+  create and first publish; those moves are now judged from `draft`.
+
+  ⚠️ **Upgrading an instance whose `workflows.yml` predates 2026-09-30:** nobody
+  can make a record public there until the file has a transition into
+  `published` — `approved → published`, plus `draft → published` for roles that
+  publish directly, each granted in the role's `can_transition`. If the file was
+  never edited, `civic config:reset workflows` replaces it with the shipped one
+  (diff it first); restart the API afterwards, since the workflow config is read
+  once. Defaults are deliberately **not** merged into your file, because that
+  would rewrite your separation of duties. The API logs a warning at startup,
+  `civic doctor` reports the missing transition with the edges to add, and
+  validating the file returns it as a warning.
+
+  In the editor, the **Status field** now offers only the saved status plus the
+  moves `/transitions` lists from it (a new record: its initial status), so it
+  can no longer pick what the server refuses; a save refused with
+  `INVALID_STATUS_TRANSITION` shows the reason and puts the field back.
+
+  Setting **`expired`** by hand now needs a transition into it too (none ships;
+  e.g. `published: [archived, expired]` plus the grant). Nothing in CivicPress
+  sets `expired` itself.
+
+- **A record's files were reachable before the record was public** (S4,
+  maintainer decision 2026-12-28). A draft BroadcastBox session's redacted video
+  and transcript were served to anyone holding the file id, because `recordings`
+  and `transcripts` were `access: public`; so was any file a draft used from the
+  `public` or `sessions` folder; and the diff routes handed a draft's file ids
+  (and full frontmatter) to any self-registered account. The storage read gate
+  now follows the RECORD: a file referenced only by records that are not public
+  (status not in the public status list, or an editor draft) is answered 404 to
+  everyone without `records:view_unpublished`, whatever the folder's access
+  level; once the record is public — published, archived or expired — guests get
+  it. This also fixes archived and expired records' attachments, which stayed
+  closed because the old check knew only `published`. The diff routes apply the
+  record status gate. A file that no record references yet in a record-file
+  folder (`recordings`, `transcripts`, `sessions`, `attachments`: a superseded
+  transcript, a video between upload and link) is served only to holders of
+  `records:view_unpublished`, and those folders can be listed only with that
+  permission or `storage:manage` — the listing gave a self-registered account
+  every draft session's transcript ids. File responses carry
+  `Cache-Control: private, no-cache` and `Vary: Authorization`.
+
+  **Upgrading an existing instance:** its own `.system-data/storage.yml` keeps
+  `recordings`, `transcripts` and `sessions` at `access: public`. The gate
+  protects record files regardless, but set those three folders to
+  `access: authenticated` by hand so files no record references yet are closed
+  too. `civic doctor` warns until you do, and the storage module logs the same
+  warning once. Draft review needs `records:view_unpublished`: if the instance's
+  own `roles.yml` predates 2026-09-30, add it to the roles that review drafts.
+
 - **A record file could execute code.** `gray-matter` ships a JavaScript
   front-matter engine and selects it from the text that follows the opening
   delimiter, so a file beginning `---js` was passed to `eval` by whatever parsed
@@ -221,6 +291,57 @@ database guarantee rather than a convention.
   gate defeated by an error message. Removed.
 
 ### Fixed
+
+- **Record edit locking works, and never against your own lock** (UI test
+  2026-12-29). The editor never took a lock at all: the lock was set up after
+  the record loaded, past an `await`, so its mount/unmount hooks never
+  registered and no `/lock` request was ever sent; the form also read the lock
+  through a Ref inside a ref, so "locked" was always false, and a `409` was
+  never recognised. Fixing only those would have disabled the editor for the
+  person holding the lock, because the server keys locks by user id and the form
+  compared usernames. Now the editor takes the lock once the record has loaded,
+  renews it, releases it on close (after any lock request still in flight, and
+  not at all when the editor was closed before the record loaded), and while
+  someone else holds it shows **"Record locked by &lt;name&gt;"**, disables
+  editing, Save and autosave, and takes the lock once it is free. Your own lock
+  never disables anything. Collaborative mode takes no lock. `GET` and
+  `POST /api/v1/records/:id/lock` now also answer `heldByMe` and `lockedByName`
+  (a display name or username, never an email), as does the `409 RECORD_LOCKED`
+  `error.details`. An expired lock no longer reads as held until the UTC date
+  changes. Lock requests no longer raise the generic "Request failed" toast
+  (`$civicApi` gained a `suppressErrorToast` option). The lock stays advisory:
+  the server still accepts a save from someone who does not hold it. See
+  docs/specs/records.md "Edit locks".
+
+- **A direct record update can no longer set or remove server-owned fields.**
+  `PUT /api/v1/records/:id` passed `metadata` and `attachedFiles` straight to
+  the record, so any `records:edit` holder could write `metadata.capture` — and
+  the redaction worker publishes whatever `capture.av_file` names (with
+  `all_public: true`, unredacted) — clear the capture, replace `media` and with
+  it the transcript, change `transcript_status` or an assigned
+  `document_number`, or detach the public Recording. The update now keeps the
+  record's values for those fields, as publishing a draft does, and still
+  applies the rest of the request; the response is `200` with the stored record,
+  the ignored values dropped silently. It also reads and writes under the
+  `capture:<id>` lock the capture writers take, so a capture write landing
+  mid-update is no longer reverted; a lock that stays busy past the acquire
+  budget answers `409 SAGA_LOCK_ERROR`. The update writes only the metadata keys
+  the request sends, and `POST /records/:id/status` only its status keys instead
+  of re-sending the whole metadata it read, so a transcript write-back landing
+  mid-update is not reverted either. Internal writers (BroadcastBox,
+  transcription, file sync) are unchanged. See docs/specs/records.md
+  "Server-owned fields".
+
+- **Publishing a draft keeps the transcript's draft minutes the draft never
+  saw.** The transcription service seeds `topics` and `minutes_status: draft`
+  onto the record. A clerk's draft taken before that (or saved by the editor,
+  which never loads them) lacked both keys, and publishing it dropped them from
+  the record row and file. The draft minutes are clerk-owned, so they are not
+  server-owned: a draft that holds the key still wins — including `topics: []`
+  or `null`, a deliberate clear — and a draft without it now keeps the record's
+  value (`RECORD_SEEDED_METADATA_PATHS` in
+  `core/src/records/server-owned-fields.ts`; docs/specs/records.md "Server-owned
+  fields").
 
 - **The audit trail is complete and durable.** Three things were true of it
   until 2026-10-02. The Settings → Activity page read the activity file — its

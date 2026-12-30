@@ -40,6 +40,15 @@ export const prependTitleToMarkdown = (
   if (!content.trim()) {
     return titleLine;
   }
+  // The body already starts with this title as its H1: do not add it twice
+  // (leading blank lines dropped so the stored file starts with the heading).
+  // Only when a reload would read back the same title: extractTitleFromMarkdown
+  // keeps case, inner spacing and closing # marks, so anything looser would
+  // rewrite the record's title.
+  const body = content.replace(/^(?:[ \t]*\r?\n)+/, '');
+  if (title.trim() && extractTitleFromMarkdown(body) === title.trim()) {
+    return body;
+  }
   // Ensure there's a blank line between title and content
   return `${titleLine}\n\n${content}`;
 };

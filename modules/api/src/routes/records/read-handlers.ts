@@ -42,6 +42,18 @@ export function registerReadRoutes(
           'Sort must be one of: updated_desc, created_desc, title_asc, title_desc'
         )
         .customSanitizer((value) => value?.toLowerCase()),
+      query('public')
+        .optional()
+        // `isString().bail()` first, as for `sort`: sent twice it arrives as
+        // an array, `isIn` passes that element by element, and the comparison
+        // in the handler then does not match — a request that reads "public
+        // only" answered with the unfiltered list. Any value but `true` is a
+        // 400 for the same reason: nothing here may quietly mean "everything".
+        .isString()
+        .withMessage('Public must be a string')
+        .bail()
+        .isIn(['true'])
+        .withMessage('Public, when given, must be: true'),
     ],
     optionalAuth(recordsService.getCivicPress()),
     async (req: Request, res: Response) => {
@@ -64,6 +76,15 @@ export function registerReadRoutes(
         }
 
         const { type, limit, page, sort } = req.query;
+
+        // `public=true` asks for the list an anonymous reader gets, whoever is
+        // asking. The home page's "Latest Public Records" sent no such thing,
+        // so a clerk — who holds `records:view_unpublished` — was shown drafts
+        // under that heading. Listing as no user is how the service is told to
+        // apply the public-status gate, so which statuses are public stays
+        // decided there, from configuration, and not by a list of status names
+        // kept in a client.
+        const listAs = req.query.public === 'true' ? undefined : req.user;
 
         // Validate relevance sort is not used on records endpoint
         if (sort === 'relevance') {
@@ -113,7 +134,7 @@ export function registerReadRoutes(
             page: currentPage,
             sort: (sort as string) || 'created_desc', // Default to created_desc
           },
-          req.user
+          listAs
         );
 
         logger.info(

@@ -4,7 +4,15 @@
  * Manages recording session lifecycle tied to CivicPress session records
  */
 
-import type { Logger, RecordManager, DatabaseService } from '@civicpress/core';
+import type {
+  Logger,
+  RecordManager,
+  DatabaseService,
+  DraftRow,
+  CreateRecordRequest,
+  AuthUser,
+  RecordData,
+} from '@civicpress/core';
 import { coreInfo, coreWarn, coreError } from '@civicpress/core';
 import { v4 as uuidv4 } from 'uuid';
 import { BroadcastSessionModel } from '../models/broadcast-session.js';
@@ -88,9 +96,33 @@ export const UPLOAD_MISSING_GRACE_MS = 60_000;
 const INTERRUPTED_ON_DEVICE =
   'Recording interrupted: the device is no longer recording this session';
 
+/** Record statuses a meeting is over in: nothing more is recorded into it. */
+export const FINAL_RECORD_STATUSES = ['archived', 'expired', 'rejected'];
+
+/** A broadcast session in one of these still owns its record's recording. */
+const IN_FLIGHT_SESSION_STATUSES: SessionStatus[] = [
+  'pending',
+  'recording',
+  'stopping',
+  'encoding',
+  'uploading',
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- stored JSON, shape varies by column
+function parseJson(value: string | null | undefined): any {
+  if (!value) return undefined;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return undefined;
+  }
+}
+
 export class SessionController {
   private sessionModel: BroadcastSessionModel;
   private deviceEventModel: DeviceEventModel;
+  /** Record ids a startSession is checking and creating a session for. */
+  private startingRecords = new Set<string>();
   /** Session id → when the device was first seen NOT recording it. */
   private missingOnDeviceSince = new Map<string, number>();
   /** sessionId → when the device first reported a different visibility. */
@@ -157,7 +189,9 @@ export class SessionController {
    * Create-on-demand: draft a CivicPress `session` record, then start recording
    * against it — so an operator can "start recording this meeting" without
    * pre-creating the record. The record is created as a DRAFT (a clerk curates +
-   * publishes later); the A/V is public regardless. Optionally links the session
+   * publishes later). Its recording, transcript and attachments reach guests
+   * only once the clerk makes the record public (S4, 2026-12-28; this replaced
+   * the earlier "A/V is public regardless" rule). Optionally links the session
    * to a `meeting` record (via `linked_records`) so a meeting owns its recordings.
    */
   async quickStartSession(request: {
@@ -205,7 +239,9 @@ export class SessionController {
       {
         title,
         type: 'session',
-        status: 'draft', // a clerk reviews + publishes later; A/V is public regardless
+        // A clerk reviews + publishes later; until then guests get none of
+        // its files (S4: the storage read gate follows the record's status).
+        status: 'draft',
         content: `# ${title}\n`,
         metadata: {},
         ...(request.meetingId
@@ -276,9 +312,17 @@ export class SessionController {
   }
 
   /**
-   * Start a recording session
+   * Start a recording session into an existing CivicPress `session` record
+   * (published, or a draft that was never published).
+   *
+   * Refused when the record is not a session, its status is final, another
+   * recording of it is still in flight, or — with `refuseIfRecorded` — it
+   * already has a recording.
    */
-  async startSession(request: StartSessionRequest): Promise<BroadcastSession> {
+  async startSession(
+    request: StartSessionRequest,
+    options: { refuseIfRecorded?: boolean } = {}
+  ): Promise<BroadcastSession> {
     // Verify device exists and is active
     const device = await this.deviceManager.getDevice(request.deviceId);
     if (!device) {
@@ -307,40 +351,113 @@ export class SessionController {
     }
 
     // Verify CivicPress session record exists (published record or draft)
-    let sessionRecord = await this.recordManager.getRecord(
-      request.civicpressSessionId
-    );
-    if (!sessionRecord) {
-      // Record may exist only as a draft (not yet published)
-      const draft = await this.db.getDraft(request.civicpressSessionId);
-      if (draft && draft.type === 'session') {
-        sessionRecord = { id: draft.id, type: draft.type } as any;
-      }
-    }
-    if (!sessionRecord) {
+    const recordId = request.civicpressSessionId;
+    // From here to the session row the checks and the draft move are not one
+    // atomic step: a second start on the same record (two clicks, two
+    // operators) would pass the in-flight check too. One at a time.
+    if (this.startingRecords.has(recordId)) {
       throw new Error(
-        `CivicPress session record not found: ${request.civicpressSessionId}`
+        `Record ${recordId} is already being recorded (a start is under way)`
       );
+    }
+    this.startingRecords.add(recordId);
+    let created: BroadcastSession;
+    try {
+      created = await this.createSessionForRecord(request, recordId, options);
+    } finally {
+      this.startingRecords.delete(recordId);
+    }
+
+    return this.startOnDevice(request, created);
+  }
+
+  /** The record checks, the draft move and the session row of startSession. */
+  private async createSessionForRecord(
+    request: StartSessionRequest,
+    recordId: string,
+    options: { refuseIfRecorded?: boolean }
+  ): Promise<BroadcastSession> {
+    const found = await this.recordManager.getRecord(recordId);
+    // A record written in the editor and never published exists only in
+    // `record_drafts` (the agenda a clerk writes before the meeting).
+    const draftOnly = found ? null : await this.db.getDraft(recordId);
+    const sessionRecord: Pick<
+      RecordData,
+      'type' | 'status' | 'title' | 'metadata'
+    > | null = found
+      ? found
+      : draftOnly
+        ? {
+            type: draftOnly.type,
+            status: draftOnly.status || 'draft',
+            title: draftOnly.title,
+            metadata: parseJson(draftOnly.metadata) ?? {},
+          }
+        : null;
+    if (!sessionRecord) {
+      throw new Error(`CivicPress session record not found: ${recordId}`);
     }
 
     if (sessionRecord.type !== 'session') {
       throw new Error(
-        `Record ${request.civicpressSessionId} is not a session record (type: ${sessionRecord.type})`
+        `Record ${recordId} is not a session record (type: ${sessionRecord.type})`
       );
+    }
+
+    // A record that is over is not recorded into.
+    const status = sessionRecord.status || 'draft';
+    if (FINAL_RECORD_STATUSES.includes(status)) {
+      throw new Error(
+        `Record ${recordId} cannot be recorded: its status is ${status}`
+      );
+    }
+
+    // Recording again replaces the record's recording (linkFileToSession
+    // clears the public variant). Only on purpose: the operator routes ask
+    // for a record that has none.
+    if (options.refuseIfRecorded && sessionRecord.metadata?.capture?.av_file) {
+      throw new Error(`Record ${recordId} already has a recording`);
+    }
+
+    // One recording per record at a time: two would overwrite each other's
+    // `capture`. A stopped one counts until its upload has landed.
+    const inFlight = (
+      (await this.sessionModel.list({ civicpressSessionId: recordId })) ?? []
+    ).find((s) => IN_FLIGHT_SESSION_STATUSES.includes(s.status));
+    if (inFlight) {
+      throw new Error(
+        `Record ${recordId} is already being recorded (broadcast session ${inFlight.id})`
+      );
+    }
+
+    // Everything that writes the recording onto the record (upload finalize,
+    // the device manifest, redaction, transcription) reads the `records`
+    // table, so a draft-only record never received its video. Give it a row
+    // there now, as quick-start does for the record it creates.
+    if (draftOnly) {
+      await this.moveDraftToRecords(draftOnly);
     }
 
     // Create broadcast session
     const sessionId = uuidv4();
+    const title = request.metadata?.title ?? sessionRecord.title;
     const session: Omit<BroadcastSession, 'createdAt' | 'updatedAt'> = {
       id: sessionId,
       deviceId: request.deviceId,
-      civicpressSessionId: request.civicpressSessionId,
+      civicpressSessionId: recordId,
       status: 'pending',
-      metadata: request.metadata || {},
+      // The title is kept on the session so lists can name it.
+      metadata: { ...(request.metadata || {}), ...(title ? { title } : {}) },
     };
 
-    const created = await this.sessionModel.create(session);
+    return this.sessionModel.create(session);
+  }
 
+  /** Deliver start_session for a created session and record the outcome. */
+  private async startOnDevice(
+    request: StartSessionRequest,
+    created: BroadcastSession
+  ): Promise<BroadcastSession> {
     // FA-BB-008: deliver start_session and only advance the FSM to 'recording'
     // once the device has actually confirmed it. Previously the row was flipped
     // to 'recording' immediately after a fire-and-forget send, so a dead socket
@@ -455,6 +572,74 @@ export class SessionController {
     });
 
     return updated;
+  }
+
+  /**
+   * Who wrote a draft: the editor stores the user id in `created_by` and the
+   * username in `author`. An account that cannot be found (deleted) gives a
+   * user with id 0 and no role, never a made-up one.
+   */
+  private async draftAuthor(draft: DraftRow): Promise<AuthUser> {
+    const username = draft.author || draft.created_by || 'unknown';
+    try {
+      const byId = /^\d+$/.test(draft.created_by ?? '')
+        ? await this.db.getUserById(Number(draft.created_by))
+        : null;
+      const row = byId ?? (await this.db.getUserByUsername(username));
+      if (row) {
+        return {
+          id: row.id,
+          username: row.username,
+          role: row.role,
+          name: row.name,
+          email: row.email,
+        };
+      }
+    } catch (error) {
+      coreWarn('Could not look up the author of a draft session record', {
+        operation: 'broadcast-box:session:draft-author',
+        civicpressSessionId: draft.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return { id: 0, username, role: '' };
+  }
+
+  /**
+   * Give a record that exists only in `record_drafts` its row in `records`,
+   * with the draft's own title, body, status and links, then remove the draft
+   * row. Publishing that draft later would replace the record's metadata with
+   * the draft's — which has no `capture` — so it must not stay behind. The
+   * record keeps its status (a draft stays a draft, invisible to the public).
+   */
+  private async moveDraftToRecords(draft: DraftRow): Promise<void> {
+    const metadata = parseJson(draft.metadata) ?? {};
+    const request: CreateRecordRequest = {
+      title: draft.title,
+      type: draft.type,
+      status: draft.status || 'draft',
+      workflowState: draft.workflow_state || 'draft',
+      content: draft.markdown_body ?? '',
+      metadata,
+      geography: parseJson(draft.geography),
+      attachedFiles: parseJson(draft.attached_files),
+      linkedRecords: parseJson(draft.linked_records),
+      linkedGeographyFiles: parseJson(draft.linked_geography_files),
+      createdAt: draft.created_at,
+    };
+    // The draft's author stays the record's author.
+    const author = await this.draftAuthor(draft);
+    if (author.id === 0) {
+      // No account to take a role, name or email from: say only who wrote
+      // it (createRecordWithId writes authorId only for a real id).
+      request.authors = [{ name: author.username, username: author.username }];
+    }
+    await this.recordManager.createRecordWithId(draft.id, request, author);
+    await this.db.deleteDraft(draft.id);
+    coreInfo('Draft session record moved to records for recording', {
+      operation: 'broadcast-box:session:draft-moved',
+      civicpressSessionId: draft.id,
+    });
   }
 
   /**

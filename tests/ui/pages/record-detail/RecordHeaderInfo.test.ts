@@ -55,7 +55,11 @@ describe('RecordHeaderInfo', () => {
     expect(text).toContain('bylaw');
     expect(text).toContain('Published');
     expect(text).toContain('clerk-jo');
-    expect(formatDate).toHaveBeenCalledWith('2026-01-01T00:00:00Z');
+    // Midnight UTC is a date written without a time of day: formatted as that
+    // day, whatever the reader's time zone (RecordHeaderInfo.dates.test.ts).
+    expect(formatDate).toHaveBeenCalledWith('2026-01-01T00:00:00Z', {
+      timeZone: 'UTC',
+    });
     expect(text).toContain('D(2026-01-01T00:00:00Z)');
     expect(getTypeIcon).toHaveBeenCalledWith('bylaw');
   });
