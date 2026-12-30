@@ -6,7 +6,8 @@
  * that repeats (a finalize retried by the device, a worker failing every
  * cycle) collapses into one open inbox row instead of a flood:
  *
- *   bb:upload-finalize-failed:<uploadId>   finalize failed (file not stored)
+ *   bb:upload-finalize-failed:<uploadId>   finalize failed (file not stored;
+ *                                          first failed upload per session)
  *   bb:link-failed:<uploadId>              stored, but not linked to its record
  *   bb:redaction-escalated:<recordId>      redaction gave up / held for review
  *   bb:transcription-failing:<recordId>    transcription keeps failing

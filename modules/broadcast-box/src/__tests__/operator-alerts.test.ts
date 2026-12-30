@@ -400,6 +400,81 @@ describe('real inbox', () => {
       }
     });
 
+    it('fault: a persistent failure retried as new uploads raises ONE row per session', async () => {
+      // P0: every device retry is a new upload id and a 500 is retried
+      // without limit, so a full disk used to add one critical row per retry.
+      const root = await fs.mkdtemp(join(tmpdir(), 'bb-finalize-alert-rep-'));
+      try {
+        const data = Buffer.alloc(256, 2);
+        const failedRows: Array<{ id: string; status: string }> = [];
+        const storage = {
+          uploadFileStream: vi.fn(async () => {
+            throw Object.assign(new Error('ENOSPC: no space left on device'), {
+              code: 'ENOSPC',
+            });
+          }),
+          deleteFile: vi.fn(),
+        };
+        const processor = new UploadProcessor(
+          {} as any,
+          storage as any,
+          root,
+          logger,
+          undefined,
+          new BroadcastBoxAlerts(() => notifier)
+        );
+        (processor as any).uploadModel = {
+          getById: vi.fn(async (id: string) => ({
+            id,
+            sessionId: 's-rep',
+            deviceId: DEVICE,
+            fileName: 'meeting.mp4',
+            fileSize: data.length,
+            fileHash: crypto.createHash('sha256').update(data).digest('hex'),
+            mimeType: 'video/mp4',
+            status: 'uploading',
+          })),
+          update: vi.fn(async (id: string, patch: { status?: string }) => {
+            if (patch.status === 'failed') failedRows.push({ id, status: 'failed' });
+          }),
+          list: vi.fn(async () => [...failedRows].reverse()),
+        };
+        for (const id of ['rep-1', 'rep-2', 'rep-3']) {
+          const up = join(root, 'tmp', 'uploads', id);
+          await fs.mkdir(up, { recursive: true });
+          await fs.writeFile(join(up, 'chunk-0'), data);
+          await expect(processor.finalizeUpload(id)).rejects.toThrow(/ENOSPC/);
+        }
+        const rows = await inbox();
+        expect(rows).toHaveLength(1);
+        expect(await dedupeKeyOf(rows[0].id)).toBe(
+          'bb:upload-finalize-failed:rep-1'
+        );
+
+        // A different session still gets its own alert.
+        (processor as any).uploadModel.getById = vi.fn(async (id: string) => ({
+          id,
+          sessionId: 's-other',
+          deviceId: DEVICE,
+          fileName: 'other.mp4',
+          fileSize: data.length,
+          fileHash: crypto.createHash('sha256').update(data).digest('hex'),
+          mimeType: 'video/mp4',
+          status: 'uploading',
+        }));
+        (processor as any).uploadModel.list = vi.fn(async () => [
+          { id: 'oth-1', status: 'failed' },
+        ]);
+        const up = join(root, 'tmp', 'uploads', 'oth-1');
+        await fs.mkdir(up, { recursive: true });
+        await fs.writeFile(join(up, 'chunk-0'), data);
+        await expect(processor.finalizeUpload('oth-1')).rejects.toThrow();
+        expect(await inbox()).toHaveLength(2);
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    });
+
     it('fault: the inbox write itself fails — finalize still throws its own error', async () => {
       const root = await fs.mkdtemp(join(tmpdir(), 'bb-finalize-alert2-'));
       try {

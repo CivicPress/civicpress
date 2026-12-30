@@ -491,8 +491,16 @@ export class UploadProcessor {
         }
       }
 
-      // Tell the operator (P0-E). Deduped per upload; never throws.
-      if (this.alerts) {
+      // Tell the operator (P0-E). Deduped per upload (contract key) AND only
+      // for the FIRST failed upload of a session: in P0 every device retry is
+      // a new upload id, and a persistent cause (full disk, quota) would
+      // otherwise add one critical row per retry, every <=15 min. The
+      // recording-unconfirmed / needs-attention alerts track it from there.
+      // Never throws.
+      if (
+        this.alerts &&
+        !(await this.isRepeatSessionFailure(uploadId, upload.sessionId))
+      ) {
         await this.alerts
           .finalizeFailed({
             uploadId,
@@ -506,6 +514,28 @@ export class UploadProcessor {
       }
 
       throw error;
+    }
+  }
+
+  /**
+   * True when another upload of the same session has already failed, so its
+   * finalize-failed alert already told the operator. Unknown (no session, a
+   * failed query) counts as NOT a repeat: better one extra row than none.
+   */
+  private async isRepeatSessionFailure(
+    uploadId: string,
+    sessionId: string | undefined
+  ): Promise<boolean> {
+    if (!sessionId) return false;
+    try {
+      const failed = await this.uploadModel.list({
+        sessionId,
+        status: 'failed',
+        limit: 2,
+      });
+      return failed.some((u) => u.id !== uploadId);
+    } catch {
+      return false;
     }
   }
 
