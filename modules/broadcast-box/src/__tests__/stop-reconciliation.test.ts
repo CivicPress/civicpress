@@ -28,6 +28,10 @@ import {
   BroadcastBoxAlerts,
   stuckStoppingKey,
 } from '../services/operator-alerts.js';
+import {
+  withSessionLock,
+  sessionLocksHeld,
+} from '../services/session-metadata-lock.js';
 
 const logger = {
   info: vi.fn(),
@@ -465,6 +469,85 @@ describe('stop reconciliation (P0 contract section 7)', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('race: a status report written while a stop re-send is recorded is not lost', async () => {
+    // metadata is replaced whole. resendStop used to read the row, and a
+    // `confirmed` report (RecordingStatusService, same row) landing before its
+    // write was silently overwritten. Both now take one per-session lock.
+    await makeSession('s-race', {
+      status: 'stopping',
+      stoppedAt: new Date(Date.now() - 60_000),
+    });
+    device.capturing = 's-race';
+    device.loseStops = 1;
+
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let armed = false;
+    let hit!: () => void;
+    const reached = new Promise<void>((r) => (hit = r));
+    commandService.executeCommand.mockImplementation(async (req: any) => {
+      const res = await device.execute(req);
+      if (req.action === 'stop_session') armed = true;
+      return res;
+    });
+    const realGet = sessions.getById.bind(sessions);
+    const spy = vi
+      .spyOn(BroadcastSessionModel.prototype, 'getById')
+      .mockImplementation(async function (this: any, id: string) {
+        const row = await realGet(id);
+        if (armed && id === 's-race') {
+          armed = false;
+          hit();
+          await gate; // hold the re-send between its read and its write
+        }
+        return row;
+      });
+    try {
+      const reporting = report(Date.now());
+      await reached;
+      // The RecordingStatusService write path, through the same lock.
+      const confirm = withSessionLock('s-race', async () => {
+        const fresh = (await realGet('s-race'))!;
+        await sessions.update('s-race', {
+          metadata: {
+            ...fresh.metadata,
+            deviceRecording: { state: 'confirmed', confirmedAt: 'now' },
+          },
+        });
+      });
+      await new Promise((r) => setTimeout(r, 50));
+      release();
+      await Promise.all([reporting, confirm]);
+    } finally {
+      spy.mockRestore();
+    }
+
+    const meta = (await sessions.getById('s-race'))!.metadata;
+    expect(meta.stopResend?.count).toBe(1);
+    expect(meta.deviceRecording).toMatchObject({ state: 'confirmed' });
+    expect(sessionLocksHeld()).toBe(0);
+  });
+
+  it('race: abandon and a concurrent marker write keep both fields', async () => {
+    await makeSession('s-ab', {
+      status: 'stopping',
+      stoppedAt: new Date(Date.now() - 60_000),
+    });
+    const other = withSessionLock('s-ab', async () => {
+      const fresh = (await sessions.getById('s-ab'))!;
+      await new Promise((r) => setTimeout(r, 30));
+      await sessions.update('s-ab', {
+        metadata: { ...fresh.metadata, deviceUploadFailed: { at: 'x' } },
+      });
+    });
+    const abandoned = controller.abandonSession('s-ab', 'clerk');
+    await Promise.all([other, abandoned]);
+    const s = (await sessions.getById('s-ab'))!;
+    expect(s.status).toBe('failed');
+    expect(s.metadata.abandoned).toBeTruthy();
+    expect(s.metadata.deviceUploadFailed).toEqual({ at: 'x' });
   });
 
   // -- stuck `stopping` sweep -------------------------------------------------

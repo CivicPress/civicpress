@@ -32,6 +32,7 @@ import type {
 } from '../types/index.js';
 import type { DeviceProtocolFlags } from './device-connection-tracker.js';
 import { captureAlertKey } from './operator-alerts.js';
+import { withSessionLock } from './session-metadata-lock.js';
 
 /** `capture.alert` kinds (P0 contract section 3); anything else is ignored. */
 export const CAPTURE_ALERT_KINDS: readonly CaptureAlertKind[] = [
@@ -284,8 +285,6 @@ const sessionLabel = (s: BroadcastSession) =>
 export class RecordingStatusService {
   private readonly warnAfterMs: number;
   private readonly criticalAfterMs: number;
-  /** Per-session promise chain: reports for one session apply in order. */
-  private readonly locks = new Map<string, Promise<unknown>>();
   private timer?: NodeJS.Timeout;
   private bootTimer?: NodeJS.Timeout;
   private sweeping = false;
@@ -989,16 +988,12 @@ export class RecordingStatusService {
 
   // -- helpers -------------------------------------------------------------------
 
-  private async withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
-    const prior = this.locks.get(key) ?? Promise.resolve();
-    const run = prior.then(fn, fn);
-    const settled = run.catch(() => undefined);
-    this.locks.set(key, settled);
-    try {
-      return await run;
-    } finally {
-      if (this.locks.get(key) === settled) this.locks.delete(key);
-    }
+  /**
+   * Reports for one session apply in order, and in order with
+   * SessionController's metadata writers (one process-wide lock).
+   */
+  private withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    return withSessionLock(key, fn);
   }
 
   private async safeDevice(deviceId: string) {

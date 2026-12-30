@@ -35,6 +35,7 @@ import {
   stuckStoppingKey,
   type BroadcastBoxAlerts,
 } from './operator-alerts.js';
+import { withSessionLock } from './session-metadata-lock.js';
 
 /**
  * The device did not confirm a visibility change. The stored state was NOT
@@ -1036,15 +1037,25 @@ export class SessionController {
     session: BroadcastSession,
     now: number
   ): Promise<void> {
+    const at = new Date(now).toISOString();
+    // Re-read under the shared session lock: the copy we decided on was read
+    // before an awaited list(), and a status report may have written since.
+    const adopted = await withSessionLock(session.id, async () => {
+      const fresh = await this.sessionModel.getById(session.id);
+      if (!fresh || fresh.status !== 'failed' || fresh.metadata?.abandoned) {
+        return false;
+      }
+      await this.sessionModel.update(session.id, {
+        status: 'recording',
+        error: '',
+        ...(fresh.startedAt ? {} : { startedAt: fresh.createdAt }),
+        metadata: { ...(fresh.metadata ?? {}), adoptedAt: at },
+      });
+      return true;
+    });
+    if (!adopted) return;
     this.stopResends.delete(session.id);
     this.missingOnDeviceSince.delete(session.id);
-    const at = new Date(now).toISOString();
-    await this.sessionModel.update(session.id, {
-      status: 'recording',
-      error: '',
-      ...(session.startedAt ? {} : { startedAt: session.createdAt }),
-      metadata: { ...(session.metadata ?? {}), adoptedAt: at },
-    });
     this.connectionTracker.updateDeviceState(session.deviceId, {
       status: 'recording',
       activeSessionId: session.id,
@@ -1128,16 +1139,19 @@ export class SessionController {
     lastResult = lastResult.slice(0, 200);
 
     try {
-      const fresh = (await this.sessionModel.getById(session.id)) ?? session;
-      await this.sessionModel.update(session.id, {
-        metadata: {
-          ...(fresh.metadata ?? {}),
-          stopResend: {
-            count: state.count,
-            lastSentAt: new Date(state.lastSentAt).toISOString(),
-            lastResult,
+      await withSessionLock(session.id, async () => {
+        const fresh = await this.sessionModel.getById(session.id);
+        if (!fresh) return;
+        await this.sessionModel.update(session.id, {
+          metadata: {
+            ...(fresh.metadata ?? {}),
+            stopResend: {
+              count: state.count,
+              lastSentAt: new Date(state.lastSentAt).toISOString(),
+              lastResult,
+            },
           },
-        },
+        });
       });
       await this.deviceEventModel.create({
         id: uuidv4(),
@@ -1258,12 +1272,15 @@ export class SessionController {
       severity: 'warning',
     });
     if (id === null) return false; // retried next sweep
-    const fresh = (await this.sessionModel.getById(session.id)) ?? session;
-    await this.sessionModel.update(session.id, {
-      metadata: {
-        ...(fresh.metadata ?? {}),
-        stuckStoppingAlert: { at: new Date(now).toISOString() },
-      },
+    await withSessionLock(session.id, async () => {
+      const fresh = await this.sessionModel.getById(session.id);
+      if (!fresh) return;
+      await this.sessionModel.update(session.id, {
+        metadata: {
+          ...(fresh.metadata ?? {}),
+          stuckStoppingAlert: { at: new Date(now).toISOString() },
+        },
+      });
     });
     coreWarn('Stopping session has had no device report', {
       operation: 'broadcast-box:session:stuck-stopping',
@@ -1311,23 +1328,26 @@ export class SessionController {
     sessionId: string,
     actor: string
   ): Promise<BroadcastSession> {
-    const session = await this.sessionModel.getById(sessionId);
-    if (!session) {
-      throw new Error(`Session not found: ${sessionId}`);
-    }
-    if (!ABANDONABLE_STATUSES.includes(session.status)) {
-      throw new Error(
-        `Session ${sessionId} cannot be abandoned: its status is ${session.status}`
-      );
-    }
     const at = new Date().toISOString();
-    const updated = await this.sessionModel.update(sessionId, {
-      status: 'failed',
-      error: 'Abandoned by an operator: the recording did not arrive',
-      metadata: {
-        ...(session.metadata ?? {}),
-        abandoned: { at, by: actor, previousStatus: session.status },
-      },
+    const { session, updated } = await withSessionLock(sessionId, async () => {
+      const session = await this.sessionModel.getById(sessionId);
+      if (!session) {
+        throw new Error(`Session not found: ${sessionId}`);
+      }
+      if (!ABANDONABLE_STATUSES.includes(session.status)) {
+        throw new Error(
+          `Session ${sessionId} cannot be abandoned: its status is ${session.status}`
+        );
+      }
+      const updated = await this.sessionModel.update(sessionId, {
+        status: 'failed',
+        error: 'Abandoned by an operator: the recording did not arrive',
+        metadata: {
+          ...(session.metadata ?? {}),
+          abandoned: { at, by: actor, previousStatus: session.status },
+        },
+      });
+      return { session, updated };
     });
     this.stopResends.delete(sessionId);
     this.uploadAbsentSince.delete(sessionId);
