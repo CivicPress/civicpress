@@ -12,13 +12,20 @@ import {
   GeographyManager,
   AuthMaintenanceScheduler,
   getInstanceContext,
+  resolveSystemDataDir,
 } from '@civicpress/core';
 
 const logger = new Logger();
 
 // Import routes
 import authRouter from './routes/auth.js';
-import { healthRouter } from './routes/health.js';
+import { createHealthRouter } from './routes/health.js';
+import { HealthMonitor, databaseWriteProbe } from './health-monitor.js';
+import {
+  armRunMarker,
+  clearRunMarker,
+  reportUncleanBoot,
+} from './run-marker.js';
 import { createRecordsRouter } from './routes/records.js';
 import { RecordsService } from './services/records-service.js';
 import { searchRouter } from './routes/search.js';
@@ -27,6 +34,11 @@ import { importRouter } from './routes/import.js';
 import { hooksRouter } from './routes/hooks.js';
 import { templatesRouter } from './routes/templates.js';
 import { workflowsRouter } from './routes/workflows.js';
+import {
+  installProcessSafetyNet,
+  installSignalShutdown,
+  shutdownOnce,
+} from './process-safety.js';
 import { createIndexingRouter } from './routes/indexing.js';
 import { createHistoryRouter } from './routes/history.js';
 import { createStatusRouter } from './routes/status.js';
@@ -115,6 +127,10 @@ export class CivicPressAPI {
   // tables grew for the life of the deployment. Null until start() wires it;
   // stopped on shutdown.
   private authMaintenance: AuthMaintenanceScheduler | null = null;
+  // Dependency checks behind /health/detailed (P0-E): database writability,
+  // free disk, worker heartbeats. Built with the routes; its disk-watermark
+  // alert timer runs only once start() is called.
+  private healthMonitor: HealthMonitor | null = null;
 
   constructor(port: number = 3000) {
     this.port = port;
@@ -368,7 +384,11 @@ export class CivicPressAPI {
     );
 
     // Health check (no auth required)
-    this.app.use(apiPath('health'), healthRouter);
+    this.healthMonitor = this.createHealthMonitor();
+    this.app.use(
+      apiPath('health'),
+      createHealthRouter(() => this.healthMonitor)
+    );
 
     // Every router can reach the core instance. Until 2026-10-02 it was
     // injected router by router and the ones without it — records, users,
@@ -662,7 +682,11 @@ export class CivicPressAPI {
     //    Best-effort: a maintenance failure must never affect serving.
     this.startAuthMaintenance();
 
-    // 6. Error-handling middleware — registered LAST, after EVERY router
+    // 6. Health: register the background loops' heartbeats and start the
+    //    disk-watermark alert (P0-E). Best-effort.
+    this.startHealthMonitor();
+
+    // 7. Error-handling middleware — registered LAST, after EVERY router
     //    (including the post-listen broadcast-box mount) so the catch-all 404
     //    never shadows a late-added route. Express matches middleware in
     //    registration order, so these must come after startBroadcastBox().
@@ -748,6 +772,105 @@ export class CivicPressAPI {
       // WS handler is wired; null/undefined if realtime is disabled → HTTP only.
       { enabled, realtimeServer: this.realtimeServer ?? undefined }
     );
+  }
+
+  /** The /health/detailed checks for this instance. Never throws. */
+  private createHealthMonitor(): HealthMonitor | null {
+    const civicPress = this.civicPress;
+    if (!civicPress) return null;
+    try {
+      const db = civicPress.getDatabaseService();
+      const dataDir = this.dataDir || civicPress.getDataDir();
+      let systemDataDir: string | null = null;
+      try {
+        systemDataDir = resolveSystemDataDir(
+          civicPress.getService<{ dataDir: string; systemDataDir?: string }>(
+            'config'
+          )
+        );
+      } catch {
+        systemDataDir = null;
+      }
+      return new HealthMonitor({
+        dbWrite: databaseWriteProbe(db),
+        diskPaths: () => [
+          ...(dataDir ? [{ label: 'data', path: dataDir }] : []),
+          ...(systemDataDir ? [{ label: 'system', path: systemDataDir }] : []),
+        ],
+        notifier: () => civicPress.getOperatorNotifier(),
+      });
+    } catch (error) {
+      logger.warn('Health checks unavailable:', error);
+      return null;
+    }
+  }
+
+  /** Register worker heartbeats and start the disk alert. Never throws. */
+  private startHealthMonitor(): void {
+    const monitor = this.healthMonitor;
+    if (!monitor || !this.civicPress) return;
+    try {
+      monitor.registerHeartbeat(
+        'transcription',
+        () => this.transcriptionWorker?.heartbeat?.() ?? null
+      );
+      const container = this.civicPress.getContainer();
+      monitor.registerHeartbeat('redaction', () => {
+        if (!container.isRegistered('broadcastBoxRedactionWorker')) return null;
+        const worker = container.resolve<{
+          heartbeat?: () => {
+            running: boolean;
+            busy: boolean;
+            lastBeatAt: number | null;
+            pollIntervalMs: number | null;
+          };
+        }>('broadcastBoxRedactionWorker');
+        return worker.heartbeat?.() ?? null;
+      });
+      monitor.start();
+    } catch (error) {
+      logger.warn('Could not start health monitoring:', error);
+    }
+  }
+
+  /**
+   * The marker that tells the next boot whether this one shut down cleanly
+   * (P0-E unclean-boot alert). Under the instance's system data directory.
+   */
+  getRunMarkerPath(): string | null {
+    if (!this.civicPress) return null;
+    try {
+      return path.join(
+        resolveSystemDataDir(
+          this.civicPress.getService<{
+            dataDir: string;
+            systemDataDir?: string;
+          }>('config')
+        ),
+        'run',
+        'api.marker'
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Arm the run marker, and tell the operator if the previous run left one
+   * behind (it did not shut down cleanly). Never throws.
+   */
+  async armUncleanBootCheck(): Promise<boolean> {
+    const markerPath = this.getRunMarkerPath();
+    if (!markerPath || !this.civicPress) return false;
+    const { unclean } = await armRunMarker(markerPath);
+    if (!unclean) return false;
+    logger.warn('Previous API process did not shut down cleanly', {
+      operation: 'api:unclean-boot',
+      previousPid: unclean.pid,
+      previousStartedAt: unclean.startedAt,
+    });
+    await reportUncleanBoot(this.civicPress.getOperatorNotifier(), unclean);
+    return true;
   }
 
   /**
@@ -841,6 +964,10 @@ export class CivicPressAPI {
       this.broadcastBox = null;
     }
 
+    if (this.healthMonitor) {
+      this.healthMonitor.stop();
+    }
+
     // Stop the auth maintenance interval before core's database closes, so a
     // sweep can never fire against a closed connection.
     if (this.authMaintenance) {
@@ -891,21 +1018,28 @@ if (isMainModule) {
 
   const api = new CivicPressAPI(port);
 
-  // Graceful shutdown handlers
-  process.on('SIGINT', async () => {
-    logger.info('Received SIGINT, shutting down gracefully...');
-    await api.shutdown();
-    process.exit(0);
-  });
+  // Log-and-survive unhandled rejections; log-and-exit (supervisor restarts)
+  // on an uncaught exception. Without this one floating promise killed the
+  // whole server. See process-safety.ts.
+  const stop = shutdownOnce(() => api.shutdown());
+  installProcessSafetyNet({ logger, shutdown: stop });
 
-  process.on('SIGTERM', async () => {
-    logger.info('Received SIGTERM, shutting down gracefully...');
-    await api.shutdown();
-    process.exit(0);
+  // Graceful shutdown handlers. Clearing the run marker is what tells the next
+  // boot this one ended cleanly (P0-E unclean-boot alert); every other way out
+  // (uncaught exception, failed shutdown, kill -9, OOM, power cut) leaves it
+  // behind. The process always exits, even when shutdown throws or hangs.
+  installSignalShutdown({
+    logger,
+    shutdown: stop,
+    onClean: () => {
+      const marker = api.getRunMarkerPath();
+      if (marker) clearRunMarker(marker);
+    },
   });
 
   api
     .initialize(dataDir)
+    .then(() => api.armUncleanBootCheck())
     .then(() => api.start())
     .then(() => {
       logger.info('CivicPress API server started');

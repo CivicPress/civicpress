@@ -73,6 +73,7 @@ defineEmits<{
         v-else-if="item.value === 'attachments'"
         :attached-files="record.attachedFiles"
         :capture="(record.metadata as any)?.capture ?? (record as any).capture"
+        :record-id="record.id"
         @download="(id, name) => $emit('download', id, name)"
       />
 

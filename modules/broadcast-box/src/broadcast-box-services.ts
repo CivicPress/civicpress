@@ -29,10 +29,22 @@ import { DeviceConnectionTracker } from './services/device-connection-tracker.js
 import { DeviceCommandService } from './services/device-command-service.js';
 import { SessionController } from './services/session-controller.js';
 import { UploadProcessor } from './services/upload-processor.js';
+import { TempSweeper, type SweeperStorage } from './services/temp-sweeper.js';
+import { UploadJobModel } from './models/upload-job.js';
 import { RedactionWorker } from './services/redaction-worker.js';
 import { FfmpegMediaProcessor } from './services/redaction-ffmpeg.js';
 import { DeviceEventModel } from './models/device-event.js';
+import { BroadcastSessionModel } from './models/broadcast-session.js';
+import {
+  RecordingStatusService,
+  lazyRecordingStatusNotifier,
+  type RecordingStatusNotifier,
+} from './services/recording-status.js';
 import { ProtocolHandler } from './websocket/protocol.js';
+import {
+  BroadcastBoxAlerts,
+  type AlertNotifier,
+} from './services/operator-alerts.js';
 import { BroadcastBoxWorkflowTriggers } from './workflows/triggers.js';
 import { BroadcastBoxWorkflowActions } from './workflows/actions.js';
 
@@ -370,6 +382,26 @@ export async function registerBroadcastBoxServices(
     }
   );
 
+  // Operator inbox alerts for the recording path (P0-E). The notifier is
+  // resolved on each alert, so registration order cannot switch alerts off.
+  container.singleton('broadcastBoxAlerts', (c: ServiceContainer) => {
+    let warned = false;
+    return new BroadcastBoxAlerts(() => {
+      try {
+        return c.resolve<AlertNotifier>('operatorNotifier');
+      } catch {
+        if (!warned) {
+          warned = true;
+          c.resolve<Logger>('logger').warn(
+            'Operator notifier unavailable: broadcast-box alerts are off',
+            { operation: 'broadcast-box:alerts:no-notifier' }
+          );
+        }
+        return null;
+      }
+    });
+  });
+
   // Register SessionController as singleton
   container.singleton(
     'broadcastBoxSessionController',
@@ -407,10 +439,39 @@ export async function registerBroadcastBoxServices(
         recordManager,
         db,
         logger,
-        deviceCommandService
+        deviceCommandService,
+        c.resolve<BroadcastBoxAlerts>('broadcastBoxAlerts')
       );
     }
   );
+
+  // Recording delivery status (P0-D): device `protocol` flags, outbox
+  // `recording.status`, `upload.failed`, and the "recording not confirmed"
+  // operator alerts.
+  container.singleton('broadcastBoxRecordingStatus', (c: ServiceContainer) => {
+    const logger = c.resolve<Logger>('logger');
+    const db = c.resolve<DatabaseService>('database');
+    // Resolved on use (and re-tried until it succeeds), so registration
+    // order or one transient miss cannot switch alerts off.
+    const notifier = lazyRecordingStatusNotifier(
+      () => c.resolve<RecordingStatusNotifier>('operatorNotifier'),
+      () =>
+        logger.warn(
+          'Operator notifier unavailable: recording delivery alert not written (will retry)',
+          { operation: 'broadcast-box:recording-status:no-notifier' }
+        )
+    );
+    return new RecordingStatusService({
+      sessions: new BroadcastSessionModel(db, logger),
+      devices: c.resolve<DeviceManager>('broadcastBoxDeviceManager'),
+      tracker: c.resolve<DeviceConnectionTracker>(
+        'broadcastBoxConnectionTracker'
+      ),
+      notifier,
+      events: new DeviceEventModel(db, logger),
+      logger,
+    });
+  });
 
   // Register UploadProcessor as singleton
   container.singleton('broadcastBoxUploadProcessor', (c: ServiceContainer) => {
@@ -434,7 +495,8 @@ export async function registerBroadcastBoxServices(
       storageService,
       systemDataDir,
       logger,
-      hookSystem
+      hookSystem,
+      c.resolve<BroadcastBoxAlerts>('broadcastBoxAlerts')
     );
 
     // Initialize uploads directory
@@ -447,6 +509,69 @@ export async function registerBroadcastBoxServices(
 
     return processor;
   });
+
+  // Boot + hourly sweep of stale scratch files (failed/abandoned upload dirs,
+  // redaction/transcription work dirs a crash left, interrupted storage
+  // temp writes) and a daily DRY-RUN storage orphan report. Before this nothing
+  // ever reclaimed them, so each failure made the next ENOSPC more likely.
+  if (process.env.BROADCAST_BOX_TEMP_SWEEP_ENABLED !== 'false') {
+    try {
+      let storage: CloudUuidStorageService | null = null;
+      try {
+        storage = container.resolve<CloudUuidStorageService>('storage');
+      } catch {
+        // storage unavailable: no storage-temp sweep / orphan report
+      }
+      const sweeper = new TempSweeper({
+        uploadsDir: path.join(resolveSystemDataDir(config), 'tmp', 'uploads'),
+        uploads: new UploadJobModel(db, logger),
+        storage: storage as unknown as SweeperStorage | null,
+      });
+      sweeper.start();
+      container.registerInstance('broadcastBoxTempSweeper', sweeper);
+    } catch (error) {
+      logger.warn('Failed to start the temp sweeper', {
+        operation: 'broadcast-box:temp-sweeper:start-failed',
+        error,
+      });
+    }
+  }
+
+  // Sweep for stopped recordings still not confirmed (warn 1 h, critical
+  // 24 h). Unref'd timers; stopped with the other background services.
+  if (process.env.BROADCAST_BOX_RECORDING_SWEEP_ENABLED !== 'false') {
+    try {
+      const recordingStatus = container.resolve<RecordingStatusService>(
+        'broadcastBoxRecordingStatus'
+      );
+      recordingStatus.start();
+    } catch (error) {
+      logger.warn('Failed to start the unconfirmed-recording sweep', {
+        operation: 'broadcast-box:recording-status:start-failed',
+        error,
+      });
+    }
+  }
+
+  // Sweep for `stopping` sessions of cmd_dedupe devices with no device report
+  // for 6 h (P0 contract section 7): one operator alert each, then the
+  // operator may abandon them. Unref'd timers.
+  if (process.env.BROADCAST_BOX_STOPPING_SWEEP_ENABLED !== 'false') {
+    try {
+      const controller = container.resolve<SessionController>(
+        'broadcastBoxSessionController'
+      );
+      controller.startStuckStoppingSweep();
+      container.registerInstance('broadcastBoxStoppingSweep', {
+        stop: () => controller.stopStuckStoppingSweep(),
+      });
+    } catch (error) {
+      logger.warn('Failed to start the stuck-stopping sweep', {
+        operation: 'broadcast-box:session:stuck-sweep-start-failed',
+        error,
+      });
+    }
+  }
 
   // Register + start the FA-BB-002 redaction worker: the only path that makes
   // a recording publicly visible (verified blanked variant → public_file).
@@ -466,6 +591,7 @@ export async function registerBroadcastBoxServices(
         storage: storageService as any,
         media: new FfmpegMediaProcessor({ logger }),
         logger,
+        alerts: container.resolve<BroadcastBoxAlerts>('broadcastBoxAlerts'),
       });
       void redactionWorker.start(pollIntervalMs).catch((error) => {
         logger.error('Redaction worker loop terminated unexpectedly', {
@@ -561,7 +687,8 @@ export async function registerBroadcastBoxServices(
       sessionController,
       deviceManager,
       uploadProcessor,
-      logger
+      logger,
+      container.resolve<BroadcastBoxAlerts>('broadcastBoxAlerts')
     );
     triggers.registerTriggers();
   } catch (e: any) {
@@ -631,6 +758,15 @@ export async function registerBroadcastBoxServices(
         'broadcastBoxSessionController'
       );
 
+      let recordingStatus: RecordingStatusService | undefined;
+      try {
+        recordingStatus = container.resolve<RecordingStatusService>(
+          'broadcastBoxRecordingStatus'
+        );
+      } catch {
+        // without it the outbox events are logged and dropped
+      }
+
       const deviceRoomHandler = createDeviceRoomHandler({
         deviceAuthService: deviceAuth,
         deviceManager,
@@ -639,6 +775,7 @@ export async function registerBroadcastBoxServices(
         deviceEventModel,
         authService,
         sessionController,
+        recordingStatus,
         logger,
       });
 

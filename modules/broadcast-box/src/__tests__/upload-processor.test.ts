@@ -322,6 +322,8 @@ describe('UploadProcessor', () => {
           sessionId: 'session-id',
           storageFileId: 'storage-file-id',
           deviceId: 'device-id',
+          // lets a link failure be reported against this upload (P0-E)
+          uploadId: 'upload-id',
         }
       );
     });

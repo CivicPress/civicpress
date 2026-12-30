@@ -341,6 +341,19 @@
         "sessions": "Séances",
         "permits": "Permis",
         "private": "Privé"
+      },
+      "recordingHeldTitle": "Enregistrement en attente de révision",
+      "recordingHeldDesc": "Le personnel vérifie quelles parties de cette séance peuvent être rendues publiques (les portions à huis clos ne sont jamais publiées). L'enregistrement apparaîtra ici une fois cette révision terminée.",
+      "recordingProblemTitle": "Enregistrement pas encore disponible",
+      "recordingProblemDesc": "Un problème est survenu lors de la préparation de cet enregistrement pour publication. Le personnel a été avisé et le publiera une fois le problème réglé.",
+      "staff": {
+        "holdVisibility": "L'appareil n'a pas indiqué quelles parties de la séance étaient à huis clos, donc rien n'a été publié.",
+        "holdAttempts": "La préparation de la vidéo publique échouait sans cesse, donc rien n'a été publié.",
+        "retry": "Réessayer",
+        "publish": "Publier",
+        "publishConfirm": "Publier tout l'enregistrement ? Seulement si toute la séance était publique. Toute partie que l'appareil a enregistrée à huis clos reste masquée.",
+        "publishYes": "Oui, publier",
+        "failed": "La demande n'a pas abouti."
       }
     },
     "linkedRecords": {
@@ -877,12 +890,32 @@
           "recording": "en cours",
           "stopping": "finalisation",
           "complete": "terminée",
-          "failed": "échouée"
+          "failed": "échouée",
+          "encoding": "encodage",
+          "uploading": "téléversement"
         },
         "redaction": {
           "pending": "en attente",
           "awaiting_visibility": "à réviser",
-          "complete": "terminé"
+          "complete": "terminé",
+          "needs_attention": "intervention requise"
+        },
+        "delivery": {
+          "recorded": "sur l'appareil",
+          "uploading": "téléversement",
+          "finalized": "reçu, confirmation en cours",
+          "confirmed": "reçu",
+          "needs_attention": "intervention requise",
+          "gave_up": "l'appareil a abandonné",
+          "missing": "n'arrive pas",
+          "waiting": "en attente de l'appareil"
+        },
+        "captureAlert": {
+          "process_exited": "le processus d'enregistrement s'est arrêté",
+          "device_lost": "caméra ou micro débranché",
+          "disk_low": "stockage de l'appareil presque plein",
+          "start_failed": "l'enregistrement n'a pas pu démarrer",
+          "recovered": "reprise après une interruption"
         }
       },
       "redaction": "caviardage",
@@ -991,6 +1024,33 @@
         "mismatchTitle": "L'appareil et cette page ne concordent pas",
         "mismatchDevicePublic": "L'appareil indique qu'il enregistre EN PUBLIC, alors que cette page affiche le huis clos. L'enregistrement suit l'appareil. Utilisez le bouton ci-dessous pour régler l'état de nouveau, et vérifiez que cet avertissement disparaît.",
         "mismatchDeviceInCamera": "L'appareil indique qu'il est à huis clos, alors que cette page affiche une séance publique. L'enregistrement suit l'appareil. Utilisez le bouton ci-dessous pour régler l'état de nouveau, et vérifiez que cet avertissement disparaît."
+      },
+      "redactionHold": {
+        "visibilityUnknown": "En attente de révision : l'appareil n'a pas indiqué quelles parties de la séance étaient à huis clos, donc rien n'a été publié.",
+        "attemptsExhausted": "La préparation de la vidéo publique a échoué {attempts} fois. Rien n'a été publié.",
+        "retry": "Réessayer",
+        "publish": "Publier",
+        "publishTitle": "Publier tout l'enregistrement ?",
+        "publishDescription": "Seulement si toute la séance était publique. Toute partie que l'appareil a enregistrée à huis clos reste masquée.",
+        "retried": "Caviardage relancé.",
+        "published": "Mis en file pour publication comme enregistrement public."
+      },
+      "delivery": {
+        "title": "Enregistrements en route",
+        "description": "Enregistrements arrêtés qui ne sont pas encore arrivés dans CivicPress, et où en est chacun.",
+        "stoppedAt": "arrêté",
+        "attempts": "Tentatives de téléversement : {count}",
+        "nextAttempt": "prochain essai",
+        "captureAlert": "L'appareil a signalé :",
+        "stopResent": "Arrêt renvoyé {count} fois : l'appareil continuait d'enregistrer.",
+        "stuck": "Aucune nouvelle de l'appareil sur cet enregistrement depuis des heures.",
+        "retry": "Relancer le téléversement",
+        "retrySent": "L'appareil relance le téléversement.",
+        "retryNothing": "L'appareil n'avait rien à relancer pour cet enregistrement.",
+        "abandon": "Abandonner",
+        "abandonTitle": "Abandonner cet enregistrement ?",
+        "abandonDescription": "La séance est marquée en échec. Rien n'est supprimé : si l'enregistrement arrive quand même, il est conservé et rattaché à son dossier.",
+        "abandoned": "Séance marquée en échec."
       }
     },
     "title": "Paramètres",

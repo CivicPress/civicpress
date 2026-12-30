@@ -34,6 +34,8 @@ export interface BroadcastDevice {
     videoSourceObjects?: CaptureSource[];
     audioSourceObjects?: CaptureSource[];
     pipSupported?: boolean;
+    /** Protocol features the appliance advertised (`outbox`, `cmd_dedupe`, …). */
+    protocol?: Record<string, number>;
   };
   /**
    * The picture-in-picture layout the appliance last reported. The server
@@ -102,6 +104,58 @@ export interface SessionVisibilityState {
   transitions: Array<{ visibility: SessionVisibility; at: string }>;
 }
 
+/** Where the device says a recording's delivery stands (its durable outbox). */
+export type DeviceRecordingState =
+  | 'recorded'
+  | 'uploading'
+  | 'finalized'
+  | 'confirmed'
+  | 'needs_attention';
+
+export interface DeviceRecordingStatus {
+  deviceSessionId: string;
+  state: DeviceRecordingState;
+  attempts: number;
+  lastError: string;
+  nextAttemptAt: string;
+  fileSize: number;
+  updatedAt: string;
+  receivedAt?: string;
+  confirmedAt?: string;
+}
+
+export interface CaptureAlertEntry {
+  kind:
+    | 'process_exited'
+    | 'device_lost'
+    | 'disk_low'
+    | 'start_failed'
+    | 'recovered';
+  detail: string;
+  part: number | null;
+  at: string;
+  receivedAt: string;
+}
+
+/**
+ * The redaction part of a session record's capture block. `awaiting_visibility`
+ * = held for review (which parts are public is unknown); `needs_attention` =
+ * producing the public video kept failing. Both wait for a person: Retry, or
+ * Publish when the whole recording is public.
+ */
+export interface RedactionState {
+  status?: string;
+  holdReason?: 'visibility_unknown' | 'attempts_exhausted' | string;
+  lastError?: string;
+  attempts?: number;
+}
+
+/** Redaction statuses that wait for an operator (Retry / Publish). */
+export const REDACTION_HELD_STATUSES = [
+  'awaiting_visibility',
+  'needs_attention',
+];
+
 export interface BroadcastSession {
   id: string;
   deviceId: string;
@@ -130,6 +184,18 @@ export interface BroadcastSession {
       configured: string;
       using: string | null;
     }>;
+    /** The device's latest word on this recording's delivery. */
+    deviceRecording?: DeviceRecordingStatus;
+    /** An older appliance gave up uploading this recording. */
+    deviceUploadFailed?: { error: string; retryCount: number; at: string };
+    /** Capture problems the device reported during this session. */
+    captureAlerts?: CaptureAlertEntry[];
+    /** Stop was sent again because the device kept recording. */
+    stopResend?: { count: number; lastSentAt: string; lastResult?: string };
+    /** Stopped, and no word from the device for hours. */
+    stuckStoppingAlert?: { at: string };
+    /** An operator gave up on the recording (kept if it still arrives). */
+    abandoned?: { at: string; by: string; previousStatus: string };
   };
   createdAt: string;
   updatedAt: string;
@@ -383,16 +449,83 @@ export function useBroadcastBox() {
   async function getRedactionStatus(
     civicpressSessionId: string
   ): Promise<string | undefined> {
+    return (await getRedactionState(civicpressSessionId))?.status;
+  }
+
+  /**
+   * The redaction status of a session record and, when it is held, why
+   * (`redaction_hold_reason`, `redaction_last_error`). Undefined when the
+   * record has no capture yet or cannot be read.
+   */
+  async function getRedactionState(
+    civicpressSessionId: string
+  ): Promise<RedactionState | undefined> {
     try {
       const res = (await $civicApi(
         `/api/v1/records/${civicpressSessionId}`
       )) as ApiResponse<{
-        metadata?: { capture?: { redaction_status?: string } };
+        metadata?: {
+          capture?: {
+            redaction_status?: string;
+            redaction_hold_reason?: string | null;
+            redaction_last_error?: string | null;
+            redaction_attempts?: number;
+          };
+        };
       }>;
-      return res?.data?.metadata?.capture?.redaction_status;
+      const c = res?.data?.metadata?.capture;
+      if (!c?.redaction_status) return undefined;
+      return {
+        status: c.redaction_status,
+        holdReason: c.redaction_hold_reason ?? undefined,
+        lastError: c.redaction_last_error ?? undefined,
+        attempts: c.redaction_attempts,
+      };
     } catch {
       return undefined;
     }
+  }
+
+  /**
+   * Put a held recording back on the automatic path: `retry` redacts again
+   * from the declared segments; `publish_public` attests the whole recording
+   * is public (declared in-camera segments still win). Needs storage:manage.
+   */
+  async function overrideRedaction(
+    civicpressSessionId: string,
+    action: 'retry' | 'publish_public'
+  ): Promise<void> {
+    await $civicApi(
+      `${base}/sessions/records/${encodeURIComponent(civicpressSessionId)}/redaction`,
+      { method: 'POST', body: { action } }
+    );
+  }
+
+  /**
+   * Give up on a stopped session whose recording never arrived: it becomes
+   * `failed`. Nothing is deleted, and a recording that still arrives is kept.
+   */
+  async function abandonSession(id: string): Promise<BroadcastSession> {
+    const res = (await $civicApi(`${base}/sessions/${id}/abandon`, {
+      method: 'POST',
+    })) as { success: boolean; session: BroadcastSession };
+    return res.session;
+  }
+
+  /**
+   * Ask the appliance to try uploading again now (all recordings that need
+   * attention, or one session's). Only appliances advertising `outbox`.
+   * Returns how many recordings it re-armed, when it said.
+   */
+  async function retryUploads(
+    deviceId: string,
+    sessionId?: string
+  ): Promise<number | null> {
+    const res = (await $civicApi(`${base}/devices/${deviceId}/uploads/retry`, {
+      method: 'POST',
+      body: sessionId ? { session_id: sessionId } : {},
+    })) as { data?: { rearmed?: number | null } };
+    return res?.data?.rearmed ?? null;
   }
 
   return {
@@ -410,5 +543,9 @@ export function useBroadcastBox() {
     stopSession,
     setSessionVisibility,
     getRedactionStatus,
+    getRedactionState,
+    overrideRedaction,
+    abandonSession,
+    retryUploads,
   };
 }

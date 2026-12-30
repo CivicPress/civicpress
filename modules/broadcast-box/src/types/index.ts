@@ -134,6 +134,15 @@ export interface DeviceCapabilities {
   maxFramerate?: number; // Maximum framerate supported
   encodingPresets?: EncodingPreset[]; // Available encoding presets
   hardwareEncoding?: boolean; // Hardware encoding support (from status messages)
+
+  /**
+   * Capability flags last advertised by the device (`payload.protocol` in
+   * `device.connected` / status; P0 contract section 1), e.g.
+   * `{ outbox: 1, cmd_dedupe: 1, capture_alert: 1 }`. Absent = legacy
+   * firmware. Live gating should prefer the per-connection copy in the
+   * connection tracker; this persisted copy serves offline checks.
+   */
+  protocol?: Record<string, number>;
 }
 
 export interface Size2D {
@@ -362,6 +371,104 @@ export interface SessionMetadata {
    * than a configured one that is not connected (wrong camera or microphone).
    */
   sourceFallbacks?: SourceFallback[];
+
+  /**
+   * The device's latest word on this session's recording in its durable
+   * outbox (`recording.status` event or the `outbox` list in a status
+   * report). Only devices advertising `protocol.outbox` send it.
+   */
+  deviceRecording?: DeviceRecordingStatus;
+
+  /**
+   * A legacy device's `upload.failed`: it gave up uploading this recording
+   * (the file is stranded on the device).
+   */
+  deviceUploadFailed?: {
+    error: string;
+    retryCount: number;
+    at: string;
+    /** When the operator was alerted about it. */
+    alertedAt?: string;
+  };
+
+  /**
+   * The highest "recording not confirmed" alert already raised for this
+   * session, so each level is raised once even after the operator dismisses it.
+   */
+  unconfirmedAlert?: { level: 'warning' | 'critical'; at: string };
+
+  /**
+   * The device's `capture.alert` events for this session (P0 contract
+   * section 3), newest last, at most MAX_CAPTURE_ALERTS.
+   */
+  captureAlerts?: CaptureAlertEntry[];
+
+  /**
+   * Stop reconciliation (P0 contract section 7, cmd_dedupe devices only):
+   * how many times stop was re-sent because the device still reported the
+   * session as capturing, and when.
+   */
+  stopResend?: { count: number; lastSentAt: string; lastResult?: string };
+
+  /** The server marked this `failed` session `recording` again (contract 7). */
+  adoptedAt?: string;
+
+  /**
+   * Set once a `stopping` session has had no device report for the stale
+   * window and the operator was told (so a dismissed alert is not re-raised).
+   */
+  stuckStoppingAlert?: { at: string };
+
+  /** The operator gave up on this session (sets `failed`, keeps any file). */
+  abandoned?: { at: string; by: string; previousStatus: SessionStatus };
+}
+
+/** Kinds of `capture.alert` (P0 contract section 3). */
+export type CaptureAlertKind =
+  | 'process_exited'
+  | 'device_lost'
+  | 'disk_low'
+  | 'start_failed'
+  | 'recovered';
+
+export interface CaptureAlertEntry {
+  kind: CaptureAlertKind;
+  detail: string;
+  part: number | null;
+  /** The device's timestamp. */
+  at: string;
+  /** When CivicPress received it. */
+  receivedAt: string;
+}
+
+/** Outbox states a device reports for a recording (P0 contract section 2). */
+export type DeviceRecordingState =
+  | 'recorded'
+  | 'uploading'
+  | 'finalized'
+  | 'confirmed'
+  | 'needs_attention';
+
+export interface DeviceRecordingStatus {
+  /** The device's session id (the broadcast session id we sent it). */
+  deviceSessionId: string;
+  state: DeviceRecordingState;
+  attempts: number;
+  /** Short error text, '' when none. */
+  lastError: string;
+  /** ISO time of the next attempt, '' when none is scheduled. */
+  nextAttemptAt: string;
+  fileSize: number;
+  /** The device's own ISO timestamp for this state. */
+  updatedAt: string;
+  /** When CivicPress first heard of this recording from the device. */
+  firstReportedAt: string;
+  /** When CivicPress last stored a change. */
+  receivedAt: string;
+  /** When the device first reported `confirmed`. */
+  confirmedAt?: string;
+  /** When the operator was told about the current `needs_attention` episode. */
+  attentionAlertedAt?: string;
 }
 
 export interface SourceFallback {

@@ -28,6 +28,8 @@ import {
   resolveLocalStoragePath,
   logOperation,
   writeSidecarManifest,
+  writeLocalFileAtomic,
+  rollbackStoredObject,
 } from './internals.js';
 import type { CloudUuidStorageService } from '../cloud-uuid-storage-service.js';
 import type { QuotaReservation } from '../quota/quota-manager.js';
@@ -250,8 +252,15 @@ export class StreamingOps {
         updated_at: new Date(),
       };
 
-      // Save to database
-      await host.databaseService.createStorageFile(storageFile);
+      // Save to database. If the row cannot be written (SQLITE_FULL on a full
+      // disk, a locked DB), the bytes that just landed would be an orphan that
+      // nothing references — roll them back before reporting the failure.
+      try {
+        await host.databaseService.createStorageFile(storageFile);
+      } catch (dbError) {
+        await rollbackStoredObject(host, storageFile);
+        throw dbError;
+      }
 
       // FA-STOR-004: write a disk sidecar for DB-loss recovery (best-effort).
       try {
@@ -396,11 +405,12 @@ export class StreamingOps {
     const host = this.deps.host;
     const fullPath = resolveLocalStoragePath(host, relativePath);
 
-    // Ensure directory exists
-    await fs.ensureDir(path.dirname(fullPath));
-
-    const writeStream = fs.createWriteStream(fullPath);
-    await streamPipeline(stream, writeStream);
+    // Atomic: stream into `<final>` + PART_SUFFIX, fsync, rename. A failure part-way
+    // (ENOSPC, a source error) removes the temp file, so no partial file ever sits
+    // under the final name (PP-02).
+    await writeLocalFileAtomic(fullPath, async (partPath) => {
+      await streamPipeline(stream, fs.createWriteStream(partPath));
+    });
     return fullPath;
   }
 

@@ -17,6 +17,10 @@ import type {
 import type { DeviceConnectionTracker } from '../services/device-connection-tracker.js';
 import type { DeviceManager } from '../services/device-manager.js';
 import { DeviceEventModel } from '../models/device-event.js';
+import {
+  parseProtocolFlags,
+  type RecordingStatusService,
+} from '../services/recording-status.js';
 import { v4 as uuidv4 } from 'uuid';
 
 export interface EventHandlerContext {
@@ -26,6 +30,46 @@ export interface EventHandlerContext {
   deviceManager: DeviceManager;
   deviceEventModel: DeviceEventModel;
   logger: Logger;
+  /**
+   * Outbox / delivery status (P0-D): stores `protocol` flags, applies
+   * `recording.status` + status-report `outbox` rows, handles
+   * `upload.failed`. Optional: without it the flags are kept per connection
+   * only and the outbox events are logged and dropped.
+   */
+  recordingStatus?: RecordingStatusService;
+}
+
+/**
+ * Record a device's `protocol` capability flags (P0 contract section 1) and,
+ * when present, the `outbox` rows it repeated. Never throws: this is
+ * bookkeeping on top of the existing handling.
+ */
+async function applyProtocolAndOutbox(
+  payload: any,
+  context: EventHandlerContext
+): Promise<void> {
+  try {
+    if (context.recordingStatus) {
+      await context.recordingStatus.recordProtocol(context.deviceId, payload);
+      if (Array.isArray(payload?.outbox)) {
+        await context.recordingStatus.applyOutbox(
+          context.deviceId,
+          payload.outbox
+        );
+      }
+    } else {
+      context.connectionTracker?.setProtocol?.(
+        context.deviceId,
+        parseProtocolFlags(payload)
+      );
+    }
+  } catch (error) {
+    coreWarn('Could not apply device protocol flags / outbox', {
+      operation: 'broadcast-box:event:protocol-outbox-error',
+      deviceId: context.deviceId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 export type EventHandler = (
@@ -603,6 +647,8 @@ export function createDefaultEventHandlers(
         error: error instanceof Error ? error.message : String(error),
       });
     }
+
+    await applyProtocolAndOutbox(eventData, context);
 
     // Log device connection event
     await context.deviceEventModel.create({
@@ -1752,6 +1798,10 @@ export function createDefaultEventHandlers(
       }
     }
 
+    // Capability flags and outbox rows first: they matter more than the log
+    // line below, which a full disk can make throw.
+    await applyProtocolAndOutbox(payload, context);
+
     // Log status event
     await context.deviceEventModel.create({
       id: uuidv4(),
@@ -1778,6 +1828,69 @@ export function createDefaultEventHandlers(
       deviceId: context.deviceId,
       state: payload.state,
       healthScore: payload.health?.score,
+    });
+  });
+
+  // recording.status (P0 contract section 2): a device with a durable outbox
+  // reports every state change of a recording's delivery.
+  registry.registerHandler('recording.status', async (event, context) => {
+    const payload = event.payload?.eventData ?? event.payload;
+    if (!context.recordingStatus) {
+      coreWarn('recording.status received but no recording status service', {
+        operation: 'broadcast-box:event:recording-status:no-service',
+        deviceId: context.deviceId,
+      });
+      return;
+    }
+    await context.recordingStatus.applyStatus(context.deviceId, payload);
+  });
+
+  // upload.failed: the device's upload of a recording failed. From a legacy
+  // device this is final (it gave up); see RecordingStatusService.
+  registry.registerHandler('upload.failed', async (event, context) => {
+    const payload = event.payload?.eventData ?? event.payload;
+    if (context.recordingStatus) {
+      await context.recordingStatus.handleUploadFailed(
+        context.deviceId,
+        payload
+      );
+      return;
+    }
+    await context.deviceEventModel.create({
+      id: uuidv4(),
+      deviceId: context.deviceId,
+      eventType: 'upload.failed',
+      eventData: {
+        sessionId: payload?.session_id ?? payload?.sessionId,
+        error:
+          typeof payload?.error === 'string'
+            ? payload.error.slice(0, 500)
+            : undefined,
+        retryCount: payload?.retry_count ?? payload?.retryCount,
+      },
+    });
+    coreWarn('Device reported upload.failed', {
+      operation: 'broadcast-box:event:upload-failed',
+      deviceId: context.deviceId,
+      sessionId: payload?.session_id ?? payload?.sessionId,
+    });
+  });
+
+  // capture.alert (P0 contract section 3): capture died, a source vanished,
+  // the device disk is low, a start failed, or capture recovered.
+  registry.registerHandler('capture.alert', async (event, context) => {
+    const payload = event.payload?.eventData ?? event.payload;
+    if (context.recordingStatus) {
+      await context.recordingStatus.handleCaptureAlert(
+        context.deviceId,
+        payload
+      );
+      return;
+    }
+    coreWarn('Device capture alert (no recording status service)', {
+      operation: 'broadcast-box:event:capture-alert',
+      deviceId: context.deviceId,
+      kind: typeof payload?.kind === 'string' ? payload.kind : undefined,
     });
   });
 

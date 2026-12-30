@@ -98,3 +98,158 @@ describe('AttachmentsPanel', () => {
     );
   });
 });
+
+describe('AttachmentsPanel recording notices (P0-E)', () => {
+  const held = {
+    av_file: 'raw.mkv',
+    redaction_status: 'awaiting_visibility',
+    redaction_hold_reason: 'visibility_unknown',
+  };
+  const notice = (w: ReturnType<typeof mountPanel>) =>
+    w.find('[data-testid="recording-notice"]');
+
+  it('says "being processed", "held for review" and "a problem" for the three states', () => {
+    const titles = ['pending', 'awaiting_visibility', 'needs_attention'].map(
+      (redaction_status) =>
+        notice(
+          mountPanel({
+            attachedFiles: [],
+            capture: { av_file: 'raw.mkv', redaction_status },
+          })
+        )
+          .find('h4')
+          .text()
+    );
+    expect(titles).toEqual([
+      'records.attachments.recordingProcessingTitle',
+      'records.attachments.recordingHeldTitle',
+      'records.attachments.recordingProblemTitle',
+    ]);
+  });
+
+  it('no notice once the public file exists, or for an unknown status', () => {
+    expect(
+      notice(
+        mountPanel({
+          attachedFiles: [],
+          capture: { ...held, public_file: 'pub.mp4' },
+        })
+      ).exists()
+    ).toBe(false);
+    expect(
+      notice(
+        mountPanel({
+          attachedFiles: [],
+          capture: { av_file: 'raw.mkv', redaction_status: 'complete' },
+        })
+      ).exists()
+    ).toBe(false);
+  });
+
+  it('staff (storage:manage) get the reason and Retry; Retry posts and the notice turns to processing', async () => {
+    const civicApi = vi.fn(async () => ({ success: true }));
+    const original = (global as any).useNuxtApp;
+    (global as any).useNuxtApp = vi.fn(() => ({ $civicApi: civicApi }));
+    try {
+      const w = mountPanel({
+        attachedFiles: [],
+        capture: {
+          av_file: 'raw.mkv',
+          redaction_status: 'needs_attention',
+          redaction_hold_reason: 'attempts_exhausted',
+          redaction_last_error: 'verification failed',
+        },
+        recordId: 'rec-1',
+      });
+      const box = w.find('[data-testid="redaction-override"]');
+      expect(box.text()).toContain('records.attachments.staff.holdAttempts');
+      expect(w.find('[data-testid="redaction-last-error"]').text()).toBe(
+        'verification failed'
+      );
+      await w.find('[data-testid="redaction-retry"]').trigger('click');
+      await new Promise((r) => setTimeout(r, 0));
+      expect(civicApi).toHaveBeenCalledWith(
+        '/api/v1/broadcast-box/sessions/records/rec-1/redaction',
+        { method: 'POST', body: { action: 'retry' } }
+      );
+      expect(notice(w).find('h4').text()).toBe(
+        'records.attachments.recordingProcessingTitle'
+      );
+      expect(w.find('[data-testid="redaction-override"]').exists()).toBe(false);
+    } finally {
+      (global as any).useNuxtApp = original;
+    }
+  });
+
+  it('Publish asks for confirmation before posting publish_public', async () => {
+    const civicApi = vi.fn(async () => ({ success: true }));
+    const original = (global as any).useNuxtApp;
+    (global as any).useNuxtApp = vi.fn(() => ({ $civicApi: civicApi }));
+    try {
+      const w = mountPanel({
+        attachedFiles: [],
+        capture: held,
+        recordId: 'rec-1',
+      });
+      expect(w.find('[data-testid="redaction-override"]').text()).toContain(
+        'records.attachments.staff.holdVisibility'
+      );
+      await w.find('[data-testid="redaction-publish"]').trigger('click');
+      expect(civicApi).not.toHaveBeenCalled();
+      await w.find('[data-testid="redaction-publish-yes"]').trigger('click');
+      await new Promise((r) => setTimeout(r, 0));
+      expect(civicApi).toHaveBeenCalledWith(
+        '/api/v1/broadcast-box/sessions/records/rec-1/redaction',
+        { method: 'POST', body: { action: 'publish_public' } }
+      );
+    } finally {
+      (global as any).useNuxtApp = original;
+    }
+  });
+
+  it('a failed override shows its error and keeps the buttons', async () => {
+    const original = (global as any).useNuxtApp;
+    (global as any).useNuxtApp = vi.fn(() => ({
+      $civicApi: vi.fn(async () => {
+        throw new Error('Forbidden');
+      }),
+    }));
+    try {
+      const w = mountPanel({
+        attachedFiles: [],
+        capture: held,
+        recordId: 'rec-1',
+      });
+      await w.find('[data-testid="redaction-retry"]').trigger('click');
+      await new Promise((r) => setTimeout(r, 0));
+      expect(w.find('[data-testid="redaction-override-error"]').text()).toBe(
+        'Forbidden'
+      );
+      expect(notice(w).find('h4').text()).toBe(
+        'records.attachments.recordingHeldTitle'
+      );
+    } finally {
+      (global as any).useNuxtApp = original;
+    }
+  });
+
+  it('visitors (no storage:manage) and panels without a record id get no controls', () => {
+    const original = (global as any).useAuthStore;
+    (global as any).useAuthStore = vi.fn(() => ({
+      hasPermission: () => false,
+    }));
+    try {
+      const w = mountPanel({
+        attachedFiles: [],
+        capture: held,
+        recordId: 'rec-1',
+      });
+      expect(notice(w).exists()).toBe(true);
+      expect(w.find('[data-testid="redaction-override"]').exists()).toBe(false);
+    } finally {
+      (global as any).useAuthStore = original;
+    }
+    const w = mountPanel({ attachedFiles: [], capture: held });
+    expect(w.find('[data-testid="redaction-override"]').exists()).toBe(false);
+  });
+});

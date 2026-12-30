@@ -24,7 +24,11 @@ import {
 } from '../services/device-manager.js';
 import { DeviceAuthService } from '../services/device-auth.js';
 import type { DeviceConnectionTracker } from '../services/device-connection-tracker.js';
-import type { DeviceCommandService } from '../services/device-command-service.js';
+import {
+  rearmedCount,
+  type DeviceCommandService,
+} from '../services/device-command-service.js';
+import { hasProtocolFlag } from '../services/recording-status.js';
 import type { DeviceRegistrationRateLimiter } from '../middleware/rate-limiter.js';
 import type {
   CreateDeviceRequest,
@@ -901,6 +905,7 @@ export function createDevicesRouter(
           'watermark.set',
           'watermark.remove',
           'watermark.status',
+          'upload.retry',
         ];
         if (!allowedActions.includes(req.body.action)) {
           return res.status(400).json({
@@ -1042,6 +1047,133 @@ export function createDevicesRouter(
           error: {
             code: 'ERR_SERVICE_UNAVAILABLE',
             message: 'Failed to execute device command',
+            type: 'BroadcastBoxError',
+          },
+        });
+      }
+    }
+  );
+
+  /**
+   * POST /api/v1/broadcast-box/devices/:id/uploads/retry
+   * Ask the device to retry its stuck uploads now (`upload.retry`, P0
+   * contract section 4). Body: `{ session_id?: string }` — one recording
+   * (the device's session id, i.e. the broadcast session id) or, without it,
+   * every recording that needs attention. Only devices that advertise
+   * `protocol.outbox` understand it; others get 409.
+   */
+  router.post(
+    '/:id/uploads/retry',
+    [
+      param('id').isUUID().withMessage('Device ID must be a valid UUID'),
+      body('session_id')
+        .optional()
+        .isString()
+        .isLength({ min: 1, max: 128 })
+        .matches(/^[A-Za-z0-9._:-]+$/)
+        .withMessage('session_id must be a session id'),
+    ],
+    requirePermission('broadcast-box:devices:manage', logger),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const errors = validationResult(req);
+        if (!errors.isEmpty()) {
+          return res.status(400).json({
+            success: false,
+            error: { message: 'Validation failed', details: errors.array() },
+          });
+        }
+        if (!deviceCommandService) {
+          return res.status(503).json({
+            success: false,
+            error: { message: 'Device command service not available' },
+          });
+        }
+        let device = await deviceManager.getDeviceByUuid(req.params.id);
+        if (!device) device = await deviceManager.getDevice(req.params.id);
+        if (!device) {
+          return res.status(404).json({
+            success: false,
+            error: { message: 'Device not found' },
+          });
+        }
+        const userId = req.user?.id;
+        if (!userId) {
+          return res.status(401).json({
+            success: false,
+            error: { message: 'Authentication required' },
+          });
+        }
+
+        // The live connection's flags win; before the device has reported on
+        // this connection, fall back to the last flags stored on its row.
+        const live = connectionTracker?.getProtocol?.(device.id);
+        const flags =
+          live !== undefined ? live : (device.capabilities?.protocol ?? null);
+        if (!hasProtocolFlag(flags, 'outbox')) {
+          return res.status(409).json({
+            success: false,
+            error: {
+              code: BroadcastBoxErrorCode.ERR_INVALID_COMMAND,
+              message:
+                'This device does not support upload retry (its firmware has no durable upload queue). Restart the device to make it send its recordings again.',
+              type: 'BroadcastBoxError',
+            },
+          });
+        }
+
+        const sessionId =
+          typeof req.body?.session_id === 'string'
+            ? req.body.session_id
+            : undefined;
+        const commandResponse = await deviceCommandService.retryUploads(
+          device.deviceUuid,
+          sessionId,
+          {
+            type: 'user',
+            userId,
+            metadata: {
+              ip: getClientIp(req),
+              userAgent: req.headers['user-agent'],
+            },
+          }
+        );
+
+        if (commandResponse.success) {
+          return res.json({
+            success: true,
+            data: { rearmed: rearmedCount(commandResponse.ack) },
+            commandId: commandResponse.commandId,
+            timestamp: commandResponse.timestamp.toISOString(),
+          });
+        }
+        const isTimeout =
+          commandResponse.errorCode === 'TIMEOUT' ||
+          (commandResponse.error &&
+            /timeout|timed out/i.test(commandResponse.error));
+        return res.status(isTimeout ? 504 : 500).json({
+          success: false,
+          error: {
+            code: commandResponse.errorCode ?? 'ERR_UNKNOWN',
+            message: isTimeout
+              ? 'Device did not respond in time. Try again or check that the device is connected.'
+              : commandResponse.error || 'Upload retry failed',
+            type: commandResponse.errorType ?? 'BroadcastBoxError',
+          },
+          commandId: commandResponse.commandId,
+          timestamp: commandResponse.timestamp.toISOString(),
+        });
+      } catch (error) {
+        logger.error('Error requesting upload retry', {
+          operation: 'broadcast-box:api:devices:upload-retry',
+          deviceId: req.params.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return res.status(500).json({
+          success: false,
+          error: {
+            code: 'ERR_SERVICE_UNAVAILABLE',
+            message: 'Failed to request upload retry',
             type: 'BroadcastBoxError',
           },
         });

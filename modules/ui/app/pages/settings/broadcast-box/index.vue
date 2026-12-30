@@ -6,11 +6,13 @@ import DeviceSourcesDialog from './_components/DeviceSourcesDialog.vue';
 import {
   useBroadcastBox,
   pipCameraId,
+  REDACTION_HELD_STATUSES,
   type BroadcastDevice,
   type BroadcastSession,
   type CaptureSource,
   type PipLayout,
   type DeviceLiveState,
+  type RedactionState,
 } from '~/composables/useBroadcastBox';
 
 const { t, te, locale } = useI18n();
@@ -37,7 +39,15 @@ const canViewDevices = computed(() =>
 
 const devices = ref<BroadcastDevice[]>([]);
 const sessions = ref<BroadcastSession[]>([]);
-const redaction = ref<Record<string, string>>({});
+// Redaction state per session record id (status, and why it is held).
+const redactionStates = ref<Record<string, RedactionState>>({});
+const redaction = computed<Record<string, string>>(() =>
+  Object.fromEntries(
+    Object.entries(redactionStates.value)
+      .filter(([, st]) => st.status)
+      .map(([id, st]) => [id, st.status as string])
+  )
+);
 // Connection and health per device id, as of the last refresh.
 const live = ref<Record<string, DeviceLiveState>>({});
 const loading = ref(true);
@@ -59,17 +69,17 @@ const refresh = async () => {
     live.value = Object.fromEntries(
       d.map((dev: BroadcastDevice, i: number) => [dev.id, states[i]!])
     );
-    const statuses = await Promise.all(
+    const redactions = await Promise.all(
       s.map((sess: BroadcastSession) =>
-        bb.getRedactionStatus(sess.civicpressSessionId)
+        bb.getRedactionState(sess.civicpressSessionId)
       )
     );
-    const next: Record<string, string> = {};
+    const next: Record<string, RedactionState> = {};
     s.forEach((sess: BroadcastSession, i: number) => {
-      const st = statuses[i];
-      if (st) next[sess.civicpressSessionId] = st;
+      const st = redactions[i];
+      if (st?.status) next[sess.civicpressSessionId] = st;
     });
-    redaction.value = next;
+    redactionStates.value = next;
   } catch (err: unknown) {
     error.value =
       (err instanceof Error ? err.message : '') ||
@@ -336,6 +346,152 @@ const stop = async (sess: BroadcastSession) => {
 const sessionRecordPath = (civicpressSessionId: string) =>
   `/records/session/${civicpressSessionId}`;
 
+// --- A recording held before publication (redaction): Retry / Publish ---
+const canManageStorage = computed(() =>
+  authStore.hasPermission('storage:manage')
+);
+const heldRedaction = (s: BroadcastSession) => {
+  const st = redactionStates.value[s.civicpressSessionId];
+  return st && REDACTION_HELD_STATUSES.includes(st.status ?? '') ? st : null;
+};
+const holdReasonText = (st: RedactionState) =>
+  st.holdReason === 'attempts_exhausted' || st.status === 'needs_attention'
+    ? t('settings.broadcastBox.redactionHold.attemptsExhausted', {
+        attempts: st.attempts ?? '?',
+      })
+    : t('settings.broadcastBox.redactionHold.visibilityUnknown');
+const redactionBusy = ref<string | null>(null);
+const publishConfirmFor = ref<BroadcastSession | null>(null);
+const publishConfirmOpen = computed({
+  get: () => publishConfirmFor.value !== null,
+  set: (open: boolean) => {
+    if (!open) publishConfirmFor.value = null;
+  },
+});
+const overrideRedaction = async (
+  s: BroadcastSession,
+  action: 'retry' | 'publish_public'
+) => {
+  if (redactionBusy.value) return;
+  redactionBusy.value = s.civicpressSessionId;
+  try {
+    await bb.overrideRedaction(s.civicpressSessionId, action);
+    publishConfirmFor.value = null;
+    toast.add({
+      title: t('common.success'),
+      description:
+        action === 'retry'
+          ? t('settings.broadcastBox.redactionHold.retried')
+          : t('settings.broadcastBox.redactionHold.published'),
+      color: 'primary',
+    });
+    await refresh();
+  } catch (err: unknown) {
+    // $civicApi already surfaces the error toast.
+    console.error('Redaction override failed:', err);
+  } finally {
+    redactionBusy.value = null;
+  }
+};
+
+// --- Recording delivery: stopped recordings on their way from the device ---
+const DELIVERY_STATUSES = ['stopping', 'encoding', 'uploading'];
+const inDelivery = (s: BroadcastSession) => {
+  if (s.metadata?.abandoned || s.status === 'complete') return false;
+  if (DELIVERY_STATUSES.includes(s.status)) return true;
+  const rec = s.metadata?.deviceRecording;
+  // A session the server gave up on whose file the device still holds.
+  return (
+    s.status === 'failed' &&
+    ((!!rec && rec.state !== 'confirmed') || !!s.metadata?.deviceUploadFailed)
+  );
+};
+const deliverySessions = computed(() => sessions.value.filter(inDelivery));
+/** One word for where the recording is (device outbox state, or ours). */
+const deliveryState = (s: BroadcastSession) =>
+  s.metadata?.deviceRecording?.state ??
+  (s.metadata?.deviceUploadFailed
+    ? 'gave_up'
+    : s.metadata?.uploadMissing || s.metadata?.stuckStoppingAlert
+      ? 'missing'
+      : 'waiting');
+const deliveryColor = (state: string) =>
+  state === 'needs_attention' || state === 'gave_up' || state === 'missing'
+    ? 'error'
+    : state === 'uploading' || state === 'finalized'
+      ? 'info'
+      : 'neutral';
+const deviceName = (id: string) =>
+  devices.value.find((d) => d.id === id)?.name ?? '';
+const deviceHasOutbox = (id: string) =>
+  (devices.value.find((d) => d.id === id)?.capabilities?.protocol?.outbox ??
+    0) >= 1;
+const lastCaptureAlert = (s: BroadcastSession) => {
+  const list = s.metadata?.captureAlerts ?? [];
+  return list.length ? list[list.length - 1] : null;
+};
+const formatBytes = (n?: number) => {
+  if (!n) return '';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let v = n;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+};
+
+const retryBusyId = ref<string | null>(null);
+const retryUpload = async (s: BroadcastSession) => {
+  if (retryBusyId.value) return;
+  retryBusyId.value = s.id;
+  try {
+    const rearmed = await bb.retryUploads(s.deviceId, s.id);
+    toast.add({
+      title: t('common.success'),
+      description:
+        rearmed === 0
+          ? t('settings.broadcastBox.delivery.retryNothing')
+          : t('settings.broadcastBox.delivery.retrySent'),
+      color: 'primary',
+    });
+    await refresh();
+  } catch (err: unknown) {
+    console.error('Upload retry failed:', err);
+  } finally {
+    retryBusyId.value = null;
+  }
+};
+
+const abandonFor = ref<BroadcastSession | null>(null);
+const abandonOpen = computed({
+  get: () => abandonFor.value !== null,
+  set: (open: boolean) => {
+    if (!open) abandonFor.value = null;
+  },
+});
+const abandonBusy = ref(false);
+const confirmAbandon = async () => {
+  const s = abandonFor.value;
+  if (!s || abandonBusy.value) return;
+  abandonBusy.value = true;
+  try {
+    await bb.abandonSession(s.id);
+    abandonFor.value = null;
+    toast.add({
+      title: t('common.success'),
+      description: t('settings.broadcastBox.delivery.abandoned'),
+      color: 'primary',
+    });
+    await refresh();
+  } catch (err: unknown) {
+    console.error('Abandon failed:', err);
+  } finally {
+    abandonBusy.value = false;
+  }
+};
+
 const isActive = (s: BroadcastSession) =>
   ['pending', 'recording', 'stopping', 'encoding', 'uploading'].includes(
     s.status
@@ -360,7 +516,7 @@ const sessionColor = (s: string) =>
 const redactionColor = (s?: string) =>
   s === 'complete'
     ? 'success'
-    : s === 'awaiting_visibility'
+    : s === 'awaiting_visibility' || s === 'needs_attention'
       ? 'error'
       : s === 'pending'
         ? 'warning'
@@ -374,7 +530,7 @@ const formatDate = (d?: string) =>
 // Status words come from the server in English; show a translation when
 // there is one, the raw word otherwise (a status added later still shows).
 const statusLabel = (
-  group: 'device' | 'session' | 'redaction',
+  group: 'device' | 'session' | 'redaction' | 'delivery' | 'captureAlert',
   value?: string
 ) => {
   if (!value) return '';
@@ -610,6 +766,45 @@ onMounted(refresh);
                   {{ t('settings.broadcastBox.started') }}
                   {{ formatDate(s.startedAt) }}
                 </div>
+                <div
+                  v-if="heldRedaction(s)"
+                  class="mt-1 space-y-1 text-xs"
+                  data-testid="redaction-hold"
+                >
+                  <div class="text-gray-700 dark:text-gray-300">
+                    {{ holdReasonText(heldRedaction(s)!) }}
+                  </div>
+                  <div
+                    v-if="heldRedaction(s)!.lastError"
+                    class="font-mono text-gray-500 break-words"
+                    data-testid="redaction-hold-error"
+                  >
+                    {{ heldRedaction(s)!.lastError }}
+                  </div>
+                  <div v-if="canManageStorage" class="flex flex-wrap gap-2">
+                    <UButton
+                      size="xs"
+                      color="primary"
+                      variant="soft"
+                      icon="i-lucide-rotate-ccw"
+                      :loading="redactionBusy === s.civicpressSessionId"
+                      data-testid="redaction-retry"
+                      @click="overrideRedaction(s, 'retry')"
+                    >
+                      {{ t('settings.broadcastBox.redactionHold.retry') }}
+                    </UButton>
+                    <UButton
+                      size="xs"
+                      color="warning"
+                      variant="soft"
+                      icon="i-lucide-globe"
+                      data-testid="redaction-publish"
+                      @click="publishConfirmFor = s"
+                    >
+                      {{ t('settings.broadcastBox.redactionHold.publish') }}
+                    </UButton>
+                  </div>
+                </div>
               </div>
               <div class="flex flex-wrap items-center gap-2">
                 <UBadge :color="sessionColor(s.status)" variant="soft">
@@ -660,7 +855,199 @@ onMounted(refresh);
             </div>
           </div>
         </UCard>
+
+        <!-- Recording delivery: stopped recordings on their way -->
+        <UCard
+          v-if="deliverySessions.length > 0"
+          class="mt-6 overflow-visible"
+          data-testid="delivery-card"
+        >
+          <template #header>
+            <div>
+              <h3 class="text-lg font-semibold">
+                {{ t('settings.broadcastBox.delivery.title') }}
+              </h3>
+              <p class="text-sm text-gray-600 dark:text-gray-400">
+                {{ t('settings.broadcastBox.delivery.description') }}
+              </p>
+            </div>
+          </template>
+          <div class="grid gap-3">
+            <div
+              v-for="s in deliverySessions"
+              :key="s.id"
+              class="flex flex-col gap-2 rounded-lg border border-gray-200 dark:border-gray-800 p-3 sm:flex-row sm:items-start sm:justify-between"
+              data-testid="delivery-row"
+            >
+              <div class="min-w-0 space-y-1">
+                <div class="font-medium truncate">{{ sessionTitle(s) }}</div>
+                <div class="text-xs text-gray-500">
+                  <template v-if="deviceName(s.deviceId)"
+                    >{{ deviceName(s.deviceId) }} ·
+                  </template>
+                  {{ t('settings.broadcastBox.delivery.stoppedAt') }}
+                  {{ formatDate(s.stoppedAt) }}
+                  <template v-if="s.metadata?.deviceRecording?.fileSize">
+                    · {{ formatBytes(s.metadata.deviceRecording.fileSize) }}
+                  </template>
+                </div>
+                <div
+                  v-if="s.metadata?.deviceRecording"
+                  class="text-xs text-gray-600 dark:text-gray-400"
+                  data-testid="delivery-attempts"
+                >
+                  {{
+                    t('settings.broadcastBox.delivery.attempts', {
+                      count: s.metadata.deviceRecording.attempts,
+                    })
+                  }}
+                  <template v-if="s.metadata.deviceRecording.nextAttemptAt">
+                    ·
+                    {{ t('settings.broadcastBox.delivery.nextAttempt') }}
+                    {{ formatDate(s.metadata.deviceRecording.nextAttemptAt) }}
+                  </template>
+                </div>
+                <div
+                  v-if="
+                    s.metadata?.deviceRecording?.lastError ||
+                    s.metadata?.deviceUploadFailed?.error
+                  "
+                  class="font-mono text-xs text-red-700 dark:text-red-300 break-words"
+                  data-testid="delivery-error"
+                >
+                  {{
+                    s.metadata?.deviceRecording?.lastError ||
+                    s.metadata?.deviceUploadFailed?.error
+                  }}
+                </div>
+                <div
+                  v-if="lastCaptureAlert(s)"
+                  class="text-xs text-amber-700 dark:text-amber-300"
+                  data-testid="delivery-capture-alert"
+                >
+                  {{ t('settings.broadcastBox.delivery.captureAlert') }}
+                  {{ statusLabel('captureAlert', lastCaptureAlert(s)!.kind) }}
+                </div>
+                <div
+                  v-if="s.metadata?.stopResend?.count"
+                  class="text-xs text-gray-500"
+                  data-testid="delivery-stop-resent"
+                >
+                  {{
+                    t('settings.broadcastBox.delivery.stopResent', {
+                      count: s.metadata.stopResend.count,
+                    })
+                  }}
+                </div>
+                <div
+                  v-if="s.metadata?.stuckStoppingAlert"
+                  class="text-xs text-red-700 dark:text-red-300"
+                  data-testid="delivery-stuck"
+                >
+                  {{ t('settings.broadcastBox.delivery.stuck') }}
+                </div>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <UBadge
+                  :color="deliveryColor(deliveryState(s))"
+                  variant="soft"
+                  data-testid="delivery-state"
+                >
+                  {{ statusLabel('delivery', deliveryState(s)) }}
+                </UBadge>
+                <UButton
+                  v-if="
+                    canManageDevices &&
+                    deviceHasOutbox(s.deviceId) &&
+                    deliveryState(s) === 'needs_attention'
+                  "
+                  size="sm"
+                  color="primary"
+                  variant="soft"
+                  icon="i-lucide-upload"
+                  :loading="retryBusyId === s.id"
+                  data-testid="delivery-retry"
+                  @click="retryUpload(s)"
+                >
+                  {{ t('settings.broadcastBox.delivery.retry') }}
+                </UButton>
+                <UButton
+                  v-if="
+                    canManageSessions && DELIVERY_STATUSES.includes(s.status)
+                  "
+                  size="sm"
+                  color="error"
+                  variant="ghost"
+                  icon="i-lucide-archive-x"
+                  data-testid="delivery-abandon"
+                  @click="abandonFor = s"
+                >
+                  {{ t('settings.broadcastBox.delivery.abandon') }}
+                </UButton>
+              </div>
+            </div>
+          </div>
+        </UCard>
       </template>
+
+      <!-- Abandon a stopped session whose recording never arrived -->
+      <UModal
+        v-model:open="abandonOpen"
+        :title="t('settings.broadcastBox.delivery.abandonTitle')"
+        :description="t('settings.broadcastBox.delivery.abandonDescription')"
+      >
+        <template #body>
+          <div class="flex justify-end gap-2" data-testid="abandon-confirm">
+            <UButton
+              color="neutral"
+              variant="ghost"
+              @click="abandonOpen = false"
+            >
+              {{ t('common.cancel') }}
+            </UButton>
+            <UButton
+              color="error"
+              :loading="abandonBusy"
+              data-testid="abandon-submit"
+              @click="confirmAbandon"
+            >
+              {{ t('settings.broadcastBox.delivery.abandon') }}
+            </UButton>
+          </div>
+        </template>
+      </UModal>
+
+      <!-- Publish a held recording as fully public -->
+      <UModal
+        v-model:open="publishConfirmOpen"
+        :title="t('settings.broadcastBox.redactionHold.publishTitle')"
+        :description="
+          t('settings.broadcastBox.redactionHold.publishDescription')
+        "
+      >
+        <template #body>
+          <div class="flex justify-end gap-2" data-testid="publish-confirm">
+            <UButton
+              color="neutral"
+              variant="ghost"
+              @click="publishConfirmOpen = false"
+            >
+              {{ t('common.cancel') }}
+            </UButton>
+            <UButton
+              color="warning"
+              :loading="!!redactionBusy"
+              data-testid="publish-submit"
+              @click="
+                publishConfirmFor &&
+                overrideRedaction(publishConfirmFor, 'publish_public')
+              "
+            >
+              {{ t('settings.broadcastBox.redactionHold.publish') }}
+            </UButton>
+          </div>
+        </template>
+      </UModal>
 
       <!-- Enroll device modal -->
       <UModal

@@ -81,16 +81,29 @@ NODE_ENV=production TRUST_PROXY=true node cli/dist/index.js serve   # API :3000/
 NODE_ENV=production PORT=3030 pnpm --filter @civicpress/ui preview  # UI  :3030
 ```
 
-Put both under `systemd` (or pm2/forever). Example unit for the API:
+Put both under `systemd` (or pm2/forever). A complete unit for the API is in
+[`deploy/systemd/civicpress-api.service`](systemd/civicpress-api.service)
+(`Restart=always`, no start limit, 30 s graceful stop). Its core:
 
 ```ini
 # /etc/systemd/system/civicpress-api.service
+[Unit]
+StartLimitIntervalSec=0
 [Service]
 WorkingDirectory=/srv/civicpress-instance
 Environment=NODE_ENV=production TRUST_PROXY=true CIVICPRESS_SECRET_FILE=/etc/civicpress/secret
-ExecStart=/usr/bin/node /srv/civicpress/cli/dist/index.js serve
+ExecStart=/usr/bin/node /srv/civicpress/cli/dist/index.js serve --no-restart
 Restart=always
+RestartSec=5
 ```
+
+**Why a supervisor is required.** The API logs an unhandled promise rejection
+and keeps serving, but on an _uncaught exception_ it logs the error and exits 1
+on purpose, so that a clean process takes over. Something must start it again:
+systemd (above), Docker (`restart: unless-stopped` in `docker-compose.yml`), or,
+in development, `civic serve` itself. `civic serve` restarts its server child
+with backoff (1 s, doubling to 30 s; reset after a minute up). Under systemd,
+pass `--no-restart` so systemd is the only supervisor.
 
 Front both with nginx (`deploy/nginx/civicpress.conf`) and certbot for TLS.
 

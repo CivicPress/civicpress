@@ -1,0 +1,49 @@
+# CivicPress API (+ realtime, broadcast-box, redaction, transcription workers)
+#
+# Install:
+#   sudo cp deploy/systemd/civicpress-api.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now civicpress-api
+#   journalctl -u civicpress-api -f
+#
+# Adjust User, WorkingDirectory (the INSTANCE root, where .civicrc lives), the
+# repo path in ExecStart and the secret file to your install.
+#
+# systemd is the supervisor here: `Restart=always` brings the API back after
+# any exit, including an uncaught exception (the API logs it and exits 1 on
+# purpose so a clean process takes over). `civic serve --no-restart` keeps the
+# CLI's own development restart loop out of the way so there is exactly one
+# supervisor.
+
+[Unit]
+Description=CivicPress API server
+Documentation=https://github.com/CivicPress/civicpress/blob/main/deploy/README.md
+After=network-online.target
+Wants=network-online.target
+# Never stop retrying: a crash loop is slowed by RestartSec, not abandoned.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=civicpress
+Group=civicpress
+WorkingDirectory=/srv/civicpress-instance
+Environment=NODE_ENV=production
+Environment=TRUST_PROXY=true
+Environment=CIVICPRESS_SECRET_FILE=/etc/civicpress/secret
+# Uncomment for one-JSON-object-per-line logs (journald / log shippers):
+# Environment=CIVIC_LOG_FORMAT=json
+ExecStart=/usr/bin/node /srv/civicpress/cli/dist/index.js serve --no-restart
+Restart=always
+RestartSec=5
+# systemd >= 254: back off 5 s -> 2 min across consecutive failed starts.
+# RestartSteps=5
+# RestartMaxDelaySec=120
+# Graceful shutdown closes WebSockets and the database; give it time.
+KillSignal=SIGTERM
+TimeoutStopSec=30
+# Keep a crash's output.
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

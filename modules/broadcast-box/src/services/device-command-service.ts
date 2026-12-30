@@ -48,6 +48,27 @@ export function redactSecretFields<T>(value: T): T {
 }
 
 /**
+ * How many outbox rows an `upload.retry` ack says were re-armed
+ * (`{success:true, data:{rearmed:n}}`; the ack's payload may wrap it).
+ * `null` when the ack does not say.
+ */
+export function rearmedCount(ack: unknown): number | null {
+  const a = ack as Record<string, any> | null | undefined;
+  const candidates = [
+    a?.data?.rearmed,
+    a?.payload?.data?.rearmed,
+    a?.payload?.rearmed,
+    a?.rearmed,
+  ];
+  for (const v of candidates) {
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+      return Math.floor(v);
+    }
+  }
+  return null;
+}
+
+/**
  * Command source tracking for audit trail
  */
 export interface CommandSource {
@@ -109,6 +130,7 @@ export class DeviceCommandService {
       timeout: NodeJS.Timeout;
       action?: string; // Track command action for processing ACK responses
       deviceUuid?: string; // device this command targets — reject on its disconnect
+      clientId?: string; // the device connection current when it was sent
     }
   > = new Map();
 
@@ -265,7 +287,10 @@ export class DeviceCommandService {
       const ack = await this.sendCommandViaWebSocket(
         device.deviceUuid, // room key is always the device UUID
         command,
-        commandTimeout
+        commandTimeout,
+        // The connection the command goes out on: its close (and only its
+        // close) fails the command fast. See rejectPendingForDevice.
+        this.connectionTracker.getCurrentClientId?.(deviceDatabaseId)
       );
 
       // Log successful response (using database ID for logging)
@@ -372,7 +397,8 @@ export class DeviceCommandService {
   private async sendCommandViaWebSocket(
     deviceId: string,
     command: CommandMessage,
-    timeout: number
+    timeout: number,
+    clientId?: string
   ): Promise<AckMessage> {
     const roomManager = this.getRoomManager();
     if (!roomManager) {
@@ -421,6 +447,7 @@ export class DeviceCommandService {
         timeout: timeoutHandle,
         action: command.action, // Store action for ACK processing
         deviceUuid: deviceId, // room key == device UUID; used by reject-on-disconnect
+        clientId,
       });
 
       // Send command directly to device only (not to observers)
@@ -504,12 +531,22 @@ export class DeviceCommandService {
    * Reject every in-flight command awaiting an ack from `deviceUuid`. Called when
    * the device's socket drops so callers fail fast (→ {success:false}) instead of
    * blocking for the full command timeout on a device that is already gone.
-   * Returns the number of commands rejected.
+   *
+   * With `clientId` (the closing socket), only commands sent on THAT connection
+   * are rejected: when a device reconnects and the old socket closes late, the
+   * commands in flight on the new socket must survive. A command whose
+   * connection was not recorded is treated as belonging to any socket (the
+   * previous behaviour). Without `clientId`, every command for the device is
+   * rejected. Returns the number of commands rejected.
    */
-  rejectPendingForDevice(deviceUuid: string): number {
+  rejectPendingForDevice(deviceUuid: string, clientId?: string): number {
     // Snapshot first — pending.reject() deletes from the map as it runs.
     const toReject = Array.from(this.pendingCommands.values()).filter(
-      (p) => p.deviceUuid === deviceUuid
+      (p) =>
+        p.deviceUuid === deviceUuid &&
+        (clientId === undefined ||
+          p.clientId === undefined ||
+          p.clientId === clientId)
     );
     for (const pending of toReject) {
       pending.reject(
@@ -523,6 +560,7 @@ export class DeviceCommandService {
       coreWarn('Rejected in-flight commands on device disconnect', {
         operation: 'broadcast-box:command:reject-on-disconnect',
         deviceUuid,
+        clientId,
         rejected: toReject.length,
       });
     }
@@ -736,6 +774,25 @@ export class DeviceCommandService {
       payload: {
         config,
       },
+      source,
+    });
+  }
+
+  /**
+   * Ask a device with a durable outbox to retry its uploads now
+   * (`upload.retry`, P0 contract section 4): re-arms the matching
+   * `needs_attention` rows, or all of them without `sessionId`. The ack
+   * carries `data.rearmed`, read with `rearmedCount`.
+   */
+  async retryUploads(
+    deviceId: string,
+    sessionId: string | undefined,
+    source: CommandSource
+  ): Promise<CommandResponse> {
+    return this.executeCommand({
+      deviceId,
+      action: 'upload.retry',
+      payload: sessionId ? { session_id: sessionId } : {},
       source,
     });
   }

@@ -18,6 +18,7 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { UploadJobModel } from '../models/upload-job.js';
+import type { BroadcastBoxAlerts } from './operator-alerts.js';
 import type {
   UploadJob,
   UploadStatus,
@@ -50,7 +51,9 @@ export class UploadProcessor {
     private logger: Logger,
     // Optional: emits `broadcast-box:recording:complete` on finalize so the
     // recording is linked to its CivicPress session record (capture block).
-    private hookSystem?: HookSystem
+    private hookSystem?: HookSystem,
+    // Optional (P0-E): operator inbox alert when a finalize fails.
+    private alerts?: Pick<BroadcastBoxAlerts, 'finalizeFailed'>
   ) {
     this.uploadModel = new UploadJobModel(db, logger);
     this.uploadsDir = path.join(systemDataDir, 'tmp', 'uploads');
@@ -318,6 +321,13 @@ export class UploadProcessor {
       status: 'processing',
     });
 
+    // Set once the bytes are in storage, and once the row says so. A failure
+    // between the two (the 'complete' write hits the same full disk) must not
+    // leave a stored raw copy that no upload row points at: the device will
+    // upload again and the first copy would be an orphan.
+    let storedFileId: string | null = null;
+    let markedComplete = false;
+
     try {
       // Combine chunks
       const uploadDir = this.uploadDirFor(uploadId);
@@ -395,6 +405,8 @@ export class UploadProcessor {
         );
       }
 
+      storedFileId = storageResult.file.id;
+
       // Update upload status
       await this.uploadModel.update(uploadId, {
         status: 'complete',
@@ -402,6 +414,7 @@ export class UploadProcessor {
         completedAt: new Date(),
         progressPercent: 100,
       });
+      markedComplete = true;
 
       // Cleanup temporary files
       await this.cleanupUpload(uploadId);
@@ -424,6 +437,8 @@ export class UploadProcessor {
             sessionId: upload.sessionId,
             storageFileId: storageResult.file.id,
             deviceId: upload.deviceId,
+            // Lets a link failure be reported against this upload (P0-E).
+            uploadId,
           });
         } catch (hookError) {
           this.logger.error('Failed to emit recording:complete hook', {
@@ -439,13 +454,88 @@ export class UploadProcessor {
 
       return storageResult.file.id;
     } catch (error) {
-      // Mark upload as failed
-      await this.uploadModel.update(uploadId, {
-        status: 'failed',
-        error: error instanceof Error ? error.message : String(error),
-      });
+      // Mark upload as failed. The bookkeeping write can itself fail (the
+      // usual cause of a failed finalize is a full disk, which also fails
+      // SQLite); that must not mask the original error or skip the cleanup.
+      try {
+        await this.uploadModel.update(uploadId, {
+          status: 'failed',
+          error: error instanceof Error ? error.message : String(error),
+        });
+      } catch (updateError) {
+        coreWarn('Failed to mark upload as failed', {
+          operation: 'broadcast-box:upload:mark-failed-error',
+          uploadId,
+          error: updateError,
+        });
+      }
+
+      // 'failed' is terminal (processChunk refuses it; the device starts a
+      // new upload), so the chunks and the partial or full combined file are
+      // dead weight — up to 2x the recording. They used to stay on disk
+      // forever, which guaranteed that the NEXT attempt hit ENOSPC too.
+      // (P1 makes a transient finalize failure retryable; it will then keep
+      // the chunks and delete only the combined file.)
+      await this.cleanupUpload(uploadId);
+
+      if (storedFileId && !markedComplete) {
+        try {
+          await this.storageService.deleteFile(storedFileId);
+        } catch (rollbackError) {
+          coreWarn('Failed to roll back the stored file of a failed finalize', {
+            operation: 'broadcast-box:upload:stored-rollback-error',
+            uploadId,
+            storageFileId: storedFileId,
+            error: rollbackError,
+          });
+        }
+      }
+
+      // Tell the operator (P0-E). Deduped per upload (contract key) AND only
+      // for the FIRST failed upload of a session: in P0 every device retry is
+      // a new upload id, and a persistent cause (full disk, quota) would
+      // otherwise add one critical row per retry, every <=15 min. The
+      // recording-unconfirmed / needs-attention alerts track it from there.
+      // Never throws.
+      if (
+        this.alerts &&
+        !(await this.isRepeatSessionFailure(uploadId, upload.sessionId))
+      ) {
+        await this.alerts
+          .finalizeFailed({
+            uploadId,
+            sessionId: upload.sessionId,
+            deviceId: upload.deviceId,
+            fileName: upload.fileName,
+            fileSize: upload.fileSize,
+            error,
+          })
+          .catch(() => null);
+      }
 
       throw error;
+    }
+  }
+
+  /**
+   * True when another upload of the same session has already failed, so its
+   * finalize-failed alert already told the operator. Unknown (no session, a
+   * failed query) counts as NOT a repeat: better one extra row than none.
+   */
+  private async isRepeatSessionFailure(
+    uploadId: string,
+    sessionId: string | undefined
+  ): Promise<boolean> {
+    if (!sessionId) return false;
+    try {
+      const failed = await this.uploadModel.list({
+        sessionId,
+        status: 'failed',
+        limit: 2,
+      });
+      return failed.some((u) => u.id !== uploadId);
+    } catch {
+      return false;
     }
   }
 

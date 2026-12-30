@@ -23,6 +23,7 @@ import type { DeviceManager } from '../services/device-manager.js';
 import type { DeviceConnectionTracker } from '../services/device-connection-tracker.js';
 import type { DeviceCommandService } from '../services/device-command-service.js';
 import type { SessionController } from '../services/session-controller.js';
+import type { RecordingStatusService } from '../services/recording-status.js';
 import { resolveManifestCapture } from '../services/manifest-signature.js';
 import { DeviceEventModel } from '../models/device-event.js';
 import {
@@ -76,6 +77,13 @@ export interface DeviceRoomHandlerConfig {
    * Optional: when absent, manifests are accepted but not persisted.
    */
   sessionController?: SessionController;
+
+  /**
+   * Delivery status of recordings in the device outbox (P0-D): `protocol`
+   * flags, `recording.status`, status-report `outbox`, `upload.failed`.
+   * Optional: without it those are logged and dropped.
+   */
+  recordingStatus?: RecordingStatusService;
 
   /**
    * Logger instance
@@ -140,7 +148,10 @@ export class DeviceRoomHandler implements RoomTypeHandler {
       await this.config.connectionTracker.registerConnection(
         String(deviceAuth.deviceId),
         clientId,
-        'cloud' // TODO: determine endpoint type
+        'cloud', // TODO: determine endpoint type
+        // The socket lets the tracker close it once a newer connection from
+        // the same device supersedes it (or the stale reaper evicts it).
+        context.ws
       );
 
       coreInfo('Device authenticated successfully', {
@@ -317,21 +328,43 @@ export class DeviceRoomHandler implements RoomTypeHandler {
     const isDevice = auth.clientMetadata?.isDevice === true;
 
     if (isDevice && auth.deviceAuth) {
-      // Unregister device connection
-      this.config.connectionTracker.unregisterConnection(
-        auth.deviceAuth.deviceId,
-        clientId
-      );
+      // Unregister device connection. onDisconnect is synchronous and the
+      // unregister awaits a DB insert (the device.disconnected event): when
+      // that insert failed (SQLITE_FULL on a full disk) the rejection floated
+      // and took the whole API process down. Never leave it floating.
+      const deviceId = auth.deviceAuth.deviceId;
+      try {
+        void Promise.resolve(
+          this.config.connectionTracker.unregisterConnection(deviceId, clientId)
+        ).catch((error: unknown) => {
+          coreWarn('Failed to unregister device connection', {
+            operation: 'broadcast-box:device-handler:unregister-failed',
+            clientId,
+            deviceId,
+            error,
+          });
+        });
+      } catch (error) {
+        coreWarn('Failed to unregister device connection', {
+          operation: 'broadcast-box:device-handler:unregister-failed',
+          clientId,
+          deviceId,
+          error,
+        });
+      }
 
-      // Fail fast any command still awaiting an ack from this device — the socket
-      // is gone, so it can never ack; without this the caller blocks for the full
-      // command timeout on a device that has already left.
+      // Fail fast any command still awaiting an ack on THIS socket — it is
+      // gone, so it can never ack; without this the caller blocks for the full
+      // command timeout. Scoped to the closing clientId: a late close of a
+      // superseded socket must not reject commands in flight on the device's
+      // new connection.
       if (
         typeof this.config.deviceCommandService?.rejectPendingForDevice ===
         'function'
       ) {
         this.config.deviceCommandService.rejectPendingForDevice(
-          auth.deviceAuth.deviceUuid
+          auth.deviceAuth.deviceUuid,
+          clientId
         );
       }
 
@@ -537,6 +570,7 @@ export class DeviceRoomHandler implements RoomTypeHandler {
       deviceManager: this.config.deviceManager,
       deviceEventModel: this.config.deviceEventModel,
       logger: this.config.logger,
+      recordingStatus: this.config.recordingStatus,
     };
 
     // Process status through event handler registry
@@ -563,6 +597,7 @@ export class DeviceRoomHandler implements RoomTypeHandler {
           {
             sessionId: reported.session_id ?? null,
             visibility: reported.visibility ?? null,
+            state: typeof reported.state === 'string' ? reported.state : null,
             uploadsPending: pendingUploads(
               (payload?.eventData ?? payload)?.upload
             ),
@@ -593,6 +628,7 @@ export class DeviceRoomHandler implements RoomTypeHandler {
       deviceManager: this.config.deviceManager,
       deviceEventModel: this.config.deviceEventModel,
       logger: this.config.logger,
+      recordingStatus: this.config.recordingStatus,
     };
 
     await this.eventHandlerRegistry.handleEvent(message, eventContext);

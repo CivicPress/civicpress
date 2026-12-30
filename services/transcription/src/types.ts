@@ -31,7 +31,12 @@ export interface SessionCapture {
   /** Storage UUID of the worker-published redacted variant (public `recordings`). */
   public_file?: string;
   /** Redaction pipeline latch (FA-BB-002). */
-  redaction_status?: 'pending' | 'complete' | 'failed' | 'awaiting_visibility';
+  redaction_status?:
+    | 'pending'
+    | 'complete'
+    | 'failed'
+    | 'awaiting_visibility'
+    | 'needs_attention';
   /** Failed redaction attempts (bounded retry, Commit G). */
   redaction_attempts?: number;
   /** When the pipeline first held on unknown visibility (Commit G timeout). */

@@ -5,6 +5,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { StorageDatabaseService } from '../types/storage.types.js';
 import { OrphanedFileCleaner } from '../cleanup/orphaned-file-cleaner.js';
+import { PART_SUFFIX } from '../cloud-uuid-storage/internals.js';
 import { Logger } from '@civicpress/core';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -326,6 +327,21 @@ describe('OrphanedFileCleaner', () => {
         expect(result.cleaned).toBeGreaterThan(0);
         // Should delete from both storage and database
       }
+    });
+  });
+
+  describe('reportOrphans', () => {
+    it('leaves in-flight temp writes out but still reports an orphaned .part upload', async () => {
+      const pub = path.join(testDataDir, 'storage', 'public');
+      await fs.writeFile(path.join(pub, `rec.mp4${PART_SUFFIX}`), 'tmp');
+      await fs.writeFile(path.join(pub, 'backup_abc.part'), 'user data');
+
+      const report = await cleaner.reportOrphans('local');
+
+      const paths = report.sample.map((s) => path.basename(s.path));
+      expect(paths).toContain('backup_abc.part');
+      expect(paths).not.toContain(`rec.mp4${PART_SUFFIX}`);
+      expect(report.inStorage).toBe(1);
     });
   });
 

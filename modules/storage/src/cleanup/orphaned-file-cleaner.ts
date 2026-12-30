@@ -16,7 +16,10 @@ import type {
 } from '../types/storage.types.js';
 import fs from 'fs-extra';
 import path from 'path';
-import { SIDECAR_SUFFIX } from '../cloud-uuid-storage/internals.js';
+import {
+  SIDECAR_SUFFIX,
+  PART_SUFFIX,
+} from '../cloud-uuid-storage/internals.js';
 import { loadAwsS3Sdk } from '../cloud-uuid-storage/sdk-loader.js';
 import type { S3Client } from '@aws-sdk/client-s3';
 import type { ContainerClient } from '@azure/storage-blob';
@@ -34,6 +37,19 @@ export interface CleanupResult {
   orphaned: OrphanedFile[];
   cleaned: number;
   errors: Array<{ file: string; error: string }>;
+}
+
+/** Summary of a dry-run orphan scan (nothing is deleted). */
+export interface OrphanReport {
+  provider: string;
+  /** Files in storage with no storage_files row. */
+  inStorage: number;
+  inStorageBytes: number;
+  /** Rows whose bytes are missing from storage. */
+  inDatabase: number;
+  mismatched: number;
+  /** Up to `sampleSize` paths per kind, for the log line. */
+  sample: Array<{ type: OrphanedFile['type']; path: string; size?: number }>;
 }
 
 /**
@@ -136,6 +152,47 @@ export class OrphanedFileCleaner {
     }
 
     return orphaned;
+  }
+
+  /**
+   * Dry-run report: find orphans and summarise them WITHOUT deleting
+   * anything. In-flight PART_SUFFIX temp files (an atomic write still
+   * running, or one a crash left behind — the temp sweeper removes those) are not orphans and
+   * are left out. Resilience P0-A runs this at boot and daily so orphaned
+   * recordings (e.g. a 1.87 GB public partial) show up in the logs instead of
+   * only in a manual `du`.
+   */
+  async reportOrphans(
+    provider: string,
+    sampleSize = 10
+  ): Promise<OrphanReport> {
+    const orphaned = (await this.findOrphanedFiles(provider)).filter(
+      (o) => !(o.type === 'in_storage' && o.path.endsWith(PART_SUFFIX))
+    );
+    const report: OrphanReport = {
+      provider,
+      inStorage: 0,
+      inStorageBytes: 0,
+      inDatabase: 0,
+      mismatched: 0,
+      sample: [],
+    };
+    const perType: Record<string, number> = {};
+    for (const o of orphaned) {
+      if (o.type === 'in_storage') {
+        report.inStorage += 1;
+        report.inStorageBytes += o.size ?? 0;
+      } else if (o.type === 'in_database') {
+        report.inDatabase += 1;
+      } else {
+        report.mismatched += 1;
+      }
+      perType[o.type] = (perType[o.type] ?? 0) + 1;
+      if (perType[o.type] <= sampleSize) {
+        report.sample.push({ type: o.type, path: o.path, size: o.size });
+      }
+    }
+    return report;
   }
 
   /**

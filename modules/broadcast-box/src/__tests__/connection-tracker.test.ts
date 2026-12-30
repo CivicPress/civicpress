@@ -195,4 +195,21 @@ describe('DeviceConnectionTracker', () => {
       expect(stats.devices).toHaveLength(1);
     });
   });
+
+  describe('protocol flags (P0 contract section 1)', () => {
+    it('are per connection: unknown, set, unchanged, and reset on reconnect', async () => {
+      expect(tracker.getProtocol('d')).toBeUndefined();
+      expect(tracker.setProtocol('d', { outbox: 1 })).toBe(false); // not connected
+      await tracker.registerConnection('d', 'c1', 'local');
+      expect(tracker.getProtocol('d')).toBeUndefined();
+      expect(tracker.setProtocol('d', { outbox: 1 })).toBe(true);
+      expect(tracker.setProtocol('d', { outbox: 1 })).toBe(false);
+      expect(tracker.getProtocol('d')).toEqual({ outbox: 1 });
+      await tracker.registerConnection('d', 'c2', 'local');
+      expect(tracker.getProtocol('d')).toBeUndefined();
+      expect(tracker.setProtocol('d', null)).toBe(true); // legacy
+      expect(tracker.getProtocol('d')).toBeNull();
+      expect(tracker.setProtocol('d', null)).toBe(false);
+    });
+  });
 });

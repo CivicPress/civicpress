@@ -1418,6 +1418,9 @@ describe('SessionController', () => {
       expect(patch.redaction_status).toBe('pending');
       expect(patch.redaction_attempts).toBe(0);
       expect(patch.all_public).toBeUndefined(); // retry attests NOTHING
+      // P0-E: back on the automatic path, the hold reason no longer applies.
+      expect(patch.redaction_hold_reason).toBeNull();
+      expect(patch.redaction_last_error).toBeNull();
       expect(capture.av_file).toBe('raw-1');
     });
 

@@ -330,6 +330,51 @@ export function createSessionsRouter(
   );
 
   /**
+   * POST /api/v1/broadcast-box/sessions/:id/abandon
+   * The operator gives up on a stopped session whose recording never arrived
+   * (P0 contract section 7): it becomes `failed`; no file is deleted and a
+   * recording that still arrives is kept. 409 unless the session is
+   * stopping / encoding / uploading.
+   */
+  router.post(
+    '/:id/abandon',
+    [param('id').isUUID().withMessage('Session ID must be a valid UUID')],
+    requirePermission('broadcast-box:sessions:manage', logger),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const errors = validationResult(req);
+        if (!errors.isEmpty()) {
+          return res.status(400).json({
+            success: false,
+            error: { message: 'Validation failed', details: errors.array() },
+          });
+        }
+        const session = await sessionController.abandonSession(
+          req.params.id,
+          req.user?.username ?? 'unknown'
+        );
+        res.json({ success: true, session });
+      } catch (error) {
+        logger.error('Error abandoning session', {
+          operation: 'broadcast-box:api:sessions:abandon',
+          sessionId: req.params.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        const message = error instanceof Error ? error.message : '';
+        const statusCode = message.includes('not found')
+          ? 404
+          : message.includes('cannot be abandoned')
+            ? 409
+            : 500;
+        res.status(statusCode).json({
+          success: false,
+          error: { message: message || 'Failed to abandon session' },
+        });
+      }
+    }
+  );
+
+  /**
    * DELETE /api/v1/broadcast-box/sessions/:id
    * Delete a broadcast session (removes from list)
    */

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import * as path from 'path';
 import { collectEnvStatus } from '../utils/env-status.js';
 import { cliError } from '../utils/cli-output.js';
+import { superviseChild } from '../utils/child-supervisor.js';
 
 /**
  * Locate the built @civicpress/api entry to run as the server. Tries package
@@ -36,7 +37,11 @@ export function registerServeCommand(cli: CAC) {
       'Run the CivicPress server (API + realtime + transcription + broadcast-box)'
     )
     .option('--port <port>', 'Port for the API (default 3000 / $PORT)')
-    .action(async (options: { port?: string }) => {
+    .option(
+      '--no-restart',
+      'Exit when the server exits instead of restarting it (default: restart with backoff)'
+    )
+    .action(async (options: { port?: string; restart?: boolean }) => {
       const port = options.port || process.env.PORT || '3000';
 
       const apiEntry = resolveApiEntry();
@@ -75,22 +80,22 @@ export function registerServeCommand(cli: CAC) {
       ];
       process.stdout.write(banner.join('\n') + '\n');
 
-      const child = spawn(process.execPath, [apiEntry], {
-        stdio: 'inherit',
-        env: { ...process.env, PORT: String(port) },
+      // Supervise the server: an unexpected exit restarts it with capped
+      // backoff (1 s doubling to 30 s). Deployments should use a real
+      // supervisor instead — deploy/systemd/civicpress-api.service or Docker's
+      // restart policy.
+      const supervisor = superviseChild({
+        spawnChild: () =>
+          spawn(process.execPath, [apiEntry], {
+            stdio: 'inherit',
+            env: { ...process.env, PORT: String(port) },
+          }),
+        restart: options.restart !== false,
+        log: (message) => process.stderr.write(`  civic serve: ${message}\n`),
+        onFinish: (code) => process.exit(code),
       });
-      const forward = (sig: 'SIGINT' | 'SIGTERM') => () => child.kill(sig);
+      const forward = (sig: 'SIGINT' | 'SIGTERM') => () => supervisor.stop(sig);
       process.on('SIGINT', forward('SIGINT'));
       process.on('SIGTERM', forward('SIGTERM'));
-      child.on('error', (err) => {
-        cliError(
-          `Failed to start the server: ${err.message}`,
-          'SERVE_FAILED',
-          undefined,
-          'serve'
-        );
-        process.exit(1);
-      });
-      child.on('exit', (code) => process.exit(code ?? 0));
     });
 }
