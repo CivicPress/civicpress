@@ -1158,3 +1158,34 @@ Suggested: show a clear line in the editor when a published record has
 unpublished changes ("The public still sees the version of <date>"), with a
 visible Publish button next to it. For a town clerk, a bylaw change that nobody
 can see is a serious mistake.
+
+## Publishing a change to a published record (2026-12-30, 16:34)
+
+`test-admin` published two new lines on "UI TEST" (`record-1798501019708`).
+
+- **PASS:** guests see the new text, the draft is gone, the lock was released,
+  and `updated_at` moved, which the S8 server check needs.
+- **Not tested in the browser:** S8 with the second user waiting while the first
+  one publishes. The publish came before `test-clerk` had the page open. The API
+  test for it passes here.
+
+### S12: publishing again changes the record's creation date
+
+Observed through the public API, before and after this publish:
+
+| Field              | Before               | After                 |
+| ------------------ | -------------------- | --------------------- |
+| `created_at`       | 2026-12-28T23:36:59Z | 2026-12-30T00:00:52Z  |
+| `metadata.created` | 2026-12-28T23:36:59Z | unchanged             |
+| `updated_at`       | 2026-12-30T00:00:52Z | 2026-12-30T21:33:33Z  |
+| `metadata.updated` | 2026-12-30T00:00:52Z | unchanged, so too old |
+
+The new `created_at` is the time of the **first publication**. The record page
+now says "Created Dec 29" instead of "Dec 28".
+
+Probable cause, from reading `publish-draft-saga.ts`: the first publish passes
+the draft's `created_at` on, but the database row seems to get the time of the
+insert. The second publish then takes the date from that row and writes it out.
+Please confirm which of the two places is wrong, and add a test that publishes
+twice and checks all four dates. The creation date of a civic record should
+never change, and records published twice already may need a repair.
