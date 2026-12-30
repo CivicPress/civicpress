@@ -9,6 +9,8 @@ import {
   setupGlobalTestEnvironment,
 } from '../fixtures/test-setup';
 import request from 'supertest';
+import { vi } from 'vitest';
+import { promises as fsp } from 'fs';
 
 // Setup global test environment
 await setupGlobalTestEnvironment();
@@ -17,11 +19,20 @@ describe('Health API (Comprehensive)', () => {
   let context: any;
 
   beforeEach(async () => {
+    // The detailed health checks the free disk against the D3 watermarks;
+    // report a half-full disk so the result does not depend on the machine
+    // running the tests (a 97 %-full laptop made these fail).
+    vi.spyOn(fsp, 'statfs').mockResolvedValue({
+      bsize: 4096,
+      blocks: 1_000_000,
+      bavail: 500_000,
+    } as any);
     // Create isolated test environment with API server
     context = await createAPITestContext();
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     // Clean up test environment
     await cleanupAPITestContext(context);
   });

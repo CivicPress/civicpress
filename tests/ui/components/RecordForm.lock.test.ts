@@ -301,6 +301,103 @@ describe('RecordForm: edit lock', () => {
     expect(server.puts).toHaveLength(0); // the reload itself saves nothing
   });
 
+  // S9 (Mac session, 2026-12-30): text typed BEFORE this page lost the lock
+  // (laptop asleep until it expired) must survive the reload of S8.
+  const unlock = () => {
+    lockMode.last.lockInfo.value = {
+      locked: false,
+      lockedBy: null,
+      lockedByName: null,
+      lockedAt: null,
+      expiresAt: null,
+      heldByMe: false,
+    };
+  };
+  const conflictNotice = (w: ReturnType<typeof mountForm>) =>
+    w.find('[data-testid="draft-conflict-notice-wrapper"]');
+
+  it('(S9) unsaved text and nothing changed elsewhere: the text stays, no reload of the form, no notice', async () => {
+    const server = fakeServer();
+    const w = await mountLoaded();
+    (w.vm as any).form.markdownBody = '# Policy\n\nMy unsaved words.';
+    await flushPromises();
+    lockMode.last.lockInfo.value = { ...THEIRS };
+    await settle();
+    expect(disabledOf(w, 'MarkdownEditor')).toBe(true);
+
+    unlock();
+    await settle();
+
+    expect((w.vm as any).form.markdownBody).toContain('My unsaved words.');
+    expect(conflictNotice(w).exists()).toBe(false);
+    expect(disabledOf(w, 'MarkdownEditor')).toBe(false);
+    // Their check found draft version 5, the one this copy is based on: a
+    // save is still allowed and based on it.
+    await (w.vm as any).handleSaveDraft();
+    await settle();
+    expect(server.puts.at(-1)).toMatchObject({
+      markdownBody: '# Policy\n\nMy unsaved words.',
+      baseVersion: 5,
+    });
+  });
+
+  it('(S9) unsaved text and the record changed elsewhere: the text stays and the conflict notice asks', async () => {
+    const server = fakeServer();
+    const w = await mountLoaded();
+    (w.vm as any).form.markdownBody = '# Policy\n\nMy unsaved words.';
+    await flushPromises();
+    lockMode.last.lockInfo.value = { ...THEIRS };
+    await settle();
+
+    // Meanwhile the holder saved a newer draft (version 7).
+    const newer = {
+      ...draftRecord,
+      markdownBody: '# Policy\n\nTheir change.',
+      draftVersion: 7,
+    };
+    civicApiMock.mockImplementation(async (url: string, opts: any = {}) => {
+      if (url.endsWith('?edit=true'))
+        return { success: true, data: { ...newer } };
+      if (url.endsWith('/draft') && opts.method === 'PUT') {
+        server.puts.push(JSON.parse(JSON.stringify(opts.body)));
+        return { success: true, data: { ...newer, draftVersion: 8 } };
+      }
+      return { success: true, data: {} };
+    });
+    unlock();
+    await settle();
+
+    expect((w.vm as any).form.markdownBody).toContain('My unsaved words.');
+    expect(conflictNotice(w).exists()).toBe(true);
+    expect(server.puts).toHaveLength(0); // no autosave over their version
+  });
+
+  it('(S9) after "save mine as new" on a published copy, the save is no longer based on the old published time', async () => {
+    const { useDraftSync } = await import('~/composables/useDraftSync');
+    const form: any = {
+      title: 'P',
+      type: 'policy',
+      status: 'published',
+      markdownBody: 'x',
+      metadata: {},
+      attachedFiles: [],
+      linkedRecords: [],
+      linkedGeographyFiles: [],
+    };
+    const ds = useDraftSync(form, { versioned: () => true });
+    ds.noteLoaded({ isDraft: false, updated_at: '2026-12-29T10:00:00.000Z' });
+    form.markdownBody = 'mine';
+    expect(ds.beginSave({ explicit: true })!.body.basePublishedAt).toBe(
+      '2026-12-29T10:00:00.000Z'
+    );
+    // The server refused: the published copy changed (currentVersion null).
+    ds.raiseConflict({ isDraft: false });
+    ds.rebaseOnCurrent();
+    const body = ds.beginSave({ explicit: true })!.body;
+    expect(body.baseVersion).toBe(0);
+    expect(body.basePublishedAt).toBeUndefined();
+  });
+
   it('(c) collaborative mode: no lock taken, never shown as locked', async () => {
     lockMode.onStart = THEIRS;
     fakeServer();

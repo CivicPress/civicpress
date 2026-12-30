@@ -198,10 +198,49 @@ export function useDraftSync(
     };
   };
 
-  /** "Save mine anyway": base the next save on the version the server reported. */
+  /**
+   * S9: has the record changed on the server since this copy was loaded or
+   * last saved? `data` is a fresh `?edit=true` answer. Unknown = changed.
+   */
+  const changedSince = (data: {
+    isDraft?: boolean;
+    draftVersion?: unknown;
+    updated_at?: unknown;
+  }): boolean => {
+    if (data?.isDraft) return asVersion(data.draftVersion) !== version.value;
+    // No draft on the server: unchanged only if this copy is a no-draft copy
+    // of the same published version.
+    if (version.value !== 0 || !basePublishedAt) return true;
+    return (
+      typeof data?.updated_at !== 'string' ||
+      Date.parse(data.updated_at) !== Date.parse(basePublishedAt)
+    );
+  };
+
+  /**
+   * S9: show the conflict notice for a change found outside a save (the
+   * person's text is kept until they choose).
+   */
+  const raiseConflict = (data: {
+    isDraft?: boolean;
+    draftVersion?: unknown;
+  }) => {
+    conflict.value = {
+      currentVersion: data?.isDraft ? asVersion(data.draftVersion) : null,
+    };
+    conflictRaisedAt = saves;
+  };
+
+  /**
+   * "Save mine anyway": base the next save on the version the server
+   * reported. The person chose to overwrite, so the published copy their
+   * text came from no longer matters (otherwise the S8 guard refuses the
+   * save again and the choice loops).
+   */
   const rebaseOnCurrent = () => {
     if (!conflict.value) return;
     version.value = conflict.value?.currentVersion ?? 0;
+    basePublishedAt = null;
   };
 
   return {
@@ -212,6 +251,8 @@ export function useDraftSync(
     noteLoaded,
     markSynced,
     isClean,
+    changedSince,
+    raiseConflict,
     beginSave,
     rebaseOnCurrent,
   };
