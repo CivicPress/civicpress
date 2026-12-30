@@ -922,6 +922,7 @@
           "device_lost": "camera or microphone disconnected",
           "disk_low": "device storage low",
           "disk_forecast_low": "device storage may not last the meeting",
+          "resumed": "resumed after a device restart",
           "start_failed": "recording could not start",
           "recovered": "recovered after an interruption",
           "join_failed": "recording parts could not be joined",

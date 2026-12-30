@@ -922,6 +922,7 @@
           "device_lost": "caméra ou micro débranché",
           "disk_low": "stockage de l'appareil presque plein",
           "disk_forecast_low": "le stockage de l'appareil risque de ne pas suffire pour la séance",
+          "resumed": "reprise après un redémarrage de l'appareil",
           "start_failed": "l'enregistrement n'a pas pu démarrer",
           "recovered": "reprise après une interruption",
           "join_failed": "les parties de l'enregistrement n'ont pas pu être réunies",

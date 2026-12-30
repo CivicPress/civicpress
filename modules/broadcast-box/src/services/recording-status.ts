@@ -39,14 +39,17 @@ import { withSessionLock } from './session-metadata-lock.js';
  * = the crash parts of a recording could not be joined, `manifest_rejected`
  * = the server refused the device's manifest for good; P2:
  * `disk_forecast_low` = at start the free disk may not last the meeting, a
- * warning, unlike `disk_low` = capture died of a full disk); anything else
- * is ignored.
+ * warning, unlike `disk_low` = capture died of a full disk; `resumed` =
+ * capture resumed into the same session after a device restart, info: kept
+ * on the session, no inbox row — the server raises
+ * `bb:recording-resumed:<sessionId>` itself); anything else is ignored.
  */
 export const CAPTURE_ALERT_KINDS: readonly CaptureAlertKind[] = [
   'process_exited',
   'device_lost',
   'disk_low',
   'disk_forecast_low',
+  'resumed',
   'start_failed',
   'recovered',
   'join_failed',
@@ -790,7 +793,9 @@ export class RecordingStatusService {
       }
     }
 
-    if (this.deps.notifier) {
+    // `resumed` is information (P2 section 5): the server raised its own
+    // bb:recording-resumed alert when it sent the resume.
+    if (this.deps.notifier && entry.kind !== 'resumed') {
       const device = await this.safeDevice(deviceId);
       const name = device?.name ?? 'the device';
       const label = session ? sessionLabel(session) : name;
@@ -799,6 +804,7 @@ export class RecordingStatusService {
         device_lost: 'Camera or microphone disconnected',
         disk_low: 'Device storage is low',
         disk_forecast_low: 'Device storage may not last the meeting',
+        resumed: 'Recording resumed after a device restart',
         start_failed: 'Recording could not start',
         recovered: 'Recording recovered after an interruption',
         join_failed: 'Recording parts could not be joined',
@@ -816,6 +822,7 @@ export class RecordingStatusService {
           'The recording is running, but the free space on the device may ' +
           'run out before the meeting ends. Free space on the device ' +
           '(confirmed recordings can be removed) if you can.',
+        resumed: 'The recording will be missing the time the device was down.',
         start_failed:
           'Check the device, its camera and microphone, then start again.',
         recovered:

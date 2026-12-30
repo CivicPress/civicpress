@@ -314,6 +314,15 @@ describe('real inbox', () => {
       ]);
     });
 
+    it('P2 kind resumed is kept on the session but raises no inbox row (the server raised bb:recording-resumed itself)', async () => {
+      await send(alert({ kind: 'resumed', detail: 'gap 95 s', part: 3 }));
+      expect(await inbox()).toHaveLength(0);
+      const s = (await sessions.getById('s-1'))!;
+      expect(s.metadata.captureAlerts?.map((a) => [a.kind, a.part])).toEqual([
+        ['resumed', 3],
+      ]);
+    });
+
     it('P1 kinds join_failed and manifest_rejected are kept and critical', async () => {
       await send(
         alert({ kind: 'join_failed', detail: 'concat failed', part: 2 })

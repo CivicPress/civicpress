@@ -40,7 +40,9 @@ export function redactSecretFields<T>(value: T): T {
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
-      out[k] = SECRET_PAYLOAD_KEYS.test(k) ? '[REDACTED]' : redactSecretFields(v);
+      out[k] = SECRET_PAYLOAD_KEYS.test(k)
+        ? '[REDACTED]'
+        : redactSecretFields(v);
     }
     return out as T;
   }
@@ -583,6 +585,15 @@ export class DeviceCommandService {
         sessionId: payload?.sessionId,
         civicpressSessionId: payload?.civicpressSessionId,
         config: { quality: payload?.config?.quality },
+        // P2 contract section 5: a resume of a held session carries the
+        // server's current visibility. Absent on every other start.
+        ...(payload?.resume === true
+          ? {
+              resume: true,
+              visibility:
+                payload?.visibility === 'in_camera' ? 'in_camera' : 'public',
+            }
+          : {}),
       };
     }
     if (action === 'stream.start') {

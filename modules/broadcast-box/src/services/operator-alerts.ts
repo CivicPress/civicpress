@@ -18,6 +18,8 @@
  *   bb:manifest-changed-after-redaction:<recordId>
  *                                          a different manifest arrived after
  *                                          the public version was published
+ *   bb:recording-resumed:<sessionId>       capture resumed after a restart
+ *   bb:recording-interrupted:<sessionId>   a restart ended the recording
  *
  * (`bb:recording-unconfirmed:*` and `bb:recording-needs-attention:*` are
  * raised by RecordingStatusService.)
@@ -45,6 +47,12 @@ export const stuckStoppingKey = (sessionId: string) =>
   `bb:session-stuck-stopping:${sessionId}`;
 export const manifestChangedAfterRedactionKey = (recordId: string) =>
   `bb:manifest-changed-after-redaction:${recordId}`;
+/** P2 section 5: capture resumed into the same session after a restart. */
+export const recordingResumedKey = (sessionId: string) =>
+  `bb:recording-resumed:${sessionId}`;
+/** P2 section 5: the device no longer held the session it was asked to resume. */
+export const recordingInterruptedKey = (sessionId: string) =>
+  `bb:recording-interrupted:${sessionId}`;
 
 /** The slice of core's OperatorNotifier used here. */
 export interface AlertNotifier {
