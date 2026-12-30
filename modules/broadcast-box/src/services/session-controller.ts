@@ -13,7 +13,7 @@ import type {
   AuthUser,
   RecordData,
 } from '@civicpress/core';
-import { coreInfo, coreWarn, coreError } from '@civicpress/core';
+import { coreInfo, coreWarn, coreError, coreDebug } from '@civicpress/core';
 import { v4 as uuidv4 } from 'uuid';
 import { BroadcastSessionModel } from '../models/broadcast-session.js';
 import { DeviceEventModel } from '../models/device-event.js';
@@ -30,6 +30,7 @@ import type { DeviceConnectionTracker } from './device-connection-tracker.js';
 import type { RoomManager } from '@civicpress/realtime';
 import type { ProtocolHandler } from '../websocket/protocol.js';
 import type { DeviceCommandService } from './device-command-service.js';
+import type { MediaJobQueue } from './media-jobs.js';
 import { hasProtocolFlag } from './recording-status.js';
 import {
   stuckStoppingKey,
@@ -58,6 +59,46 @@ export class SessionLostOnDeviceError extends Error {
     super(message);
     this.name = 'SessionLostOnDeviceError';
   }
+}
+
+/** No CivicPress session record with this id (a manifest that came early). */
+export class SessionRecordNotFoundError extends Error {
+  constructor(recordId: string) {
+    super(`Session record not found: ${recordId}`);
+    this.name = 'SessionRecordNotFoundError';
+  }
+}
+
+/** What applySessionManifest did (P1 contract section 5). */
+export interface ManifestApplyResult {
+  /** `duplicate`: the same capture block was already applied; nothing written. */
+  status: 'applied' | 'duplicate';
+  /** A different block arrived after redaction completed (alert raised). */
+  changedAfterRedaction: boolean;
+  /** A redaction held on unknown visibility went back to `pending`. */
+  rearmed: boolean;
+}
+
+/**
+ * Canonical JSON: object keys sorted at every level, no whitespace. Two
+ * capture blocks with the same content give the same text whatever order
+ * the device wrote their keys in.
+ */
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((v) => canonicalJson(v)).join(',')}]`;
+  }
+  if (value && typeof value === 'object') {
+    const entries = Object.keys(value as Record<string, unknown>)
+      .filter((k) => (value as Record<string, unknown>)[k] !== undefined)
+      .sort()
+      .map(
+        (k) =>
+          `${JSON.stringify(k)}:${canonicalJson((value as Record<string, unknown>)[k])}`
+      );
+    return `{${entries.join(',')}}`;
+  }
+  return JSON.stringify(value ?? null);
 }
 
 /**
@@ -198,7 +239,8 @@ export class SessionController {
     // confirms it. Optional so existing constructors keep working.
     private deviceCommandService?: DeviceCommandService,
     // P0-E: operator inbox (stuck `stopping` sessions). Optional.
-    private alerts?: Pick<BroadcastBoxAlerts, 'raise'>
+    private alerts?: Pick<BroadcastBoxAlerts, 'raise'> &
+      Partial<Pick<BroadcastBoxAlerts, 'manifestChangedAfterRedaction'>>
   ) {
     this.sessionModel = new BroadcastSessionModel(db, logger);
     this.deviceEventModel = new DeviceEventModel(db, logger);
@@ -765,8 +807,21 @@ export class SessionController {
         source: { type: 'api' },
       });
       if (!result?.success && result?.errorCode === 'ERR_SESSION_NOT_ACTIVE') {
-        await this.markInterruptedOnDevice(session);
-        return (await this.sessionModel.getById(sessionId)) ?? session;
+        // P1 contract section 8: a device that dedupes commands checks the
+        // session id, so "not active" for the session being stopped means
+        // it has ALREADY stopped (an earlier stop arrived, its ack was
+        // lost). That is a successful stop: the recording goes on to the
+        // upload path. Legacy devices: the recording is gone, as before.
+        if (await this.supportsCmdDedupe(session.deviceId)) {
+          coreInfo('Device had already stopped the session; treating as stopped', {
+            operation: 'broadcast-box:session:stop-already-stopped',
+            sessionId: session.id,
+            deviceId: session.deviceId,
+          });
+        } else {
+          await this.markInterruptedOnDevice(session);
+          return (await this.sessionModel.getById(sessionId)) ?? session;
+        }
       }
     } else {
       await this.deliverToDevice(session.deviceId, command);
@@ -777,11 +832,25 @@ export class SessionController {
     // `complete` only when the upload finalizes (the
     // `broadcast-box:recording:complete` hook → handleSessionComplete). A recording
     // whose upload never lands stays `stopping`, which is honest — it never completed.
+    // Compare-and-set on `recording`: the status check above ran before the
+    // command round-trip, and a device that had already stopped may have
+    // delivered its upload meanwhile (handleSessionComplete -> complete).
+    // Overwriting that with `stopping` would make the stuck-stopping sweep
+    // raise a false alert for a recording that was delivered.
     const now = new Date();
-    const updated = await this.sessionModel.update(sessionId, {
-      status: 'stopping',
-      stoppedAt: now,
-    });
+    const updated = await this.sessionModel.update(
+      sessionId,
+      { status: 'stopping', stoppedAt: now },
+      { expectStatus: 'recording' }
+    );
+    if (updated.status !== 'stopping') {
+      coreInfo('Session moved on while the stop was in flight; left as is', {
+        operation: 'broadcast-box:session:stop-raced',
+        sessionId: session.id,
+        status: updated.status,
+      });
+      return updated;
+    }
 
     // Update device state
     this.connectionTracker.updateDeviceState(session.deviceId, {
@@ -1217,6 +1286,9 @@ export class SessionController {
           if (!dedupe) continue;
           const last = this.lastDeviceReportAt(session);
           if (last === null || now - last <= STUCK_STOPPING_MS) continue;
+          // Its recording arrived and waits only for the link (P1-G), which
+          // has its own retry and alert.
+          if (await this.hasStoredRecording(session.id)) continue;
           if (await this.alertStuckStopping(session, now, last)) raised++;
         } catch (error) {
           coreWarn('Stuck-stopping sweep failed for a session', {
@@ -1230,6 +1302,28 @@ export class SessionController {
       this.stuckSweeping = false;
     }
     return raised;
+  }
+
+  /**
+   * True when an upload of this session is stored (`complete`) AND the link
+   * reconciler (P1-G) is tracking its link (`link_status = 'pending'`): the
+   * session is `stopping` only until that retry links it, and the
+   * reconciler alerts on repeated failure itself. An untracked row (pre-P1,
+   * or the reconciler switched off) or a permanently failed link is NOT
+   * skipped, so the sweeps still alert. Unknown counts as false.
+   */
+  private async hasStoredRecording(sessionId: string): Promise<boolean> {
+    try {
+      const rows = await this.db
+        .getAdapter()
+        .query(
+          `SELECT 1 AS found FROM broadcast_uploads WHERE session_id = ? AND status = 'complete' AND link_status = 'pending' LIMIT 1`,
+          [sessionId]
+        );
+      return Array.isArray(rows) && rows.length > 0;
+    } catch {
+      return false;
+    }
   }
 
   /** The latest time the device said anything about this session. */
@@ -1409,6 +1503,7 @@ export class SessionController {
         continue;
       }
       if (flagged) continue;
+      if (await this.hasStoredRecording(session.id)) continue; // P1-G
       const firstSeen = this.uploadAbsentSince.get(session.id);
       if (firstSeen === undefined) {
         this.uploadAbsentSince.set(session.id, now);
@@ -1593,7 +1688,10 @@ export class SessionController {
    */
   async linkFileToSession(
     sessionId: string,
-    storageFileId: string
+    storageFileId: string,
+    // P1-F: the upload was flagged `recovered` (finalised after a device
+    // crash) — copied as `recording_recovered: true`.
+    options: { recovered?: boolean } = {}
   ): Promise<void> {
     const session = await this.sessionModel.getById(sessionId);
     if (!session) {
@@ -1637,6 +1735,7 @@ export class SessionController {
         // otherwise a re-recorded session kept serving the OLD recording.
         public_file: null,
         redaction_attempts: 0,
+        ...(options.recovered ? { recording_recovered: true } : {}),
       },
       {
         id: 1, // System user
@@ -1646,7 +1745,13 @@ export class SessionController {
       { precondition: (c) => c.av_file !== storageFileId }
     );
 
-    if (merged) {
+    // `merged` is false when the record already pointed at this file: a
+    // retried link (P1-G) whose earlier attempt stopped after the record
+    // write still has to finish the session metadata.
+    const linkedFileId = (
+      session.metadata as { recording?: { fileId?: string } } | undefined
+    )?.recording?.fileId;
+    if (merged || linkedFileId !== storageFileId) {
       // Update session metadata with media reference (the raw — private;
       // serving it requires storage:read_private)
       const metadata = {
@@ -1655,6 +1760,7 @@ export class SessionController {
           fileId: storageFileId,
           filePath: `/api/v1/storage/files/${storageFileId}`,
         },
+        ...(options.recovered ? { recording_recovered: true } : {}),
       };
 
       await this.sessionModel.update(sessionId, {
@@ -1691,11 +1797,18 @@ export class SessionController {
       ended_at?: string;
       duration_s?: number;
       segments?: Array<{ start: number; end: number; visibility: string }>;
-    }
-  ): Promise<void> {
+    },
+    /**
+     * P1 contract section 5 (idempotent apply). `contentDigest`: the
+     * server's own digest of the capture block (manifestContentDigest);
+     * `digest`: the one the device sent, echoed in its ack. Without options
+     * the manifest is applied exactly as before (no digest bookkeeping).
+     */
+    options?: { contentDigest: string; digest?: string; deviceId?: string }
+  ): Promise<ManifestApplyResult> {
     const record = await this.recordManager.getRecord(civicpressSessionId);
     if (!record) {
-      throw new Error(`Session record not found: ${civicpressSessionId}`);
+      throw new SessionRecordNotFoundError(civicpressSessionId);
     }
 
     // Overlay: only keys the manifest actually provided, field-merged onto the
@@ -1715,17 +1828,135 @@ export class SessionController {
       overlay.duration_s = capture.duration_s;
     if (capture.segments !== undefined) overlay.segments = capture.segments;
 
-    await this.recordManager.mergeCapture(civicpressSessionId, overlay, {
+    const systemUser = {
       id: 1,
       username: 'system',
       role: 'admin',
-    } as any);
+    } as any;
+
+    if (!options) {
+      await this.recordManager.mergeCapture(
+        civicpressSessionId,
+        overlay,
+        systemUser
+      );
+      coreInfo('Session manifest applied to record', {
+        operation: 'broadcast-box:session:manifest-applied',
+        civicpressSessionId,
+        segments: capture.segments?.length ?? 0,
+      });
+      return { status: 'applied', changedAfterRedaction: false, rearmed: false };
+    }
+
+    const digest = options.digest ?? options.contentDigest;
+    overlay.manifest_digest = digest;
+    overlay.manifest_content_digest = options.contentDigest;
+    overlay.manifest_applied_at = new Date().toISOString();
+
+    // Decided INSIDE the capture lock, against the capture as it is now
+    // (mergeCapture runs the precondition there and merges `overlay` after
+    // it, so the additions below are written in the same update).
+    let duplicate = false;
+    let changedAfterRedaction = false;
+    let rearmed = false;
+    let previousDigest: string | null = null;
+    await this.recordManager.mergeCapture(
+      civicpressSessionId,
+      overlay,
+      systemUser,
+      {
+        precondition: (existing) => {
+          const stored = existing.manifest_content_digest;
+          previousDigest =
+            typeof existing.manifest_digest === 'string'
+              ? existing.manifest_digest
+              : null;
+          if (stored === options.contentDigest) {
+            duplicate = true;
+            return false;
+          }
+          // A completed redaction is never reset or redone by a manifest:
+          // nothing here touches redaction_status, public_file or the
+          // attachment. A DIFFERENT block after it is worth a person's look.
+          // (Without a stored digest — applied before digests existed — only
+          // a change of segments counts.)
+          if (existing.redaction_status === 'complete') {
+            changedAfterRedaction =
+              typeof stored === 'string'
+                ? true
+                : 'segments' in overlay &&
+                  canonicalJson(existing.segments ?? null) !==
+                    canonicalJson(overlay.segments ?? null);
+            // Marks the record for staff: the UI offers "produce the public
+            // version again" while it is set; an override Retry clears it.
+            if (changedAfterRedaction) {
+              overlay.manifest_changed_after_redaction_at =
+                new Date().toISOString();
+            }
+          }
+          // The manifest the redaction worker gave up waiting for has
+          // arrived: back to the automatic path, no operator action needed.
+          if (
+            existing.redaction_status === 'awaiting_visibility' &&
+            existing.redaction_hold_reason === 'visibility_unknown' &&
+            Array.isArray(overlay.segments) &&
+            overlay.segments.length > 0
+          ) {
+            Object.assign(overlay, {
+              redaction_status: 'pending',
+              redaction_hold_reason: null,
+              redaction_escalated_at: null,
+              redaction_pending_since: null,
+            });
+            rearmed = true;
+          }
+          return true;
+        },
+      }
+    );
+
+    if (duplicate) {
+      coreDebug('Session manifest already applied (same digest)', {
+        operation: 'broadcast-box:session:manifest-duplicate',
+        civicpressSessionId,
+      });
+      return { status: 'duplicate', changedAfterRedaction: false, rearmed: false };
+    }
 
     coreInfo('Session manifest applied to record', {
       operation: 'broadcast-box:session:manifest-applied',
       civicpressSessionId,
       segments: capture.segments?.length ?? 0,
+      changedAfterRedaction,
+      rearmed,
     });
+    if (rearmed) {
+      coreInfo(
+        'Manifest arrived for a recording held on unknown visibility: redaction re-queued',
+        {
+          operation: 'broadcast-box:session:manifest-rearmed-redaction',
+          civicpressSessionId,
+        }
+      );
+    }
+    if (changedAfterRedaction) {
+      coreWarn('Manifest changed after the public recording was produced', {
+        operation: 'broadcast-box:session:manifest-changed-after-redaction',
+        civicpressSessionId,
+      });
+      const alerts = this.alerts as
+        | Partial<Pick<BroadcastBoxAlerts, 'manifestChangedAfterRedaction'>>
+        | undefined;
+      await alerts
+        ?.manifestChangedAfterRedaction?.({
+          recordId: civicpressSessionId,
+          deviceId: options.deviceId,
+          previousDigest,
+          digest,
+        })
+        .catch(() => null);
+    }
+    return { status: 'applied', changedAfterRedaction, rearmed };
   }
 
   /**
@@ -1772,6 +2003,8 @@ export class SessionController {
       redaction_hold_reason: null,
       redaction_last_error: null,
       redaction_escalated_at: null,
+      // A Retry after a corrected manifest: the re-run replaces the variant.
+      manifest_changed_after_redaction_at: null,
     };
     if (action === 'publish_public') {
       patch.all_public = true;
@@ -1789,6 +2022,70 @@ export class SessionController {
       actor,
     });
     return merged ?? {};
+  }
+
+  /**
+   * P1-C: the media-job queue, for the staff transcription Retry. Set by the
+   * service wiring; without it those calls answer "unavailable".
+   */
+  private mediaJobs?: Pick<MediaJobQueue, 'list' | 'rearm'> | null;
+
+  setMediaJobs(queue: Pick<MediaJobQueue, 'list' | 'rearm'> | null): void {
+    this.mediaJobs = queue;
+  }
+
+  /**
+   * The record's media jobs (redaction, transcription), for staff. Only the
+   * state and counters: `lastError` can carry paths and stays in the inbox.
+   * Null when the queue is not available.
+   */
+  async getMediaJobStates(recordId: string): Promise<Array<{
+    kind: string;
+    state: string;
+    attempts: number;
+    nextRunAt: number;
+    updatedAt: number;
+  }> | null> {
+    if (!this.mediaJobs) return null;
+    const jobs = await this.mediaJobs.list({ recordId });
+    return jobs.map((j) => ({
+      kind: j.kind,
+      state: j.state,
+      attempts: j.attempts,
+      nextRunAt: j.nextRunAt,
+      updatedAt: j.updatedAt,
+    }));
+  }
+
+  /**
+   * Staff Retry for a transcription that ran out of attempts
+   * (needs_attention): a fresh attempt budget, picked up on the next cycle.
+   * Throws 'unavailable' without a queue, 'not retryable' when the job is
+   * not finished/escalated (running or still queued).
+   */
+  async retryTranscription(recordId: string, actor: string): Promise<number> {
+    if (!this.mediaJobs) {
+      throw new Error('Media-job queue unavailable');
+    }
+    const record = await this.recordManager.getRecord(recordId);
+    if (!record) {
+      throw new Error(`Session record not found: ${recordId}`);
+    }
+    const jobs = await this.mediaJobs.list({ recordId });
+    const job = jobs.find((j) => j.kind === 'transcription');
+    if (!job || job.state !== 'needs_attention') {
+      throw new Error(
+        `Transcription for ${recordId} is not retryable (state: ${job?.state ?? 'none'})`
+      );
+    }
+    const n = await this.mediaJobs.rearm(recordId, 'transcription');
+    coreInfo('Transcription retry applied', {
+      operation: 'broadcast-box:transcription:retry',
+      recordId,
+      actor,
+      rearmed: n,
+    });
+    return n;
   }
 
   /**

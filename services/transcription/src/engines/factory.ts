@@ -18,6 +18,7 @@ export function createEngine(
       binary: config.whisperCpp.binary,
       model: config.whisperCpp.model,
       threads: config.whisperCpp.threads,
+      timeoutMs: config.whisperCpp.timeoutMs,
       language: config.language,
       vocabulary: config.vocabulary,
       logger,

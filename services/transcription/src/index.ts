@@ -27,6 +27,10 @@ export {
   toWhisperLanguage,
   mapWhisperJson,
 } from './engines/whisper-cpp.js';
+export {
+  DEFAULT_PROCESS_TIMEOUT_MS,
+  MAX_STDERR_BYTES,
+} from './engines/whisper-cpp.js';
 export type {
   WhisperCppEngineOptions,
   WhisperJson,
@@ -34,6 +38,10 @@ export type {
 export { createEngine } from './engines/factory.js';
 export { renderVtt, formatTimestamp } from './vtt.js';
 export { CoreRecordsGateway } from './gateways/core-records-gateway.js';
+export {
+  FileTranscriptCheckpointStore,
+  transcriptFingerprint,
+} from './checkpoints.js';
 export type {
   BlobStore,
   CoreRecord,
@@ -52,6 +60,11 @@ export type {
 } from './config.js';
 export type {
   AudioRef,
+  MediaJobClaimPort,
+  MediaJobLeasePort,
+  MediaJobsPort,
+  TranscriptCheckpoint,
+  TranscriptCheckpointStore,
   CaptureSegment,
   Logger,
   RecordsGateway,

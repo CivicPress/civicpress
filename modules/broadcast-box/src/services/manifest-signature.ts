@@ -40,6 +40,12 @@ export interface ManifestCaptureResult {
   /** True when a valid device signature covered the capture. */
   verified: boolean;
   reason?: string;
+  /**
+   * Set on a refusal for `signed_at` outside the freshness window (stale or
+   * in the future): the device can re-sign with a corrected clock, so the
+   * refusal is retryable (P1 contract section 5, ERR_SIGNATURE_STALE).
+   */
+  stale?: boolean;
 }
 
 /** Validate a PEM/SPKI Ed25519 public key (used at registration time). */
@@ -76,7 +82,7 @@ export function resolveManifestCapture(
     // ownership check still applies upstream.
     if (signed) {
       const parsed = parseManifest(payload.manifest, expectedSessionId, nowMs);
-      if (!parsed.ok) return { ok: false, verified: false, reason: parsed.reason };
+      if (!parsed.ok) return refusal(parsed);
       return { ok: true, capture: parsed.capture, verified: false };
     }
     if (payload?.capture && typeof payload.capture === 'object') {
@@ -119,8 +125,14 @@ export function resolveManifestCapture(
   }
 
   const parsed = parseManifest(payload.manifest, expectedSessionId, nowMs);
-  if (!parsed.ok) return { ok: false, verified: false, reason: parsed.reason };
+  if (!parsed.ok) return refusal(parsed);
   return { ok: true, capture: parsed.capture, verified: true };
+}
+
+function refusal(parsed: { reason: string; stale?: boolean }): ManifestCaptureResult {
+  return parsed.stale
+    ? { ok: false, verified: false, reason: parsed.reason, stale: true }
+    : { ok: false, verified: false, reason: parsed.reason };
 }
 
 function parseManifest(
@@ -129,7 +141,7 @@ function parseManifest(
   nowMs: number
 ):
   | { ok: true; capture: Record<string, unknown> }
-  | { ok: false; reason: string } {
+  | { ok: false; reason: string; stale?: boolean } {
   let manifest: Record<string, any>;
   try {
     manifest = JSON.parse(manifestJson);
@@ -149,10 +161,14 @@ function parseManifest(
     return { ok: false, reason: 'signed manifest has no valid signed_at' };
   }
   if (nowMs - signedAtMs > MAX_SIGNATURE_AGE_MS) {
-    return { ok: false, reason: 'signed manifest is stale (possible replay)' };
+    return {
+      ok: false,
+      reason: 'signed manifest is stale (possible replay)',
+      stale: true,
+    };
   }
   if (signedAtMs - nowMs > MAX_CLOCK_SKEW_AHEAD_MS) {
-    return { ok: false, reason: 'signed_at is in the future' };
+    return { ok: false, reason: 'signed_at is in the future', stale: true };
   }
   return { ok: true, capture: manifest.capture };
 }

@@ -130,7 +130,9 @@ export interface CaptureAlertEntry {
     | 'device_lost'
     | 'disk_low'
     | 'start_failed'
-    | 'recovered';
+    | 'recovered'
+    | 'join_failed'
+    | 'manifest_rejected';
   detail: string;
   part: number | null;
   at: string;
@@ -148,6 +150,13 @@ export interface RedactionState {
   holdReason?: 'visibility_unknown' | 'attempts_exhausted' | string;
   lastError?: string;
   attempts?: number;
+}
+
+/** A media job of a session record (P1-C), as staff see it. */
+export interface MediaJobState {
+  kind: 'redaction' | 'transcription' | string;
+  state: 'queued' | 'running' | 'done' | 'needs_attention' | string;
+  attempts: number;
 }
 
 /** Redaction statuses that wait for an operator (Retry / Publish). */
@@ -502,6 +511,36 @@ export function useBroadcastBox() {
   }
 
   /**
+   * A session record's media jobs (redaction, transcription): state and
+   * attempt count only. Needs storage:manage. Empty when unavailable.
+   */
+  async function getMediaJobs(
+    civicpressSessionId: string
+  ): Promise<MediaJobState[]> {
+    try {
+      const res = (await $civicApi(
+        `${base}/sessions/records/${encodeURIComponent(civicpressSessionId)}/media-jobs`
+      )) as ApiResponse<{ jobs?: MediaJobState[] }>;
+      return res?.data?.jobs ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Run a transcription that ran out of automatic attempts again (fresh
+   * budget). Needs storage:manage.
+   */
+  async function retryTranscription(
+    civicpressSessionId: string
+  ): Promise<void> {
+    await $civicApi(
+      `${base}/sessions/records/${encodeURIComponent(civicpressSessionId)}/transcription`,
+      { method: 'POST', body: { action: 'retry' } }
+    );
+  }
+
+  /**
    * Give up on a stopped session whose recording never arrived: it becomes
    * `failed`. Nothing is deleted, and a recording that still arrives is kept.
    */
@@ -545,6 +584,8 @@ export function useBroadcastBox() {
     getRedactionStatus,
     getRedactionState,
     overrideRedaction,
+    getMediaJobs,
+    retryTranscription,
     abandonSession,
     retryUploads,
   };

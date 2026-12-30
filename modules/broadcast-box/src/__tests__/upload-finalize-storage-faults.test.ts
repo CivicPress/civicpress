@@ -2,15 +2,18 @@
  * Resilience P0-A fault injection, end to end through the REAL storage
  * service (local provider): finalize an upload while the disk fills, at each
  * step, and assert nothing is left behind:
- *  - no `tmp/uploads/<id>/` directory (chunks + combined file),
+ *  - no combined file in `tmp/uploads/<id>/` — only the chunks stay (P1-A,
+ *    D3: a transient failure keeps them so the retry needs no re-send),
  *  - no file under the storage root (no partial under its final name, no
  *    `.part`),
  *  - no storage_files row,
- *  - the upload row is `failed` with the cause in its error.
+ *  - the upload row is back to `uploading` with the cause in its error.
  *
  * ENOSPC is injected into the storage module's own `fs-extra` instance (the
  * one its dist imports), so the failure happens inside the real atomic-write
- * path rather than in a stub of it.
+ * path rather than in a stub of it. The streamed-copy case runs with staging
+ * switched off (the P1-B fallback); the staged path (combine straight into
+ * the storage temp file) has its own faults in upload-disk-faults.test.ts.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as crypto from 'crypto';
@@ -150,7 +153,10 @@ describe('finalizeUpload through real storage: nothing leaks on ENOSPC', () => {
   });
 
   async function expectNothingLeft() {
-    await expect(fs.stat(uploadDir)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await fs.readdir(uploadDir)).sort()).toEqual([
+      'chunk-0',
+      'chunk-1',
+    ]);
     expect(await listFiles(storageRoot)).toEqual([]);
     expect(storageDb.files.size).toBe(0);
   }
@@ -174,7 +180,11 @@ describe('finalizeUpload through real storage: nothing leaks on ENOSPC', () => {
     expect(model.rowState.status).toBe('complete');
   });
 
-  it('ENOSPC part-way through the storage copy', async () => {
+  it('ENOSPC part-way through the storage copy (provider that cannot stage)', async () => {
+    // P1-B: the local provider is normally written in place (see
+    // upload-disk-faults.test.ts). Without staging the processor falls back
+    // to combining into tmp/uploads and streaming a copy; keep that covered.
+    (storage as any).beginLocalStagedUpload = undefined;
     const real = storageFsExtra.createWriteStream.bind(storageFsExtra);
     vi.spyOn(storageFsExtra, 'createWriteStream').mockImplementation(
       (p: string) => {
@@ -203,7 +213,7 @@ describe('finalizeUpload through real storage: nothing leaks on ENOSPC', () => {
     const target = vi.mocked(storageFsExtra.createWriteStream).mock.calls[0][0];
     expect(String(target).endsWith(PART_SUFFIX)).toBe(true);
     await expectNothingLeft();
-    expect(model.rowState.status).toBe('failed');
+    expect(model.rowState.status).toBe('uploading');
     expect(String(model.rowState.error)).toMatch(/ENOSPC/);
   });
 
@@ -216,7 +226,7 @@ describe('finalizeUpload through real storage: nothing leaks on ENOSPC', () => {
       /SQLITE_FULL/
     );
     await expectNothingLeft();
-    expect(model.rowState.status).toBe('failed');
+    expect(model.rowState.status).toBe('uploading');
   });
 
   it("the upload's 'complete' write fails: the stored copy and its row are rolled back", async () => {
@@ -234,6 +244,6 @@ describe('finalizeUpload through real storage: nothing leaks on ENOSPC', () => {
       /disk is full/
     );
     await expectNothingLeft();
-    expect(model.rowState.status).toBe('failed');
+    expect(model.rowState.status).toBe('uploading');
   });
 });

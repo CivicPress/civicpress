@@ -18,9 +18,10 @@
  */
 
 import { createWriteStream } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { constants as FS } from 'node:fs';
+import { access, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, basename } from 'node:path';
+import { join, basename, isAbsolute } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import type {
   AgendaItem,
@@ -99,6 +100,15 @@ export interface UploadArtifactFile {
 export interface BlobStore {
   getFileContent(id: string): Promise<Buffer | null>;
   /**
+   * The stored file's row (CloudUuidStorageService.getFileById). With the
+   * local provider `provider_path` is an absolute path on this machine, and
+   * the gateway reads the recording there IN PLACE instead of copying it
+   * (P1-C: a copy was one more full recording on disk per job). Optional.
+   */
+  getFileById?(
+    id: string
+  ): Promise<{ provider_path: string; size?: number } | null>;
+  /**
    * Preferred A/V fetch: a byte stream straight from the provider. Matches
    * CloudUuidStorageService.downloadFileStream. Optional so a small fake (and
    * any store without a streaming path) still works via getFileContent.
@@ -151,6 +161,10 @@ export interface CoreRecordsGatewayOptions {
   /** Actor for the write-back (default the system admin). */
   user?: CoreUser;
   logger?: Logger;
+  /** Read a local-provider recording in place (default true). */
+  readInPlace?: boolean;
+  /** Where a non-local recording is staged (default os.tmpdir()). */
+  stagingDir?: string;
 }
 
 /** Read a field that may live under `metadata` or be lifted to top-level. */
@@ -328,7 +342,16 @@ export class CoreRecordsGateway implements RecordsGateway {
       throw new Error(`session ${session.id} has no capture.av_file`);
     }
     const { storage } = this.opts;
-    const dir = await mkdtemp(join(tmpdir(), 'transcribe-av-'));
+
+    const inPlace = await this.localPath(uuid);
+    if (inPlace) {
+      // Nothing was allocated, so there is nothing to release.
+      return { path: inPlace };
+    }
+
+    const dir = await mkdtemp(
+      join(this.opts.stagingDir ?? tmpdir(), 'transcribe-av-')
+    );
     // FA-BB-013: `uuid` is capture.av_file — a device-controlled value. Reduce
     // it to a bare basename so a traversal-laden id (e.g. `../../etc/x`) can
     // never steer the temp WRITE out of the freshly-created temp dir. (The
@@ -366,6 +389,26 @@ export class CoreRecordsGateway implements RecordsGateway {
     } catch (error) {
       await releaseTempDir(dir);
       throw error;
+    }
+  }
+
+  /**
+   * The recording's own path when the provider is local (an absolute,
+   * readable regular file), else null. Any doubt falls back to the copy.
+   */
+  private async localPath(uuid: string): Promise<string | null> {
+    if (this.opts.readInPlace === false || !this.opts.storage.getFileById) {
+      return null;
+    }
+    try {
+      const file = await this.opts.storage.getFileById(uuid);
+      const p = file?.provider_path;
+      if (!p || !isAbsolute(p)) return null;
+      await access(p, FS.R_OK);
+      const info = await stat(p);
+      return info.isFile() ? p : null;
+    } catch {
+      return null;
     }
   }
 

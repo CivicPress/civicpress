@@ -31,12 +31,7 @@ export class DeviceTokenDenylist {
    */
   async isRevoked(jti: string): Promise<boolean> {
     try {
-      const rows = await this.db
-        .getAdapter()
-        .query('SELECT jti FROM broadcast_revoked_device_tokens WHERE jti = ?', [
-          jti,
-        ]);
-      return rows.length > 0;
+      return await this.checkRevoked(jti);
     } catch (error) {
       this.logger.error('Device-token denylist check failed — failing closed', {
         operation: 'broadcast-box:device-auth:denylist-error',
@@ -44,6 +39,22 @@ export class DeviceTokenDenylist {
       });
       return true;
     }
+  }
+
+  /**
+   * Whether a token id has been revoked, THROWING when the list cannot be
+   * read (P1 contract section 7). Token validation uses this so a database
+   * error is answered "could not check" (503 AUTH_UNAVAILABLE), never "this
+   * token is revoked": a device told its token is bad goes dormant, one told
+   * the server is unavailable backs off and retries.
+   */
+  async checkRevoked(jti: string): Promise<boolean> {
+    const rows = await this.db
+      .getAdapter()
+      .query('SELECT jti FROM broadcast_revoked_device_tokens WHERE jti = ?', [
+        jti,
+      ]);
+    return rows.length > 0;
   }
 
   /**

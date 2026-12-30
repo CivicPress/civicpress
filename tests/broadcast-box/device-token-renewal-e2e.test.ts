@@ -334,7 +334,8 @@ describe('device token renewal over HTTP (mounted module, real SQLite)', () => {
     const bad = await renew(forged);
     expect(bad.status).toBe(401);
     expect(bad.headers['cache-control']).toBe('no-store');
-    expect(bad.body.error.code).toBe('AUTH_FAILED');
+    // P1 contract section 7: a token that is not a valid device token.
+    expect(bad.body.error.code).toBe('TOKEN_INVALID');
   });
 
   it('a fresh token is not due (200, renewed false, no-store), and nothing is issued', async () => {
@@ -503,7 +504,7 @@ describe('device token renewal over HTTP (mounted module, real SQLite)', () => {
     expect(issued.slice(1).every((e) => e.reissue === true)).toBe(true);
   });
 
-  it('suspended and revoked devices get 401 INVALID_STATUS; PATCH cannot un-revoke (409 DEVICE_REVOKED)', async () => {
+  it('suspended devices get 401 INVALID_STATUS, revoked ones 401 TOKEN_REVOKED; PATCH cannot un-revoke (409 DEVICE_REVOKED)', async () => {
     const suspended = await onboard('Suspended');
     const revoked = await onboard('Revoked');
     vi.setSystemTime(T0 + 21 * HOUR_MS);
@@ -524,7 +525,7 @@ describe('device token renewal over HTTP (mounted module, real SQLite)', () => {
     expect(del.status).toBe(200);
     const r = await renew(revoked.token);
     expect(r.status).toBe(401);
-    expect(r.body.error.code).toBe('INVALID_STATUS');
+    expect(r.body.error.code).toBe('TOKEN_REVOKED');
 
     // D2: revoked is final.
     for (const status of ['active', 'enrolled', 'suspended']) {
@@ -545,7 +546,7 @@ describe('device token renewal over HTTP (mounted module, real SQLite)', () => {
     );
     const after = await renew(revoked.token);
     expect(after.status).toBe(401);
-    expect(after.body.error.code).toBe('INVALID_STATUS');
+    expect(after.body.error.code).toBe('TOKEN_REVOKED');
 
     // Other fields of a revoked device stay editable.
     const rename = await request(app)
@@ -593,7 +594,7 @@ describe('device token renewal over HTTP (mounted module, real SQLite)', () => {
     expect(rows).toEqual([{ status: 'revoked' }]);
     const after = await renew(token);
     expect(after.status).toBe(401);
-    expect(after.body.error.code).toBe('INVALID_STATUS');
+    expect(after.body.error.code).toBe('TOKEN_REVOKED');
   });
 
   it('a revoked device is offered no new enrollment code (409 DEVICE_REVOKED)', async () => {

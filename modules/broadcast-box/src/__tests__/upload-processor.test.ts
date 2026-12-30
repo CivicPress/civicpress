@@ -310,9 +310,9 @@ describe('UploadProcessor', () => {
       expect(mockStorageService.uploadFileStream).toHaveBeenCalled();
       // FA-BB-002 fail-closed: the raw original lands in the PRIVATE
       // recordings_raw folder, never directly in the public 'recordings'.
-      expect(
-        mockStorageService.uploadFileStream.mock.calls[0][0].folder
-      ).toBe('recordings_raw');
+      expect(mockStorageService.uploadFileStream.mock.calls[0][0].folder).toBe(
+        'recordings_raw'
+      );
       expect(mockUploadModel.update).toHaveBeenCalled();
       // Announces completion (broadcast-session id + storage uuid + device) so
       // the workflow trigger links the A/V to its session record + writes capture.
@@ -566,7 +566,7 @@ describe('UploadProcessor', () => {
       await processor.processChunk(upload2.id, Buffer.from('12345678'), 0);
       await expect(
         processor.processChunk(upload2.id, Buffer.from('87654321'), 0)
-      ).resolves.toBeUndefined();
+      ).resolves.toEqual({ unchanged: false });
     });
 
     it('processChunk rejects a non-integer chunkNumber', async () => {
@@ -593,8 +593,15 @@ describe('UploadProcessor', () => {
       const uploadDir = path.join(testDir, 'tmp', 'uploads', uploadId);
       await fs.mkdir(uploadDir, { recursive: true });
 
+      // Two chunks, the last one short: the device's file ended, so the
+      // missing bytes cannot come from more chunks (P1-A: a lone short
+      // chunk-0 would instead be reported as missing chunks).
       const content = Buffer.from('actual-content'); // 14 bytes
-      await fs.writeFile(path.join(uploadDir, 'chunk-0'), content);
+      await fs.writeFile(
+        path.join(uploadDir, 'chunk-0'),
+        content.subarray(0, 10)
+      );
+      await fs.writeFile(path.join(uploadDir, 'chunk-1'), content.subarray(10));
       const hash = crypto.createHash('sha256').update(content).digest('hex');
 
       const mockUploadModel = {

@@ -43,6 +43,33 @@ export interface DeviceTokenPayload {
   exp: number;
 }
 
+/** Why a device token is refused (P1 contract section 7). */
+export type DeviceTokenRefusal = 'TOKEN_INVALID' | 'TOKEN_EXPIRED' | 'TOKEN_REVOKED';
+
+export type DeviceTokenCheck =
+  | { ok: true; payload: DeviceTokenPayload }
+  | { ok: false; code: DeviceTokenRefusal };
+
+/**
+ * The server could not check a device credential (database error, timeout,
+ * missing signing key). Answered 503 AUTH_UNAVAILABLE with Retry-After, never
+ * as a bad token (P1 contract section 7).
+ */
+export class DeviceAuthUnavailableError extends Error {
+  public readonly code = 'AUTH_UNAVAILABLE';
+  /** Seconds the device should wait before trying again. */
+  public readonly retryAfterSeconds: number;
+
+  constructor(message: string, cause?: unknown, retryAfterSeconds = 30) {
+    super(message);
+    this.name = 'DeviceAuthUnavailableError';
+    this.retryAfterSeconds = retryAfterSeconds;
+    if (cause !== undefined) {
+      (this as { cause?: unknown }).cause = cause;
+    }
+  }
+}
+
 export interface DeviceTokenResult {
   token: string;
   expiresAt: Date;
@@ -119,67 +146,113 @@ export class DeviceAuthService {
   }
 
   /**
-   * Validate device token
+   * Check a device token and say WHY it is refused (P1 contract section 7):
+   * `TOKEN_INVALID` (malformed, bad signature, wrong type), `TOKEN_EXPIRED`,
+   * `TOKEN_REVOKED` (its jti is on the denylist).
+   *
+   * Throws DeviceAuthUnavailableError when the check itself cannot be made
+   * (the denylist cannot be read, no signing secret): "could not check" is
+   * never reported as a bad token, because a device told its token is bad
+   * goes dormant while one told the server is unavailable retries.
+   */
+  async checkToken(token: string): Promise<DeviceTokenCheck> {
+    const parts = typeof token === 'string' ? token.split('.') : [];
+    if (parts.length !== 2) {
+      return { ok: false, code: 'TOKEN_INVALID' };
+    }
+    const [tokenPayload, signature] = parts;
+
+    let secret: string;
+    try {
+      secret = await this.getSecret();
+    } catch (error) {
+      throw new DeviceAuthUnavailableError(
+        'Device token signing key is not available',
+        error
+      );
+    }
+
+    if (!(await this.verifyToken(tokenPayload, signature, secret))) {
+      coreWarn('Invalid device token signature', {
+        operation: 'broadcast-box:device-auth:invalid-signature',
+      });
+      return { ok: false, code: 'TOKEN_INVALID' };
+    }
+
+    let payload: DeviceTokenPayload;
+    try {
+      payload = JSON.parse(
+        Buffer.from(tokenPayload, 'base64url').toString('utf-8')
+      );
+    } catch {
+      return { ok: false, code: 'TOKEN_INVALID' };
+    }
+    if (!payload || typeof payload !== 'object') {
+      return { ok: false, code: 'TOKEN_INVALID' };
+    }
+
+    // Validate token type
+    if (payload.type !== 'device') {
+      coreWarn('Invalid device token type', {
+        operation: 'broadcast-box:device-auth:invalid-type',
+      });
+      return { ok: false, code: 'TOKEN_INVALID' };
+    }
+
+    // Check expiration
+    const now = Math.floor(Date.now() / 1000);
+    if (typeof payload.exp !== 'number' || payload.exp < now) {
+      coreWarn('Device token expired', {
+        operation: 'broadcast-box:device-auth:token-expired',
+        deviceId: payload.deviceId,
+      });
+      return { ok: false, code: 'TOKEN_EXPIRED' };
+    }
+
+    // FA-BB-006: reject tokens put on the denylist. Renewal never writes to
+    // it (a renewed token leaves its predecessor valid to its own expiry);
+    // it exists for an explicit revokeToken() only.
+    if (this.denylist && payload.jti) {
+      let revoked: boolean;
+      try {
+        // checkRevoked throws when the list cannot be read; a denylist
+        // without it (an older implementation) answers fail-closed.
+        revoked =
+          typeof this.denylist.checkRevoked === 'function'
+            ? await this.denylist.checkRevoked(payload.jti)
+            : await this.denylist.isRevoked(payload.jti);
+      } catch (error) {
+        coreWarn('Device-token denylist could not be read', {
+          operation: 'broadcast-box:device-auth:denylist-unavailable',
+          deviceId: payload.deviceId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        throw new DeviceAuthUnavailableError(
+          'Device token revocation list could not be read',
+          error
+        );
+      }
+      if (revoked) {
+        coreWarn('Device token revoked', {
+          operation: 'broadcast-box:device-auth:token-revoked',
+          deviceId: payload.deviceId,
+        });
+        return { ok: false, code: 'TOKEN_REVOKED' };
+      }
+    }
+
+    return { ok: true, payload };
+  }
+
+  /**
+   * Validate device token: the payload, or null for any refusal. Fails
+   * closed: a check that cannot be made (DeviceAuthUnavailableError) is null
+   * too. Callers that must tell those apart use checkToken().
    */
   async validateToken(token: string): Promise<DeviceTokenPayload | null> {
     try {
-      const parts = token.split('.');
-      if (parts.length !== 2) {
-        return null;
-      }
-
-      const [tokenPayload, signature] = parts;
-
-      // Get secret
-      const secret = await this.getSecret();
-
-      // Verify signature
-      const isValid = await this.verifyToken(tokenPayload, signature, secret);
-      if (!isValid) {
-        coreWarn('Invalid device token signature', {
-          operation: 'broadcast-box:device-auth:invalid-signature',
-        });
-        return null;
-      }
-
-      // Decode payload
-      const payloadJson = Buffer.from(tokenPayload, 'base64url').toString(
-        'utf-8'
-      );
-      const payload: DeviceTokenPayload = JSON.parse(payloadJson);
-
-      // Check expiration
-      const now = Math.floor(Date.now() / 1000);
-      if (payload.exp < now) {
-        coreWarn('Device token expired', {
-          operation: 'broadcast-box:device-auth:token-expired',
-          deviceId: payload.deviceId,
-        });
-        return null;
-      }
-
-      // Validate token type
-      if (payload.type !== 'device') {
-        coreWarn('Invalid device token type', {
-          operation: 'broadcast-box:device-auth:invalid-type',
-        });
-        return null;
-      }
-
-      // FA-BB-006: reject tokens put on the denylist. Renewal never writes to
-      // it (a renewed token leaves its predecessor valid to its own expiry);
-      // it exists for an explicit revokeToken() only.
-      if (this.denylist && payload.jti) {
-        if (await this.denylist.isRevoked(payload.jti)) {
-          coreWarn('Device token revoked', {
-            operation: 'broadcast-box:device-auth:token-revoked',
-            deviceId: payload.deviceId,
-          });
-          return null;
-        }
-      }
-
-      return payload;
+      const result = await this.checkToken(token);
+      return result.ok ? result.payload : null;
     } catch (error) {
       coreError(
         'Error validating device token',

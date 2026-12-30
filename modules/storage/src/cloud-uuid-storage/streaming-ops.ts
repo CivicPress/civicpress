@@ -9,6 +9,7 @@
 
 import fs from 'fs-extra';
 import path from 'path';
+import { promises as fsp } from 'fs';
 import mime from 'mime-types';
 import { v4 as uuidv4 } from 'uuid';
 import { Readable, Transform } from 'stream';
@@ -19,6 +20,8 @@ import type {
   UploadFileResponse,
   StreamUploadRequest,
   StreamDownloadOptions,
+  StagedLocalUpload,
+  StagedUploadRequest,
   StorageProvider,
   MulterFile,
 } from '../types/storage.types.js';
@@ -29,7 +32,9 @@ import {
   logOperation,
   writeSidecarManifest,
   writeLocalFileAtomic,
+  commitLocalPart,
   rollbackStoredObject,
+  PART_SUFFIX,
 } from './internals.js';
 import type { CloudUuidStorageService } from '../cloud-uuid-storage-service.js';
 import type { QuotaReservation } from '../quota/quota-manager.js';
@@ -262,39 +267,7 @@ export class StreamingOps {
         throw dbError;
       }
 
-      // FA-STOR-004: write a disk sidecar for DB-loss recovery (best-effort).
-      try {
-        await writeSidecarManifest(host, storageFile);
-      } catch (sidecarError) {
-        host.logger.warn('Failed to write storage sidecar manifest', {
-          fileId: storageFile.id,
-          error:
-            sidecarError instanceof Error
-              ? sidecarError.message
-              : String(sidecarError),
-        });
-      }
-
-      // Invalidate cache for folder
-      if (host.cacheAdapter) {
-        await host.cacheAdapter.invalidateFolder(request.folder);
-      }
-
-      // Log operation
-      logOperation(host, {
-        operation: 'upload',
-        path: providerPath,
-        user_id: request.uploaded_by,
-        timestamp: new Date(),
-        success: true,
-        metadata: {
-          folder: request.folder,
-          size: actualSize,
-          file_id: fileId,
-          provider: provider.type,
-          streamed: useStream,
-        },
-      });
+      await this.afterStored(storageFile, provider.type, useStream);
 
       return {
         success: true,
@@ -323,6 +296,190 @@ export class StreamingOps {
       // in the usage figures before the reservation goes away.
       host.quotaManager?.release(quotaReservation);
     }
+  }
+
+  /**
+   * Sidecar, cache invalidation and audit log of a file whose bytes and row
+   * are in place (shared by the stream and the staged upload paths).
+   */
+  private async afterStored(
+    storageFile: StorageFile,
+    providerType: string,
+    streamed: boolean
+  ): Promise<void> {
+    const host = this.deps.host;
+    // FA-STOR-004: write a disk sidecar for DB-loss recovery (best-effort).
+    try {
+      await writeSidecarManifest(host, storageFile);
+    } catch (sidecarError) {
+      host.logger.warn('Failed to write storage sidecar manifest', {
+        fileId: storageFile.id,
+        error:
+          sidecarError instanceof Error
+            ? sidecarError.message
+            : String(sidecarError),
+      });
+    }
+
+    // Invalidate cache for folder
+    if (host.cacheAdapter) {
+      await host.cacheAdapter.invalidateFolder(storageFile.folder);
+    }
+
+    logOperation(host, {
+      operation: 'upload',
+      path: storageFile.provider_path,
+      user_id: storageFile.uploaded_by,
+      timestamp: new Date(),
+      success: true,
+      metadata: {
+        folder: storageFile.folder,
+        size: storageFile.size,
+        file_id: storageFile.id,
+        provider: providerType,
+        streamed,
+      },
+    });
+  }
+
+  /**
+   * Resilience P1-B: a LOCAL upload whose bytes the caller writes straight
+   * into the final file's directory (see {@link StagedLocalUpload}), so a
+   * large file is never copied a second time: one write, one rename on the
+   * same filesystem. Returns null when the active provider is not local (the
+   * caller then streams with {@link uploadFileStream}). Validation and quota
+   * are the same as uploadFileStream's and run before anything is created;
+   * a refusal throws.
+   */
+  async beginLocalStagedUpload(
+    request: StagedUploadRequest
+  ): Promise<StagedLocalUpload | null> {
+    const host = this.deps.host;
+    if (!host.databaseService) {
+      throw new Error('Database service not initialized');
+    }
+    const activeProvider = host.config.active_provider || 'local';
+    const provider = host.config.providers?.[activeProvider];
+    if (!provider) {
+      throw new Error(`Active provider '${activeProvider}' not found`);
+    }
+    if (provider.type !== 'local') return null;
+
+    const folder = host.config.folders[request.folder];
+    if (!folder) {
+      throw new Error(`Storage folder '${request.folder}' not found`);
+    }
+    const validation = host.validation.validateFile(
+      {
+        originalname: request.filename,
+        size: request.size ?? 0,
+        mimetype: request.contentType ?? '',
+      } as unknown as MulterFile,
+      folder
+    );
+    if (!validation.valid) {
+      throw new Error(validation.errors.join(', '));
+    }
+
+    let quotaReservation: QuotaReservation | null = null;
+    if (
+      host.quotaManager &&
+      host.quotaManager.isEnabled() &&
+      typeof request.size === 'number' &&
+      request.size > 0
+    ) {
+      quotaReservation = await host.quotaManager.reserve(
+        request.folder,
+        request.size
+      );
+    }
+
+    const fileId = uuidv4();
+    const storedFilename = generateStoredFilenameFromName(
+      request.filename,
+      fileId
+    );
+    const relativePath = `${request.folder}/${storedFilename}`;
+    const fullPath = resolveLocalStoragePath(host, relativePath);
+    const partPath = `${fullPath}${PART_SUFFIX}`;
+
+    let settled = false;
+    const settle = (): boolean => {
+      if (settled) return false;
+      settled = true;
+      host.quotaManager?.release(quotaReservation);
+      return true;
+    };
+
+    try {
+      await fs.mkdir(path.dirname(fullPath), { recursive: true });
+    } catch (error) {
+      settle();
+      throw error;
+    }
+
+    const abort = async (): Promise<void> => {
+      settle();
+      await fsp.rm(partPath, { force: true }).catch(() => {});
+    };
+
+    const commit = async (): Promise<UploadFileResponse> => {
+      if (!settle()) {
+        throw new Error('Staged upload already committed or aborted');
+      }
+      try {
+        // fsync + rename; removes the temp on failure.
+        await commitLocalPart(partPath, fullPath);
+        const { size } = await fsp.stat(fullPath);
+        const now = new Date();
+        const storageFile: StorageFile = {
+          id: fileId,
+          original_name: request.filename,
+          stored_filename: storedFilename,
+          folder: request.folder,
+          relative_path: relativePath,
+          provider_path: fullPath,
+          size,
+          mime_type:
+            request.contentType ||
+            mime.lookup(request.filename) ||
+            'application/octet-stream',
+          description: request.description,
+          uploaded_by: request.uploaded_by,
+          created_at: now,
+          updated_at: now,
+        };
+        try {
+          await host.databaseService!.createStorageFile(storageFile);
+        } catch (dbError) {
+          // The bytes are in place but nothing references them.
+          await rollbackStoredObject(host, storageFile);
+          throw dbError;
+        }
+        await this.afterStored(storageFile, provider.type, true);
+        return { success: true, file: storageFile };
+      } catch (error) {
+        await fsp.rm(partPath, { force: true }).catch(() => {});
+        host.logger.error('Staged upload commit failed:', error);
+        logOperation(host, {
+          operation: 'upload',
+          path: request.folder,
+          user_id: request.uploaded_by,
+          timestamp: new Date(),
+          success: false,
+          error: error instanceof Error ? error.message : 'Unknown error',
+        });
+        throw error;
+      }
+    };
+
+    return {
+      fileId,
+      partPath,
+      relativePartPath: `${relativePath}${PART_SUFFIX}`,
+      commit,
+      abort,
+    };
   }
 
   /**

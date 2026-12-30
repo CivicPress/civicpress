@@ -96,7 +96,7 @@ describe('deviceAuthMiddleware', () => {
     deviceAuth.validateToken.mockResolvedValue({ deviceUuid: 'uuid-1' });
     deviceManager.getDeviceByUuid.mockResolvedValue({
       ...activeDevice,
-      status: 'revoked',
+      status: 'suspended',
     });
     const res = makeRes();
     const next = vi.fn();

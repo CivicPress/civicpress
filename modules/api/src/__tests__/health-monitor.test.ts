@@ -343,8 +343,9 @@ describe('fault: ENOSPC finalize → an inbox task appears and /health/detailed 
       .getAdapter()
       .query<any>('SELECT dedupe_key FROM operator_notifications');
     expect(dedupe_key).toBe(`bb:upload-finalize-failed:${uploadId}`);
-    // … nothing is left behind …
-    await expect(fs.stat(chunkDir)).rejects.toMatchObject({ code: 'ENOENT' });
+    // … nothing but the chunks is left behind (P1-A, D3: a transient
+    // failure keeps them so the retry needs no re-send) …
+    expect(await fs.readdir(chunkDir)).toEqual(['chunk-0']);
 
     // … and health says so, with 503.
     res = await globalThis.fetch(`${base}/health/detailed`);

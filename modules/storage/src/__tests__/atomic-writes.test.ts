@@ -314,3 +314,158 @@ describe('S3 provider: the DB insert fails', () => {
     expect(del.input.Key).toBe(put.input.Key);
   });
 });
+
+describe('local provider: staged uploads (resilience P1-B)', () => {
+  it('the caller writes the temp file next to the final name; commit renames it and adds the row', async () => {
+    const { service, db } = makeService();
+    const staged = await service.beginLocalStagedUpload({
+      filename: 'rec.mp4',
+      folder: 'recordings_raw',
+      size: 1000,
+      contentType: 'video/mp4',
+    });
+    expect(staged).not.toBeNull();
+    expect(staged!.partPath.endsWith(PART_SUFFIX)).toBe(true);
+    expect(
+      staged!.partPath.startsWith(path.join(storageDir, 'recordings_raw'))
+    ).toBe(true);
+    expect(path.join(storageDir, staged!.relativePartPath)).toBe(
+      staged!.partPath
+    );
+    // Nothing exists until the caller writes.
+    expect(await listAll(storageDir)).toEqual([]);
+
+    await fsp.writeFile(staged!.partPath, Buffer.alloc(1000, 7));
+    const res = await staged!.commit();
+    expect(res.success).toBe(true);
+    expect(res.file!.id).toBe(staged!.fileId);
+    expect(res.file!.size).toBe(1000);
+    const files = (await listAll(storageDir)).filter(
+      (f) => !f.endsWith('.meta.json')
+    );
+    expect(files).toEqual([
+      path.join('recordings_raw', res.file!.stored_filename),
+    ]);
+    expect(res.file!.provider_path).toBe(path.join(storageDir, files[0]));
+    expect(db.files.size).toBe(1);
+    // A second settle is refused; abort after commit removes nothing.
+    await expect(staged!.commit()).rejects.toThrow(/already/);
+    await staged!.abort();
+    expect(db.files.size).toBe(1);
+    expect(
+      (await listAll(storageDir)).filter((f) => !f.endsWith('.meta.json'))
+    ).toEqual(files);
+  });
+
+  it('abort removes the temp file and leaves no row', async () => {
+    const { service, db } = makeService();
+    const staged = (await service.beginLocalStagedUpload({
+      filename: 'rec.mp4',
+      folder: 'recordings_raw',
+      size: 10,
+    }))!;
+    await fsp.writeFile(staged.partPath, 'half');
+    await staged.abort();
+    await staged.abort(); // idempotent
+    expect(await listAll(storageDir)).toEqual([]);
+    expect(db.files.size).toBe(0);
+  });
+
+  it('rename fails with ENOSPC: no final file, no temp file, no row', async () => {
+    const { service, db } = makeService();
+    const staged = (await service.beginLocalStagedUpload({
+      filename: 'rec.mp4',
+      folder: 'recordings_raw',
+      size: 10,
+    }))!;
+    await fsp.writeFile(staged.partPath, '0123456789');
+    // internals.ts uses node's shared fs.promises object.
+    const nodeFs = await import('fs');
+    vi.spyOn(nodeFs.promises, 'rename').mockRejectedValueOnce(enospc());
+    await expect(staged.commit()).rejects.toMatchObject({ code: 'ENOSPC' });
+    expect(await listAll(storageDir)).toEqual([]);
+    expect(db.files.size).toBe(0);
+  });
+
+  it('the row insert fails (SQLITE_FULL): the renamed file is removed, the error is thrown as-is', async () => {
+    const { service, db } = makeService();
+    db.failInsert = sqliteFull();
+    const staged = (await service.beginLocalStagedUpload({
+      filename: 'rec.mp4',
+      folder: 'recordings_raw',
+      size: 10,
+    }))!;
+    await fsp.writeFile(staged.partPath, '0123456789');
+    await expect(staged.commit()).rejects.toMatchObject({
+      code: 'SQLITE_FULL',
+    });
+    expect(await listAll(storageDir)).toEqual([]);
+    expect(db.files.size).toBe(0);
+  });
+
+  it('a commit without a written temp file fails and leaves nothing', async () => {
+    const { service, db } = makeService();
+    const staged = (await service.beginLocalStagedUpload({
+      filename: 'rec.mp4',
+      folder: 'recordings_raw',
+      size: 10,
+    }))!;
+    await expect(staged.commit()).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await listAll(storageDir)).toEqual([]);
+    expect(db.files.size).toBe(0);
+  });
+
+  it('refuses up front (folder, validation) and returns null for a remote provider', async () => {
+    const { service } = makeService();
+    await expect(
+      service.beginLocalStagedUpload({
+        filename: 'x.mp4',
+        folder: 'nope',
+        size: 1,
+      })
+    ).rejects.toThrow(/not found/);
+    await expect(
+      service.beginLocalStagedUpload({
+        filename: 'x.mp4',
+        folder: 'recordings_raw',
+        size: 500 * 1024 * 1024, // over the 100MB folder limit
+      })
+    ).rejects.toThrow();
+    expect(await listAll(storageDir)).toEqual([]);
+
+    const remote = makeService('s3');
+    await expect(
+      remote.service.beginLocalStagedUpload({
+        filename: 'x.mp4',
+        folder: 'recordings_raw',
+        size: 1,
+      })
+    ).resolves.toBeNull();
+  });
+
+  it('reserves quota up front and releases it on commit and on abort', async () => {
+    const { service } = makeService();
+    const quota = {
+      isEnabled: () => true,
+      reserve: vi.fn(async () => ({ id: 'r' })),
+      release: vi.fn(),
+    };
+    (service as any).quotaManager = quota;
+    const a = (await service.beginLocalStagedUpload({
+      filename: 'a.mp4',
+      folder: 'recordings_raw',
+      size: 10,
+    }))!;
+    expect(quota.reserve).toHaveBeenCalledWith('recordings_raw', 10);
+    await fsp.writeFile(a.partPath, '0123456789');
+    await a.commit();
+    const b = (await service.beginLocalStagedUpload({
+      filename: 'b.mp4',
+      folder: 'recordings_raw',
+      size: 10,
+    }))!;
+    await b.abort();
+    await b.abort();
+    expect(quota.release).toHaveBeenCalledTimes(2);
+  });
+});

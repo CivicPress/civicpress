@@ -15,6 +15,7 @@ import { createDevicesRouter } from './devices.js';
 import { createSessionsRouter } from './sessions.js';
 import { createUploadsRouter } from './uploads.js';
 import { createDeviceTokenRouter } from './device-token.js';
+import { createSessionManifestRouter } from './session-manifest.js';
 import { DeviceTokenRenewalService } from '../services/device-token-renewal.js';
 import { DeviceRegistrationRateLimiter } from '../middleware/rate-limiter.js';
 import { clientIp } from '../utils/client-ip.js';
@@ -253,6 +254,18 @@ export async function registerBroadcastBoxRoutes(
 
   // Sessions router - operator routes: authenticated + per-route permissions.
   if (sessionController) {
+    // P1-D manifest HTTP fallback: a DEVICE route on the sessions prefix
+    // (device bearer token), mounted first; it handles only
+    // POST /:sessionId/manifest and lets everything else fall through to
+    // the operator router below.
+    app.use(
+      '/api/v1/broadcast-box/sessions',
+      createSessionManifestRouter(
+        { sessionController, deviceManager },
+        deviceAuthMiddleware(deviceAuth, deviceManager, logger),
+        logger
+      )
+    );
     const sessionsRouter = createSessionsRouter(sessionController, logger);
     app.use('/api/v1/broadcast-box/sessions', auth, sessionsRouter);
   }

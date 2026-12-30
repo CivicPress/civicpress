@@ -10,6 +10,7 @@ import type { SessionController } from '../services/session-controller.js';
 import type { DeviceManager } from '../services/device-manager.js';
 import type { UploadProcessor } from '../services/upload-processor.js';
 import type { BroadcastBoxAlerts } from '../services/operator-alerts.js';
+import type { RecordingLinkReconciler } from '../services/link-reconciler.js';
 
 export class BroadcastBoxWorkflowTriggers {
   constructor(
@@ -20,7 +21,10 @@ export class BroadcastBoxWorkflowTriggers {
     private logger: Logger,
     // Optional (P0-E): operator inbox alert when a stored recording cannot be
     // linked to its session record.
-    private alerts?: Pick<BroadcastBoxAlerts, 'linkFailed'>
+    private alerts?: Pick<BroadcastBoxAlerts, 'linkFailed'>,
+    // Optional (P1-G): links with retry; the session completes only once
+    // the link succeeded. Without it the pre-P1 behaviour is kept.
+    private linkReconciler?: Pick<RecordingLinkReconciler, 'linkUpload'>
   ) {}
 
   /**
@@ -213,12 +217,27 @@ export class BroadcastBoxWorkflowTriggers {
     storageFileId: string;
     deviceId: string;
     uploadId?: string;
+    recovered?: boolean;
   }): Promise<void> {
+    // P1-G: a tracked upload is linked through the reconciler. A failure is
+    // retried with backoff (the operator is told after repeated failures),
+    // and the session is marked complete only after the link.
+    if (this.linkReconciler && data.uploadId) {
+      await this.linkReconciler.linkUpload({
+        uploadId: data.uploadId,
+        sessionId: data.sessionId,
+        storageFileId: data.storageFileId,
+        ...(data.recovered === true ? { recovered: true } : {}),
+      });
+      return;
+    }
+
     // Link file to session record
     try {
       await this.sessionController.linkFileToSession(
         data.sessionId,
-        data.storageFileId
+        data.storageFileId,
+        ...(data.recovered === true ? [{ recovered: true }] : [])
       );
 
       coreInfo('Recording file linked to session record', {
