@@ -19,7 +19,8 @@ import * as path from 'path';
 import * as fs from 'fs/promises';
 import { Writable } from 'stream';
 import { createRequire } from 'module';
-import { CloudUuidStorageService } from '@civicpress/storage';
+import { CloudUuidStorageService, PART_SUFFIX } from '@civicpress/storage';
+import { STORAGE_TEMP_SUFFIX } from '../services/temp-sweeper.js';
 import { UploadProcessor } from '../services/upload-processor.js';
 
 // The fs-extra the storage dist resolves (CJS module cache is shared with
@@ -154,6 +155,13 @@ describe('finalizeUpload through real storage: nothing leaks on ENOSPC', () => {
     expect(storageDb.files.size).toBe(0);
   }
 
+  it('the temp sweeper keys on the exact suffix storage writes to', () => {
+    // If these drift, the sweeper either never reclaims a crashed write or,
+    // worse, starts matching real stored files.
+    expect(STORAGE_TEMP_SUFFIX).toBe(PART_SUFFIX);
+    expect(PART_SUFFIX).toMatch(/[^a-zA-Z0-9.]/);
+  });
+
   it('control: a clean finalize stores exactly one file and one row', async () => {
     const id = await processor.finalizeUpload(uploadId);
     expect(storageDb.files.has(id)).toBe(true);
@@ -161,7 +169,7 @@ describe('finalizeUpload through real storage: nothing leaks on ENOSPC', () => {
       (f) => !f.endsWith('.meta.json')
     );
     expect(files).toHaveLength(1);
-    expect(files[0].endsWith('.part')).toBe(false);
+    expect(files[0].endsWith(PART_SUFFIX)).toBe(false);
     await expect(fs.stat(uploadDir)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(model.rowState.status).toBe('complete');
   });
@@ -191,9 +199,9 @@ describe('finalizeUpload through real storage: nothing leaks on ENOSPC', () => {
 
     await expect(processor.finalizeUpload(uploadId)).rejects.toThrow(/ENOSPC/);
     expect(storageFsExtra.createWriteStream).toHaveBeenCalled();
-    // The write went to a .part file, never to the final name.
+    // The write went to a temp file, never to the final name.
     const target = vi.mocked(storageFsExtra.createWriteStream).mock.calls[0][0];
-    expect(String(target).endsWith('.part')).toBe(true);
+    expect(String(target).endsWith(PART_SUFFIX)).toBe(true);
     await expectNothingLeft();
     expect(model.rowState.status).toBe('failed');
     expect(String(model.rowState.error)).toMatch(/ENOSPC/);

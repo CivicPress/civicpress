@@ -15,6 +15,8 @@ export type {
   OrphanedFile,
   CleanupResult,
 } from './cleanup/orphaned-file-cleaner.js';
+/** Suffix of an in-progress atomic local write (the temp sweeper keys on it). */
+export { PART_SUFFIX } from './cloud-uuid-storage/internals.js';
 export { LifecycleManager } from './lifecycle/lifecycle-manager.js';
 export * from './errors/storage-errors.js';
 export type * from './types/storage.types.js';

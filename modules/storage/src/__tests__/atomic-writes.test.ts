@@ -5,8 +5,8 @@
  * left a partial file under its final name with no row — the 1.87 GB public
  * orphan — and a failed row insert orphaned the whole file.
  *
- * Now: local writes go to `<final>.part`, are fsync'd and renamed; any failure
- * removes the .part; a failed row insert removes the stored bytes (local AND
+ * Now: local writes go to `<final>` + PART_SUFFIX, are fsync'd and renamed; any
+ * failure removes the temp file; a failed row insert removes the stored bytes (local AND
  * remote providers).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -16,6 +16,10 @@ import fsExtra from 'fs-extra';
 import * as path from 'path';
 import * as os from 'os';
 import { CloudUuidStorageService } from '../cloud-uuid-storage-service.js';
+import {
+  PART_SUFFIX,
+  generateStoredFilenameFromName,
+} from '../cloud-uuid-storage/internals.js';
 import type {
   StorageConfig,
   StorageDatabaseService,
@@ -124,7 +128,7 @@ afterEach(async () => {
 });
 
 describe('local provider: atomic stream writes', () => {
-  it('a successful stream lands under its final name with no .part left', async () => {
+  it('a successful stream lands under its final name with no temp file left', async () => {
     const { service, db } = makeService();
     const res = await service.uploadFileStream({
       stream: Readable.from([Buffer.alloc(1000, 1)]),
@@ -140,7 +144,7 @@ describe('local provider: atomic stream writes', () => {
     expect(db.files.size).toBe(1);
   });
 
-  it('ENOSPC from the write side mid-copy: no final file, no .part, no row', async () => {
+  it('ENOSPC from the write side mid-copy: no final file, no temp file, no row', async () => {
     const { service, db } = makeService();
     const realCreate = fsExtra.createWriteStream.bind(fsExtra);
     vi.spyOn(fsExtra, 'createWriteStream').mockImplementation(((p: string) => {
@@ -208,6 +212,38 @@ describe('local provider: atomic stream writes', () => {
   });
 });
 
+describe('the temp suffix can never name a real stored file', () => {
+  // The temp sweeper deletes stale files by this suffix. A plain `.part` let
+  // it delete an uploaded `backup.part` (stored as `backup_<uuid>.part`).
+  it.each([
+    'backup.part',
+    `x${PART_SUFFIX}`,
+    `rec.mp4${PART_SUFFIX}`,
+    'a.civicpress-tmp',
+    '.civicpress-tmp',
+    'weird.name.civicpress-tmp',
+  ])('stored name for %s does not end with the temp suffix', (name) => {
+    const stored = generateStoredFilenameFromName(
+      name,
+      '0b6f7c1e-4d2a-4c1b-9f3e-2a1d5e6f7a8b'
+    );
+    expect(stored.endsWith(PART_SUFFIX)).toBe(false);
+  });
+
+  it('an uploaded backup.part is stored and kept under its own name', async () => {
+    const { service } = makeService();
+    const res = await service.uploadFileStream({
+      stream: Readable.from([Buffer.alloc(10, 1)]),
+      filename: 'backup.part',
+      folder: 'recordings_raw',
+      size: 10,
+    });
+    expect(res.success).toBe(true);
+    expect(res.file!.stored_filename.endsWith('.part')).toBe(true);
+    expect(res.file!.stored_filename.endsWith(PART_SUFFIX)).toBe(false);
+  });
+});
+
 describe('local provider: atomic buffer writes', () => {
   const file = (buf: Buffer) =>
     ({
@@ -233,7 +269,7 @@ describe('local provider: atomic buffer writes', () => {
     expect(await listAll(storageDir)).toEqual([]);
   });
 
-  it('a successful write leaves no .part', async () => {
+  it('a successful write leaves no temp file', async () => {
     const { service } = makeService();
     const res = await service.uploadFile({
       file: file(Buffer.alloc(10, 1)),
@@ -241,7 +277,7 @@ describe('local provider: atomic buffer writes', () => {
     });
     expect(res.success).toBe(true);
     const files = await listAll(storageDir);
-    expect(files.some((f) => f.endsWith('.part'))).toBe(false);
+    expect(files.some((f) => f.endsWith(PART_SUFFIX))).toBe(false);
     expect(files).toContain(
       path.join('recordings_raw', res.file!.stored_filename)
     );

@@ -156,8 +156,8 @@ export class OrphanedFileCleaner {
 
   /**
    * Dry-run report: find orphans and summarise them WITHOUT deleting
-   * anything. In-flight `.part` files (an atomic write still running, or one a
-   * crash left behind — the temp sweeper removes those) are not orphans and
+   * anything. In-flight PART_SUFFIX temp files (an atomic write still
+   * running, or one a crash left behind — the temp sweeper removes those) are not orphans and
    * are left out. Resilience P0-A runs this at boot and daily so orphaned
    * recordings (e.g. a 1.87 GB public partial) show up in the logs instead of
    * only in a manual `du`.

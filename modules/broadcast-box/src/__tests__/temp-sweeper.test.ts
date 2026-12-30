@@ -7,7 +7,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { TempSweeper } from '../services/temp-sweeper.js';
+import {
+  TempSweeper,
+  STORAGE_TEMP_SUFFIX,
+} from '../services/temp-sweeper.js';
 import type { UploadJob } from '../types/index.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -185,7 +188,7 @@ describe('TempSweeper: upload directories', () => {
   });
 });
 
-describe('TempSweeper: job temp dirs and .part files', () => {
+describe('TempSweeper: job temp dirs and storage temp files', () => {
   it('removes redaction-/transcribe-av-/whisper- dirs older than 24 h only', async () => {
     await makeDir(path.join(tmpDir, 'redaction-old'), 2 * DAY, {
       'redacted.mp4': 10,
@@ -216,11 +219,11 @@ describe('TempSweeper: job temp dirs and .part files', () => {
     expect(await exists(d)).toBe(true);
   });
 
-  it('removes *.part files older than 24 h under local storage, keeps fresh ones and real files', async () => {
+  it('removes storage temp files older than 24 h under local storage, keeps fresh ones and real files', async () => {
     const dir = path.join(storageRoot, 'recordings_raw');
     await makeDir(dir, 0);
-    const old = path.join(dir, 'a.mp4.part');
-    const fresh = path.join(dir, 'b.mp4.part');
+    const old = path.join(dir, `a.mp4${STORAGE_TEMP_SUFFIX}`);
+    const fresh = path.join(dir, `b.mp4${STORAGE_TEMP_SUFFIX}`);
     const real = path.join(dir, 'c.mp4');
     for (const f of [old, fresh, real]) await fs.writeFile(f, 'x');
     const t = new Date(NOW - 2 * DAY);
@@ -234,6 +237,26 @@ describe('TempSweeper: job temp dirs and .part files', () => {
     expect(r.partFilesRemoved).toEqual([old]);
     expect(await exists(fresh)).toBe(true);
     expect(await exists(real)).toBe(true);
+  });
+
+  it('never deletes a real stored file whose own extension is .part', async () => {
+    // An upload named `backup.part` (folder allows '*') is stored as
+    // `backup_<uuid>.part` with a storage_files row. It is user data.
+    const dir = path.join(storageRoot, 'documents');
+    await makeDir(dir, 0);
+    const stored = path.join(
+      dir,
+      'backup_0b6f7c1e-4d2a-4c1b-9f3e-2a1d5e6f7a8b.part'
+    );
+    await fs.writeFile(stored, 'user bytes');
+    const t = new Date(NOW - 30 * DAY);
+    await fs.utimes(stored, t, t);
+    const { sweeper } = makeSweeper({});
+
+    const r = await sweeper.sweep();
+
+    expect(r.partFilesRemoved).toEqual([]);
+    expect(await exists(stored)).toBe(true);
   });
 });
 

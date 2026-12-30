@@ -405,8 +405,8 @@ export class StreamingOps {
     const host = this.deps.host;
     const fullPath = resolveLocalStoragePath(host, relativePath);
 
-    // Atomic: stream into `<final>.part`, fsync, rename. A failure part-way
-    // (ENOSPC, a source error) removes the .part, so no partial file ever sits
+    // Atomic: stream into `<final>` + PART_SUFFIX, fsync, rename. A failure part-way
+    // (ENOSPC, a source error) removes the temp file, so no partial file ever sits
     // under the final name (PP-02).
     await writeLocalFileAtomic(fullPath, async (partPath) => {
       await streamPipeline(stream, fs.createWriteStream(partPath));

@@ -518,8 +518,8 @@ export async function registerBroadcastBoxServices(
   });
 
   // Boot + hourly sweep of stale scratch files (failed/abandoned upload dirs,
-  // redaction/transcription work dirs a crash left, interrupted `.part`
-  // writes) and a daily DRY-RUN storage orphan report. Before this nothing
+  // redaction/transcription work dirs a crash left, interrupted storage
+  // temp writes) and a daily DRY-RUN storage orphan report. Before this nothing
   // ever reclaimed them, so each failure made the next ENOSPC more likely.
   if (process.env.BROADCAST_BOX_TEMP_SWEEP_ENABLED !== 'false') {
     try {
@@ -527,7 +527,7 @@ export async function registerBroadcastBoxServices(
       try {
         storage = container.resolve<CloudUuidStorageService>('storage');
       } catch {
-        // storage unavailable: no .part sweep / orphan report
+        // storage unavailable: no storage-temp sweep / orphan report
       }
       const sweeper = new TempSweeper({
         uploadsDir: path.join(resolveSystemDataDir(config), 'tmp', 'uploads'),

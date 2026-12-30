@@ -7,14 +7,14 @@
  *  - `redaction-*`, `transcribe-av-*`, `whisper-*` in the OS temp dir: the
  *    work dirs of a redaction / transcription job whose process died before
  *    its `finally` ran (each up to 1x the recording);
- *  - `*.part` under local storage: an atomic storage write interrupted by a
- *    crash.
+ *  - `*.civicpress-tmp` under local storage: an atomic storage write
+ *    interrupted by a crash.
  * So crash recovery started with LESS disk than before the crash, and the next
  * attempt hit ENOSPC sooner. This runs once shortly after boot and then hourly.
  *
  * It never touches live work: an upload row still `pending` / `uploading` /
  * `processing` is left alone unless BOTH its row and its files have been idle
- * for `maxAgeMs` (24 h); temp dirs and `.part` files only go once older than
+ * for `maxAgeMs` (24 h); temp dirs and `.civicpress-tmp` files only go once older than
  * that. It also runs the storage orphan scan as a DRY-RUN report (log only,
  * nothing deleted) at boot and once a day.
  */
@@ -27,6 +27,16 @@ import type { UploadJob } from '../types/index.js';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 const UUIDISH = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/;
+
+/**
+ * Suffix of an in-progress atomic local-storage write. MUST equal storage's
+ * `PART_SUFFIX` (broadcast-box does not depend on @civicpress/storage). It is
+ * deliberately one no stored file can carry: stored extensions keep only
+ * `[a-zA-Z0-9.]`, so the hyphen rules out a real upload (a plain `.part` did
+ * not: `backup.part` is stored as `backup_<uuid>.part`, and deleting it by name
+ * was silent data loss).
+ */
+export const STORAGE_TEMP_SUFFIX = '.civicpress-tmp';
 
 export const DEFAULT_TEMP_PREFIXES = [
   'redaction-',
@@ -330,7 +340,7 @@ export class TempSweeper {
         const p = path.join(dir, e.name);
         if (e.isDirectory()) {
           await walk(p, depth + 1);
-        } else if (e.isFile() && e.name.endsWith('.part')) {
+        } else if (e.isFile() && e.name.endsWith(STORAGE_TEMP_SUFFIX)) {
           try {
             const st = await fs.stat(p);
             if (this.isOld(st.mtimeMs)) {

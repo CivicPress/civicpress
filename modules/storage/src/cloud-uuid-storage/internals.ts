@@ -309,18 +309,24 @@ export function logOperation(
 /**
  * Suffix of a local file still being written. A stored file appears under its
  * final name only once its bytes are complete and on disk; until then it is
- * `<final>.part`, which no reader ever opens and the temp sweeper removes once
- * it is older than a day (a crash mid-write leaves one behind).
+ * `<final>.civicpress-tmp`, which no reader ever opens and the temp sweeper
+ * removes once it is older than a day (a crash mid-write leaves one behind).
+ *
+ * The suffix must never match a real stored file, because the sweeper deletes
+ * by name. Stored names come from `generateStoredFilenameFromName`, whose
+ * extension keeps only `[a-zA-Z0-9.]`, so the hyphen here can never appear in
+ * one (a plain `.part` could: an uploaded `backup.part` is stored as
+ * `backup_<uuid>.part`). Keep in sync with broadcast-box's temp sweeper.
  */
-export const PART_SUFFIX = '.part';
+export const PART_SUFFIX = '.civicpress-tmp';
 
 /**
- * Write a local storage file atomically: `write` fills `<fullPath>.part`, which
- * is then fsync'd and renamed onto `fullPath` (same directory, so the rename is
+ * Write a local storage file atomically: `write` fills `<fullPath>` plus
+ * PART_SUFFIX, which is then fsync'd and renamed onto `fullPath` (same directory, so the rename is
  * atomic), and the directory entry is fsync'd best-effort. On ANY failure the
- * `.part` file is removed and the error rethrown, so a failed write (ENOSPC
+ * temp file is removed and the error rethrown, so a failed write (ENOSPC
  * mid-copy, a source stream error) never leaves a partial file under the final
- * name — the 1.87 GB public partial that started this — nor a stray `.part`.
+ * name — the 1.87 GB public partial that started this — nor a stray temp file.
  */
 export async function writeLocalFileAtomic(
   fullPath: string,

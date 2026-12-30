@@ -349,8 +349,8 @@ export class CloudUuidStorageService {
 
   /**
    * Absolute root of the LOCAL provider's files, or null when no local
-   * provider is configured. Used by the temp sweeper to find stale `.part`
-   * files (an interrupted atomic write).
+   * provider is configured. Used by the temp sweeper to find stale
+   * PART_SUFFIX temp files (an interrupted atomic write).
    */
   getLocalStorageRoot(): string | null {
     if (!this.config.providers?.local) return null;

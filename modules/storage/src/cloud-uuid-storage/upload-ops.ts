@@ -271,7 +271,7 @@ export class UploadOps {
     const host = this.deps.host;
     const fullPath = resolveLocalStoragePath(host, relativePath);
 
-    // Atomic write (.part + fsync + rename; .part removed on failure).
+    // Atomic write (temp file + fsync + rename; temp removed on failure).
     await writeLocalFileAtomic(fullPath, (partPath) =>
       fs.writeFile(partPath, fileData.buffer)
     );
