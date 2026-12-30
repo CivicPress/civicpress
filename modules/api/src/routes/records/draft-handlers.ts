@@ -15,6 +15,7 @@ import {
   logApiRequest,
 } from '../../utils/api-logger.js';
 import { auditFor } from '../../utils/audit.js';
+import { normalizeDateString } from '../../services/records-service/helpers.js';
 import { logger, handleRecordsValidationError } from './handlers-common.js';
 
 export function registerDraftRoutes(
@@ -164,6 +165,12 @@ export function registerDraftRoutes(
   // still at that version or that editor wrote it last; otherwise 409
   // DRAFT_CONFLICT with `details.currentVersion`, and nothing is written. A
   // save without `baseVersion` is applied unconditionally, as before.
+  //
+  // `basePublishedAt` (S8) = the `updated_at` of the published record the
+  // sender's copy was loaded from, sent when there was no draft (base 0). A
+  // save that would create a draft from a copy of a record that has changed
+  // since (someone edited and published it meanwhile) is refused with the
+  // same 409, instead of silently starting a draft from the old text.
   router.put(
     '/:id/draft',
     authMiddleware(recordsService.getCivicPress()),
@@ -171,6 +178,10 @@ export function registerDraftRoutes(
     param('id').isString().notEmpty(),
     body('baseVersion').optional({ nullable: true }).isInt({ min: 0 }).toInt(),
     body('editSession')
+      .optional({ nullable: true })
+      .isString()
+      .isLength({ min: 1, max: 64 }),
+    body('basePublishedAt')
       .optional({ nullable: true })
       .isString()
       .isLength({ min: 1, max: 64 }),
@@ -198,7 +209,8 @@ export function registerDraftRoutes(
 
       try {
         const { id } = req.params;
-        const { baseVersion, editSession, ...updates } = req.body;
+        const { baseVersion, editSession, basePublishedAt, ...updates } =
+          req.body;
         const user = req.user;
 
         if (!user) {
@@ -226,6 +238,17 @@ export function registerDraftRoutes(
           if (
             guard.expectedVersion !== undefined &&
             guard.expectedVersion > 0
+          ) {
+            throw new DraftConflictError(id, null);
+          }
+          // S8: the sender's copy of the published record is out of date
+          // (edited and published by someone else since it was loaded).
+          if (
+            typeof basePublishedAt === 'string' &&
+            existingDraft &&
+            !existingDraft.isDraft &&
+            normalizeDateString(existingDraft.updated_at) !==
+              normalizeDateString(basePublishedAt)
           ) {
             throw new DraftConflictError(id, null);
           }

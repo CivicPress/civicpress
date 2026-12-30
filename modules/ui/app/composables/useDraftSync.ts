@@ -106,6 +106,12 @@ export function useDraftSync(
 ) {
   /** null = unknown: send no base version (unconditional save, as before). */
   const version = ref<number | null>(null);
+  /**
+   * S8: `updated_at` of the published record this copy was loaded from, when
+   * there was no draft. Sent with a save on base 0, so the server can refuse
+   * to start a draft from a copy someone has since edited and published.
+   */
+  let basePublishedAt: string | null = null;
   const conflict = ref<{ currentVersion: number | null } | null>(null);
   /** A publish or delete-draft of this editor is in flight or succeeded. */
   const closing = ref(false);
@@ -119,9 +125,17 @@ export function useDraftSync(
   const currentJson = () => JSON.stringify(buildDraftBody(form));
 
   /** The form was just filled from a server answer (load or reload). */
-  const noteLoaded = (data: { isDraft?: boolean; draftVersion?: unknown }) => {
+  const noteLoaded = (data: {
+    isDraft?: boolean;
+    draftVersion?: unknown;
+    updated_at?: unknown;
+  }) => {
     loads++;
     version.value = data?.isDraft ? asVersion(data.draftVersion) : 0;
+    basePublishedAt =
+      !data?.isDraft && typeof data?.updated_at === 'string'
+        ? data.updated_at
+        : null;
     conflict.value = null;
     syncedBody = currentJson();
   };
@@ -155,6 +169,9 @@ export function useDraftSync(
     if (options.versioned() && version.value !== null) {
       body.baseVersion = version.value;
       body.editSession = editSession;
+      if (version.value === 0 && basePublishedAt) {
+        body.basePublishedAt = basePublishedAt;
+      }
     }
 
     return {
@@ -162,6 +179,8 @@ export function useDraftSync(
       done: (data: unknown) => {
         const v = asVersion((data as { draftVersion?: unknown })?.draftVersion);
         if (v !== null) version.value = Math.max(version.value ?? 0, v);
+        // A draft exists now: later saves are judged by its version.
+        if (v !== null && v > 0) basePublishedAt = null;
         // An older save's answer must not clear a conflict raised after it.
         if (conflict.value && seq > conflictRaisedAt) conflict.value = null;
         if (seq === saves && loadsAtStart === loads) syncedBody = json;
