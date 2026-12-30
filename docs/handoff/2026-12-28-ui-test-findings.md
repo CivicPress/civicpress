@@ -751,3 +751,28 @@ TEST" bylaw (`record-1798501019708`) from the Save and Publish dialog, with
 are intact. A guest got 404 before; now the record opens and is in the list.
 
 Still not tested: the edit lock between two users.
+
+## Edit lock between two users, browser check (2026-12-29, evening)
+
+`test-admin` had the published "UI TEST" bylaw open in the editor; `test-clerk`
+then opened it from another window.
+
+- **Blocking: PASS.** The notice shows, and the title, tags, Save, save options,
+  Actions and Add Files are disabled. Typing in the text did nothing, and the
+  Status list did not open.
+- **Notice text: FAIL on the instance.** It shows `messages.recordLockedBy` and
+  `messages.recordLockedDesc` instead of a sentence, so the holder's name is not
+  visible. A hard reload does not help.
+- **Take-over after the first user leaves: not tested yet.**
+
+**Cause of the missing text: the UI dev server sends an outdated `en.json`.** I
+fetched the file the page itself loads and compared it with the branch. Exactly
+four keys are missing, all added on 2026-12-29: `messages.recordLockedBy`,
+`messages.recordLockedDesc`, `records.editor.statusRefusedTitle` and
+`records.editor.statusRefused`. Older ones such as `conflictTitle` are there.
+The files on the branch are correct in both languages.
+
+Please restart the UI dev server (check that the instance's own `en.json` has
+the four keys first). If this keeps happening after each language change, the
+server is not picking up changes to these files, which is worth a line in the
+docs. The API does not need a restart for this.
