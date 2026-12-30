@@ -742,3 +742,12 @@ recorded: check free space before accepting an upload and avoid the third copy,
 and make the device's queue survive a restart and keep retrying.
 
 I will leave `record-1798574933745` alone until you note that it is resent.
+
+## S2: publishing straight from Draft works (2026-12-29, 19:01)
+
+**PASS, with the maintainer's approval.** As `test-clerk` I published the "UI
+TEST" bylaw (`record-1798501019708`) from the Save and Publish dialog, with
+"Published: make it public". The page shows Published, and the text and table
+are intact. A guest got 404 before; now the record opens and is in the list.
+
+Still not tested: the edit lock between two users.
