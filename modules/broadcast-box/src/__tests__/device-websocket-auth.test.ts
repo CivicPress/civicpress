@@ -456,10 +456,13 @@ describe('device gate', () => {
       expect(passedOn).not.toContain('tokenIssuedAt');
       expect(passedOn).not.toContain('tokenExpiresAt');
       expect(passedOn).not.toContain(token);
+      // 4th argument: the socket (P0-A), so the tracker can close a
+      // superseded connection; this fake context carries none.
       expect(connectionTracker.registerConnection).toHaveBeenCalledWith(
         row.id,
         'client-1',
-        'cloud'
+        'cloud',
+        undefined
       );
     });
   });
