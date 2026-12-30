@@ -170,6 +170,10 @@ export interface RedactionRecordStore {
     options?: {
       precondition?: (existingCapture: Record<string, unknown>) => boolean;
       appendAttachedFile?: { id: string } & Record<string, unknown>;
+      /** Optional on older stores: a superseded variant then stays attached. */
+      removeAttachedFileIds?: (
+        existingCapture: Record<string, unknown>
+      ) => string[];
     }
   ): Promise<Record<string, unknown> | null>;
 }
@@ -671,6 +675,29 @@ export class RedactionWorker {
     await lease.setPublishIntent(null);
   }
 
+  /**
+   * Re-read the record after a failed write-back: true when it already points
+   * at `fileId` (capture.public_file or an attachment). A failed re-read
+   * answers false (the caller then keeps the file anyway).
+   */
+  private async recordReferences(
+    recordId: string,
+    fileId: string
+  ): Promise<boolean> {
+    try {
+      const record = await this.opts.records.getRecord(recordId);
+      if (!record) return false;
+      const capture = field<SessionCapture>(record, 'capture');
+      if (capture?.public_file === fileId) return true;
+      const attached = (record.attachedFiles ?? record.attached_files) as
+        | Array<{ id?: unknown }>
+        | undefined;
+      return Array.isArray(attached) && attached.some((f) => f?.id === fileId);
+    } catch {
+      return false;
+    }
+  }
+
   /** Delete a published file nothing points at. True when it is gone. */
   private async deletePublished(
     recordId: string,
@@ -757,7 +784,14 @@ export class RedactionWorker {
 
     if (decision.kind === 'none_public') {
       // Fully closed: publishes nothing, and that IS the completed outcome.
-      await this.writeBack(recordId, { redaction_status: 'complete' }, null);
+      // A re-run that now finds nothing public withdraws an earlier variant.
+      await this.writeBack(
+        recordId,
+        (capture.public_file
+          ? { redaction_status: 'complete', public_file: null }
+          : { redaction_status: 'complete' }) as Partial<SessionCapture>,
+        null
+      );
       logger.info('redaction: no public content — completed without publish', {
         operation: 'broadcast-box:redaction:none-public',
         recordId,
@@ -798,10 +832,27 @@ export class RedactionWorker {
           publicId
         );
       } catch (error) {
-        // The record never got the file: it must not stay in public storage.
-        if (await this.deletePublished(recordId, publicId)) {
+        // A throw does NOT mean the record never got the file: for a draft
+        // session, core's updateRecord commits the DB row first and only then
+        // writes the YAML, audits and runs hooks — any of which can throw
+        // (ENOSPC). Deleting here could leave a record that says `complete`
+        // pointing at a file that is gone, with nothing left to repair it.
+        if (await this.recordReferences(recordId, publicId)) {
           await lease?.setPublishIntent(null).catch(() => {});
+          logger.warn('redaction: write-back reported an error after the record took the file — kept', {
+            operation: 'broadcast-box:redaction:writeback-partial',
+            recordId,
+            publicFile: publicId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return 'published';
         }
+        // Unknown whether the database row took it: keep the file and the
+        // `uploaded` intent. If the record is still pending next run,
+        // cleanUpPublishIntent removes the orphan before publishing again; if
+        // the database row says complete, the scan skips it and the file the
+        // row points at stays (an orphan is recoverable; a dangling public
+        // file reference is not).
         throw error;
       }
       if (!written) {
@@ -1034,12 +1085,27 @@ export class RedactionWorker {
     capturePatch: Partial<SessionCapture>,
     publicFileId: string | null
   ): Promise<Record<string, unknown> | null> {
-    return this.opts.records.mergeCapture(
+    // A re-run after an operator Retry on a COMPLETED record (e.g. the
+    // device sent a corrected manifest) supersedes the earlier public
+    // variant: it was cut from the outdated segments and may show a part
+    // that is now in camera. Its attachment goes in the same update (decided
+    // inside the capture lock); the file itself is deleted once the record
+    // no longer points at it.
+    let superseded: string | null = null;
+    const merged = await this.opts.records.mergeCapture(
       recordId,
       capturePatch as Record<string, unknown>,
       SYSTEM_USER,
       {
         precondition: (existing) => existing.redaction_status !== 'complete',
+        removeAttachedFileIds: (existing) => {
+          const previous = existing.public_file;
+          if (typeof previous === 'string' && previous && previous !== publicFileId) {
+            superseded = previous;
+            return [previous];
+          }
+          return [];
+        },
         ...(publicFileId
           ? {
               appendAttachedFile: {
@@ -1053,6 +1119,34 @@ export class RedactionWorker {
           : {}),
       }
     );
+    if (merged && superseded) {
+      await this.deleteSuperseded(recordId, superseded);
+    }
+    return merged;
+  }
+
+  /** Remove the earlier public variant a re-run replaced (best effort). */
+  private async deleteSuperseded(recordId: string, fileId: string) {
+    const { storage, logger } = this.opts;
+    try {
+      if (!storage.deleteFile) throw new Error('storage cannot delete files');
+      await storage.deleteFile(fileId, 'system');
+      logger.info('redaction: removed the superseded public variant', {
+        operation: 'broadcast-box:redaction:superseded-removed',
+        recordId,
+        fileId,
+      });
+    } catch (error) {
+      logger.error(
+        'redaction: the superseded public variant could not be removed from storage',
+        {
+          operation: 'broadcast-box:redaction:superseded-remove-failed',
+          recordId,
+          fileId,
+          error: error instanceof Error ? error.message : String(error),
+        }
+      );
+    }
   }
 
   /** Poll forever until stop(). */

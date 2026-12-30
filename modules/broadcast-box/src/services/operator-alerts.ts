@@ -210,8 +210,9 @@ export class BroadcastBoxAlerts {
         'meeting were public after the public version of the recording had ' +
         'already been produced. The new description was saved, but the ' +
         'published recording was made from the old one and was not changed. ' +
-        'Check the session record; choose Retry to produce the public ' +
-        'version again from the new description.',
+        'Check the session record: under its attachments, "Produce the ' +
+        'public version again" re-cuts it from the new description and ' +
+        'replaces the published version.',
       data: {
         recordId: input.recordId,
         deviceId: input.deviceId,

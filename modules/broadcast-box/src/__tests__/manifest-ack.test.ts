@@ -292,6 +292,17 @@ describe('P1-D manifest ack over WS', () => {
     );
   });
 
+  it('a manifest with a digest sent BEFORE the first status frame (no flags yet) is still acked', async () => {
+    const h = await makeHarness({}, { manifestAck: false });
+    const payload = signedPayload({ segments: SEGMENTS });
+    expect(typeof payload.digest).toBe('string');
+    await h.send(payload);
+    expect(lastFrame(h)).toMatchObject({
+      type: 'session.manifest.ack',
+      payload: { status: 'applied', digest: payload.digest },
+    });
+  });
+
   it('nacks with the contract codes and retryable flags', async () => {
     const h = await makeHarness({});
     const capture = { segments: SEGMENTS };
@@ -619,7 +630,12 @@ describe('P1-D HTTP fallback route', () => {
     h.owner = { deviceId: DEVICE };
     r = await post(RECORD, signedPayload(capture, Date.now() - 20 * 60 * 1000));
     expect(r.status).toBe(422);
-    expect((await r.json()).error.code).toBe('ERR_SIGNATURE_STALE');
+    const stale = await r.json();
+    expect(stale.error.code).toBe('ERR_SIGNATURE_STALE');
+    // Over HTTP the nack is the device's only clock while the WS is down.
+    expect(Math.abs(Date.parse(stale.error.server_time) - Date.now())).toBeLessThan(
+      5_000
+    );
 
     r = await post(RECORD, { ...signedPayload(capture), signature: 'AAAA' });
     expect(r.status).toBe(422);
@@ -635,14 +651,29 @@ describe('P1-D HTTP fallback route', () => {
         message: expect.any(String),
         code: 'ERR_TRANSIENT',
         retryAfter: 30,
+        server_time: expect.stringMatching(/^\d{4}-\d\d-\d\dT.*Z$/),
       },
     });
+  });
+
+  it('a device 20 min behind re-signs with the HTTP nack server_time and is accepted', async () => {
+    const skew = -20 * 60 * 1000;
+    const capture = { segments: SEGMENTS };
+    let r = await post(RECORD, signedPayload(capture, Date.now() + skew));
+    expect(r.status).toBe(422);
+    const { error } = await r.json();
+    const offset = Date.parse(error.server_time) - (Date.now() + skew);
+    r = await post(RECORD, signedPayload(capture, Date.now() + skew + offset));
+    expect(r.status).toBe(200);
+    expect((await r.json()).data.status).toBe('applied');
   });
 
   it('the URL session id must equal payload.session_id', async () => {
     const r = await post('pv-other', signedPayload({ segments: SEGMENTS }));
     expect(r.status).toBe(422);
-    expect((await r.json()).error.code).toBe('ERR_SIGNATURE_INVALID');
+    const json = await r.json();
+    expect(json.error.code).toBe('ERR_SIGNATURE_INVALID');
+    expect(typeof json.error.server_time).toBe('string');
     expect(h.records.writes).toBe(0);
   });
 

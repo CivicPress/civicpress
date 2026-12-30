@@ -582,7 +582,14 @@ export async function registerBroadcastBoxServices(
 
   // P1-C: the media-job queue exists whenever the module mounts, so the
   // transcription worker gets the slot/back-off even with redaction off.
-  resolveMediaJobs(container, logger);
+  const mediaJobs = resolveMediaJobs(container, logger);
+  try {
+    container
+      .resolve<SessionController>('broadcastBoxSessionController')
+      .setMediaJobs(mediaJobs);
+  } catch {
+    // no SessionController: the staff transcription Retry is unavailable
+  }
 
   // Register + start the FA-BB-002 redaction worker: the only path that makes
   // a recording publicly visible (verified blanked variant → public_file).

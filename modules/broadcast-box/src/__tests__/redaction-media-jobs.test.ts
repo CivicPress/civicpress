@@ -7,7 +7,8 @@
  *  - redaction and transcription together → they serialise and both complete
  *  - ENOSPC during redaction → attempts stay at 0, recovers when space is freed
  *  - the 95 % heavy watermark → waits without an attempt, recovers
- *  - write-back fails → the published file is deleted, one copy in the end
+ *  - write-back fails → the file is kept until it is known to be an orphan
+ *    (a partial core commit can leave the record pointing at it), one copy
  *  - crash between publish and write-back → the orphan is removed next run
  *  - stop mid-encode → ffmpeg killed, the job resumes with no attempt used
  */
@@ -97,6 +98,13 @@ function fakeRecords(records: Record<string, any>[]) {
           return null;
         const merged = { ...existing, ...patch };
         rec.metadata = { ...rec.metadata, capture: merged };
+        const remove: string[] =
+          options.removeAttachedFileIds?.(existing) ?? [];
+        if (remove.length) {
+          rec.attachedFiles = (rec.attachedFiles ?? []).filter(
+            (f: any) => !remove.includes(f.id)
+          );
+        }
         if (options.appendAttachedFile) {
           rec.attachedFiles = [
             ...(rec.attachedFiles ?? []),
@@ -311,7 +319,7 @@ describe('redaction on the media-job queue (P1-C)', () => {
     });
   });
 
-  it('fault: write-back fails → the published file is deleted; the retry leaves exactly one', async () => {
+  it('fault: write-back throws before writing → the file is kept until the next run removes the orphan; one copy in the end', async () => {
     const rec = session('s1', { redaction_status: 'pending' });
     const records = fakeRecords([rec]);
     const realMerge = records.mergeCapture.getMockImplementation()!;
@@ -329,16 +337,96 @@ describe('redaction on the media-job queue (P1-C)', () => {
     const w = worker(records, fakeMedia(), storage);
 
     await w.runOnce();
-    expect(storage.deleteFile).toHaveBeenCalledWith('public-1', 'system');
+    // Unknown whether the DB row took it: nothing is deleted yet, the
+    // `uploaded` intent stays for the next run to reconcile.
+    expect(storage.deleteFile).not.toHaveBeenCalled();
     expect(rec.metadata.capture.public_file).toBeUndefined();
     expect(rec.metadata.capture.redaction_attempts ?? 0).toBe(0); // EBUSY is transient
-    expect((await queue.get('redaction', 's1'))!.publishIntent).toBeNull();
+    expect((await queue.get('redaction', 's1'))!.publishIntent).toMatchObject({
+      stage: 'uploaded',
+      fileId: 'public-1',
+    });
 
     now = (await queue.get('redaction', 's1'))!.nextRunAt;
     await w.runOnce();
+    // The record is still pending: the orphan goes BEFORE the new publish.
+    expect(storage.deleteFile).toHaveBeenCalledWith('public-1', 'system');
+    expect(storage.deleteFile.mock.invocationCallOrder[0]).toBeLessThan(
+      storage.uploadFileStream.mock.invocationCallOrder[1]
+    );
     expect(rec.metadata.capture.public_file).toBe('public-2');
     expect(rec.attachedFiles.map((f: any) => f.id)).toEqual(['public-2']);
     expect(storage.deleteFile).toHaveBeenCalledTimes(1);
+    expect((await queue.get('redaction', 's1'))!.publishIntent).toBeNull();
+  });
+
+  it('fault: write-back throws AFTER the record took the file (YAML/audit/hook) → the file is kept and the run counts as published', async () => {
+    const rec = session('s1', { redaction_status: 'pending' });
+    const records = fakeRecords([rec]);
+    const realMerge = records.mergeCapture.getMockImplementation()!;
+    records.mergeCapture.mockImplementation(async (id, patch, u, o) => {
+      const merged = await realMerge(id, patch, u, o);
+      if ('public_file' in patch) {
+        throw Object.assign(new Error('ENOSPC: no space left on device'), {
+          code: 'ENOSPC',
+        });
+      }
+      return merged;
+    });
+    const storage = fakeStorage(rawPath);
+    const w = worker(records, fakeMedia(), storage);
+
+    const summary = await w.runOnce();
+    expect(summary.published).toBe(1);
+    expect(storage.deleteFile).not.toHaveBeenCalled();
+    expect(rec.metadata.capture).toMatchObject({
+      redaction_status: 'complete',
+      public_file: 'public-1',
+    });
+    expect(rec.attachedFiles.map((f: any) => f.id)).toEqual(['public-1']);
+    const job = (await queue.get('redaction', 's1'))!;
+    expect(job.publishIntent).toBeNull();
+    expect(job.state).toBe('done');
+  });
+
+  it('fault: the DB row committed but the YAML write failed → the file the row points at is never deleted', async () => {
+    const rec = session('s1', { redaction_status: 'pending' });
+    const records = fakeRecords([rec]);
+    // Two views, as in core's legacy draft path: the DB row (listRecords)
+    // commits first; the markdown (getRecord) write then throws.
+    let dbMeta: Record<string, any> = structuredClone(rec.metadata);
+    records.listRecords.mockImplementation(async () => ({
+      records: [{ id: rec.id, metadata: JSON.stringify(dbMeta) }],
+    }));
+    const realMerge = records.mergeCapture.getMockImplementation()!;
+    records.mergeCapture.mockImplementation(async (id, patch, u, o) => {
+      if ('public_file' in patch) {
+        dbMeta = {
+          ...dbMeta,
+          capture: { ...dbMeta.capture, ...patch },
+        };
+        throw Object.assign(new Error('ENOSPC: no space left on device'), {
+          code: 'ENOSPC',
+        });
+      }
+      const merged = await realMerge(id, patch, u, o);
+      if (merged)
+        dbMeta = { ...dbMeta, capture: { ...dbMeta.capture, ...patch } };
+      return merged;
+    });
+    const storage = fakeStorage(rawPath);
+    const w = worker(records, fakeMedia(), storage);
+
+    await w.runOnce();
+    expect(storage.deleteFile).not.toHaveBeenCalled();
+    expect(dbMeta.capture.public_file).toBe('public-1');
+
+    // Later runs: the DB row says complete, so the scan skips the record and
+    // the referenced file is never removed.
+    now = (await queue.get('redaction', 's1'))!.nextRunAt + 1;
+    await w.runOnce();
+    expect(storage.deleteFile).not.toHaveBeenCalled();
+    expect(storage.uploadFileStream).toHaveBeenCalledTimes(1);
   });
 
   it('fault: a crash between publish and write-back → the next run removes the orphan first', async () => {
@@ -363,6 +451,50 @@ describe('redaction on the media-job queue (P1-C)', () => {
     );
     expect(rec.metadata.capture.public_file).toBe('public-1');
     expect((await queue.get('redaction', 's1'))!.publishIntent).toBeNull();
+  });
+
+  it('a Retry on a COMPLETED record (corrected manifest) replaces the earlier public variant instead of adding a second', async () => {
+    const rec = session('s1', {
+      redaction_status: 'pending', // back on the automatic path after Retry
+      public_file: 'public-old',
+    });
+    rec.attachedFiles = [{ id: 'raw-s1' }, { id: 'public-old' }];
+    const records = fakeRecords([rec]);
+    const storage = fakeStorage(rawPath);
+    await worker(records, fakeMedia(), storage).runOnce();
+
+    expect(rec.metadata.capture).toMatchObject({
+      redaction_status: 'complete',
+      public_file: 'public-1',
+    });
+    expect(rec.attachedFiles.map((f: any) => f.id)).toEqual([
+      'raw-s1',
+      'public-1',
+    ]);
+    expect(storage.deleteFile).toHaveBeenCalledWith('public-old', 'system');
+    // The old file goes only after the record stopped pointing at it.
+    const writeOrder = records.mergeCapture.mock.invocationCallOrder.at(-1)!;
+    expect(storage.deleteFile.mock.invocationCallOrder[0]).toBeGreaterThan(
+      writeOrder
+    );
+  });
+
+  it('a re-run that now finds nothing public withdraws the earlier public variant', async () => {
+    const rec = session('s1', {
+      redaction_status: 'pending',
+      public_file: 'public-old',
+      segments: [{ start: 0, end: 60, visibility: 'in_camera' }],
+    });
+    rec.attachedFiles = [{ id: 'public-old' }];
+    const records = fakeRecords([rec]);
+    const storage = fakeStorage(rawPath);
+    await worker(records, fakeMedia(), storage).runOnce();
+
+    expect(rec.metadata.capture.redaction_status).toBe('complete');
+    expect(rec.metadata.capture.public_file).toBeNull();
+    expect(rec.attachedFiles).toEqual([]);
+    expect(storage.uploadFileStream).not.toHaveBeenCalled();
+    expect(storage.deleteFile).toHaveBeenCalledWith('public-old', 'system');
   });
 
   it('another heavy job holds the slot → redaction waits (no encode)', async () => {

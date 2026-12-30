@@ -541,6 +541,101 @@ export function createSessionsRouter(
   );
 
   /**
+   * GET /api/v1/broadcast-box/sessions/records/:recordId/media-jobs
+   * P1-C: the record's redaction/transcription job states (state and
+   * counters only), so staff can see a transcription that needs attention.
+   * Gated like the override. 503 without the media-job queue.
+   */
+  router.get(
+    '/records/:recordId/media-jobs',
+    [param('recordId').isString().notEmpty()],
+    requirePermission('storage:manage', logger),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const jobs = await sessionController.getMediaJobStates(
+          req.params.recordId
+        );
+        if (jobs === null) {
+          return res.status(503).json({
+            success: false,
+            error: {
+              message: 'Media-job queue unavailable',
+              code: 'ERR_TRANSIENT',
+            },
+          });
+        }
+        res.json({ success: true, data: { jobs } });
+      } catch (error) {
+        logger.error('Error reading media jobs', {
+          operation: 'broadcast-box:api:sessions:media-jobs',
+          recordId: req.params.recordId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        res.status(500).json({
+          success: false,
+          error: { message: 'Failed to read media jobs' },
+        });
+      }
+    }
+  );
+
+  /**
+   * POST /api/v1/broadcast-box/sessions/records/:recordId/transcription
+   * P1-C: staff Retry for a transcription that ran out of automatic attempts
+   * (job `needs_attention`): a fresh attempt budget. `{ action: 'retry' }`.
+   * 409 when the job is not in needs_attention, 404 for an unknown record.
+   */
+  router.post(
+    '/records/:recordId/transcription',
+    [
+      param('recordId').isString().notEmpty(),
+      body('action').isIn(['retry']).withMessage("action must be 'retry'"),
+    ],
+    requirePermission('storage:manage', logger),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const errors = validationResult(req);
+      if (!errors.isEmpty()) {
+        return res.status(400).json({
+          success: false,
+          error: { message: 'Validation failed', details: errors.array() },
+        });
+      }
+      try {
+        const rearmed = await sessionController.retryTranscription(
+          req.params.recordId,
+          req.user?.username ?? 'unknown'
+        );
+        res.json({ success: true, data: { rearmed } });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const statusCode = message.includes('not found')
+          ? 404
+          : message.includes('not retryable')
+            ? 409
+            : message.includes('unavailable')
+              ? 503
+              : 500;
+        if (statusCode === 500) {
+          logger.error('Error retrying transcription', {
+            operation: 'broadcast-box:api:sessions:transcription-retry',
+            recordId: req.params.recordId,
+            error: message,
+          });
+        }
+        res.status(statusCode).json({
+          success: false,
+          error: {
+            message:
+              statusCode === 500
+                ? 'Failed to retry the transcription'
+                : message,
+          },
+        });
+      }
+    }
+  );
+
+  /**
    * GET /api/v1/broadcast-box/sessions
    * List sessions with filters
    */

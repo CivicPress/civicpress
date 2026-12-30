@@ -174,6 +174,53 @@ describe('RecordManager.mergeCapture (real CivicPress)', () => {
     expect((await readCapture(id)).public_file).toBe('public-1');
   });
 
+  it('removeAttachedFileIds swaps a superseded public variant in the SAME update', async () => {
+    const id = await seedSession({ device: 'bb-001', av_file: 'raw-1' });
+    const entry = (fileId: string) => ({
+      id: fileId,
+      path: `/api/v1/storage/files/${fileId}`,
+      original_name: `recording-${fileId}.mp4`,
+      category: 'Recording',
+    });
+    await recordManager.mergeCapture(
+      id,
+      { public_file: 'public-old', redaction_status: 'complete' },
+      SYSTEM_USER,
+      { appendAttachedFile: entry('public-old') }
+    );
+
+    let seen: Record<string, unknown> | null = null;
+    await recordManager.mergeCapture(
+      id,
+      { public_file: 'public-new', redaction_status: 'complete' },
+      SYSTEM_USER,
+      {
+        appendAttachedFile: entry('public-new'),
+        removeAttachedFileIds: (existing: Record<string, unknown>) => {
+          seen = existing;
+          return [existing.public_file as string];
+        },
+      }
+    );
+
+    expect(seen!.public_file).toBe('public-old'); // evaluated in the lock
+    const rec = await recordManager.getRecord(id);
+    expect((rec.attachedFiles ?? []).map((f: any) => f.id)).toEqual([
+      'public-new',
+    ]);
+    expect((await readCapture(id)).public_file).toBe('public-new');
+
+    // Never removes the file it is appending.
+    await recordManager.mergeCapture(id, {}, SYSTEM_USER, {
+      appendAttachedFile: entry('public-new'),
+      removeAttachedFileIds: () => ['public-new'],
+    });
+    const again = await recordManager.getRecord(id);
+    expect((again.attachedFiles ?? []).map((f: any) => f.id)).toEqual([
+      'public-new',
+    ]);
+  });
+
   it('CONCURRENCY: racing writers each keep their fields (no stale-snapshot clobber)', async () => {
     const id = await seedSession({ device: 'bb-001' });
 

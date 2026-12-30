@@ -146,7 +146,12 @@ export class BroadcastSessionModel {
       completedAt: Date;
       error: string;
       metadata: SessionMetadata;
-    }>
+    }>,
+    /**
+     * Compare-and-set: write only while the row still has this status. When
+     * it no longer does, nothing is written and the current row is returned.
+     */
+    options: { expectStatus?: SessionStatus } = {}
   ): Promise<BroadcastSession> {
     const setClauses: string[] = [];
     const params: any[] = [];
@@ -195,11 +200,16 @@ export class BroadcastSessionModel {
     setClauses.push('updated_at = ?');
     params.push(new Date().toISOString());
     params.push(id);
+    let where = 'WHERE id = ?';
+    if (options.expectStatus !== undefined) {
+      where += ' AND status = ?';
+      params.push(options.expectStatus);
+    }
 
     await this.db
       .getAdapter()
       .execute(
-        `UPDATE broadcast_sessions SET ${setClauses.join(', ')} WHERE id = ?`,
+        `UPDATE broadcast_sessions SET ${setClauses.join(', ')} ${where}`,
         params
       );
 

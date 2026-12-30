@@ -12,6 +12,9 @@
  *   409 ERR_SESSION_UNKNOWN, 403 ERR_NOT_OWNER,
  *   422 ERR_SIGNATURE_STALE / ERR_SIGNATURE_INVALID,
  *   503 ERR_TRANSIENT (+ Retry-After); 401/503 from the device middleware.
+ * Every nack body carries `error.server_time` (ISO ms): over HTTP it is the
+ * device's only clock source while the socket is down, and a skewed device
+ * needs it to re-sign after ERR_SIGNATURE_STALE.
  *
  * Mounted on the sessions prefix AHEAD of the operator sessions router; only
  * POST /:sessionId/manifest is handled here, every other request falls
@@ -63,6 +66,7 @@ export function createSessionManifestRouter(
           error: {
             message: 'session_id in the body does not match the URL',
             code: 'ERR_SIGNATURE_INVALID',
+            server_time: new Date().toISOString(),
           },
         });
         return;
@@ -89,6 +93,7 @@ export function createSessionManifestRouter(
         const error: Record<string, unknown> = {
           message: outcome.message,
           code: outcome.code,
+          server_time: outcome.serverTime,
         };
         if (outcome.code === 'ERR_TRANSIENT') {
           res.setHeader('Retry-After', String(MANIFEST_TRANSIENT_RETRY_AFTER_S));
@@ -109,6 +114,7 @@ export function createSessionManifestRouter(
             message: 'The manifest could not be stored right now',
             code: 'ERR_TRANSIENT',
             retryAfter: MANIFEST_TRANSIENT_RETRY_AFTER_S,
+            server_time: new Date().toISOString(),
           },
         });
       }

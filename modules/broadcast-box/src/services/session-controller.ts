@@ -30,6 +30,7 @@ import type { DeviceConnectionTracker } from './device-connection-tracker.js';
 import type { RoomManager } from '@civicpress/realtime';
 import type { ProtocolHandler } from '../websocket/protocol.js';
 import type { DeviceCommandService } from './device-command-service.js';
+import type { MediaJobQueue } from './media-jobs.js';
 import { hasProtocolFlag } from './recording-status.js';
 import {
   stuckStoppingKey,
@@ -831,11 +832,25 @@ export class SessionController {
     // `complete` only when the upload finalizes (the
     // `broadcast-box:recording:complete` hook → handleSessionComplete). A recording
     // whose upload never lands stays `stopping`, which is honest — it never completed.
+    // Compare-and-set on `recording`: the status check above ran before the
+    // command round-trip, and a device that had already stopped may have
+    // delivered its upload meanwhile (handleSessionComplete -> complete).
+    // Overwriting that with `stopping` would make the stuck-stopping sweep
+    // raise a false alert for a recording that was delivered.
     const now = new Date();
-    const updated = await this.sessionModel.update(sessionId, {
-      status: 'stopping',
-      stoppedAt: now,
-    });
+    const updated = await this.sessionModel.update(
+      sessionId,
+      { status: 'stopping', stoppedAt: now },
+      { expectStatus: 'recording' }
+    );
+    if (updated.status !== 'stopping') {
+      coreInfo('Session moved on while the stop was in flight; left as is', {
+        operation: 'broadcast-box:session:stop-raced',
+        sessionId: session.id,
+        status: updated.status,
+      });
+      return updated;
+    }
 
     // Update device state
     this.connectionTracker.updateDeviceState(session.deviceId, {
@@ -1835,6 +1850,12 @@ export class SessionController {
                 : 'segments' in overlay &&
                   canonicalJson(existing.segments ?? null) !==
                     canonicalJson(overlay.segments ?? null);
+            // Marks the record for staff: the UI offers "produce the public
+            // version again" while it is set; an override Retry clears it.
+            if (changedAfterRedaction) {
+              overlay.manifest_changed_after_redaction_at =
+                new Date().toISOString();
+            }
           }
           // The manifest the redaction worker gave up waiting for has
           // arrived: back to the automatic path, no operator action needed.
@@ -1945,6 +1966,8 @@ export class SessionController {
       redaction_hold_reason: null,
       redaction_last_error: null,
       redaction_escalated_at: null,
+      // A Retry after a corrected manifest: the re-run replaces the variant.
+      manifest_changed_after_redaction_at: null,
     };
     if (action === 'publish_public') {
       patch.all_public = true;
@@ -1962,6 +1985,70 @@ export class SessionController {
       actor,
     });
     return merged ?? {};
+  }
+
+  /**
+   * P1-C: the media-job queue, for the staff transcription Retry. Set by the
+   * service wiring; without it those calls answer "unavailable".
+   */
+  private mediaJobs?: Pick<MediaJobQueue, 'list' | 'rearm'> | null;
+
+  setMediaJobs(queue: Pick<MediaJobQueue, 'list' | 'rearm'> | null): void {
+    this.mediaJobs = queue;
+  }
+
+  /**
+   * The record's media jobs (redaction, transcription), for staff. Only the
+   * state and counters: `lastError` can carry paths and stays in the inbox.
+   * Null when the queue is not available.
+   */
+  async getMediaJobStates(recordId: string): Promise<Array<{
+    kind: string;
+    state: string;
+    attempts: number;
+    nextRunAt: number;
+    updatedAt: number;
+  }> | null> {
+    if (!this.mediaJobs) return null;
+    const jobs = await this.mediaJobs.list({ recordId });
+    return jobs.map((j) => ({
+      kind: j.kind,
+      state: j.state,
+      attempts: j.attempts,
+      nextRunAt: j.nextRunAt,
+      updatedAt: j.updatedAt,
+    }));
+  }
+
+  /**
+   * Staff Retry for a transcription that ran out of attempts
+   * (needs_attention): a fresh attempt budget, picked up on the next cycle.
+   * Throws 'unavailable' without a queue, 'not retryable' when the job is
+   * not finished/escalated (running or still queued).
+   */
+  async retryTranscription(recordId: string, actor: string): Promise<number> {
+    if (!this.mediaJobs) {
+      throw new Error('Media-job queue unavailable');
+    }
+    const record = await this.recordManager.getRecord(recordId);
+    if (!record) {
+      throw new Error(`Session record not found: ${recordId}`);
+    }
+    const jobs = await this.mediaJobs.list({ recordId });
+    const job = jobs.find((j) => j.kind === 'transcription');
+    if (!job || job.state !== 'needs_attention') {
+      throw new Error(
+        `Transcription for ${recordId} is not retryable (state: ${job?.state ?? 'none'})`
+      );
+    }
+    const n = await this.mediaJobs.rearm(recordId, 'transcription');
+    coreInfo('Transcription retry applied', {
+      operation: 'broadcast-box:transcription:retry',
+      recordId,
+      actor,
+      rearmed: n,
+    });
+    return n;
   }
 
   /**

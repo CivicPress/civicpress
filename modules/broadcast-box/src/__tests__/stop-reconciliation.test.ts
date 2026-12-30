@@ -704,6 +704,22 @@ describe('stop reconciliation (P0 contract section 7)', () => {
       expect((await sessions.getById('s-done'))!.status).toBe('complete');
     });
 
+    it('the upload finalizes while the retried stop waits for its ack → the session stays complete', async () => {
+      await makeSession('s-race');
+      device.capturing = null;
+      const realExecute =
+        commandService.executeCommand.getMockImplementation()!;
+      commandService.executeCommand.mockImplementationOnce(async (req: any) => {
+        // During the round-trip the recording is delivered.
+        await controller.handleSessionComplete('s-race');
+        return realExecute(req);
+      });
+
+      const out = await controller.stopSession('s-race');
+      expect(out.status).toBe('complete');
+      expect((await sessions.getById('s-race'))!.status).toBe('complete');
+    });
+
     it('legacy device: the session is still marked interrupted (failed), as before', async () => {
       tracker.setProtocol(DEVICE, null);
       await makeSession('s-legacy');

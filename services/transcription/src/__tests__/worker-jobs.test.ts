@@ -264,6 +264,81 @@ describe('TranscriptionWorker + media jobs (P1-C)', () => {
     );
   });
 
+  it('fault: ENOSPC on every run, with back-off cycles in between → the "keeps failing" warning still fires after 3', async () => {
+    const gw = new Gateway([session()]);
+    const eng = engine(async () => {
+      throw Object.assign(new Error('ENOSPC: no space left on device'), {
+        code: 'ENOSPC',
+      });
+    });
+    const notifier = { systemError: vi.fn(async () => 1) };
+    let due = true;
+    const make = () => fakeJobs(); // a fresh lease per run
+    let current = make();
+    const port: MediaJobsPort = {
+      claim: vi.fn(async (...args: Parameters<MediaJobsPort['claim']>) => {
+        if (!due) {
+          return {
+            ok: false as const,
+            reason: 'not_due' as const,
+          } as unknown as MediaJobClaimPort;
+        }
+        current = make();
+        return current.port.claim(...args);
+      }),
+      redactionEnabled: () => true,
+    };
+    const w = new TranscriptionWorker({
+      records: gw,
+      engine: eng,
+      logger,
+      notifier,
+      jobs: () => port,
+    });
+    for (let i = 0; i < 3; i++) {
+      due = true;
+      await w.runOnce(); // a run that fails (transient: backs off)
+      due = false;
+      await w.runOnce(); // back-off cycles: nothing runs
+      await w.runOnce();
+    }
+    expect(eng.transcribe).toHaveBeenCalledTimes(3);
+    expect(notifier.systemError).toHaveBeenCalledTimes(1);
+    expect(notifier.systemError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dedupeKey: transcriptionFailingKey('s1'),
+        severity: 'warning',
+      })
+    );
+  });
+
+  it('a success still resets the failure count', async () => {
+    const gw = new Gateway([session()]);
+    let fail = true;
+    const eng = engine(async () => {
+      if (fail) throw new Error('whisper-cli exited 1');
+      return TRANSCRIPT;
+    });
+    const notifier = { systemError: vi.fn(async () => 1) };
+    const w = new TranscriptionWorker({
+      records: gw,
+      engine: eng,
+      logger,
+      notifier,
+      jobs: () => fakeJobs().port,
+    });
+    await w.runOnce();
+    await w.runOnce();
+    fail = false;
+    await w.runOnce();
+    expect(gw.writes).toBe(1);
+    gw.sessions[0].transcript_status = undefined;
+    fail = true;
+    await w.runOnce();
+    await w.runOnce();
+    expect(notifier.systemError).not.toHaveBeenCalled();
+  });
+
   it('fault: stop mid-transcription → the engine child is killed and the job deferred, not failed', async () => {
     const gw = new Gateway([session()]);
     let rejectRun: ((e: Error) => void) | null = null;

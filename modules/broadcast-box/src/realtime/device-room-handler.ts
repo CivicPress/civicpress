@@ -731,7 +731,8 @@ export class DeviceRoomHandler implements RoomTypeHandler {
       return;
     }
 
-    if (!reply || !this.wantsManifestAck(deviceAuth.deviceId)) return;
+    if (!reply || !this.wantsManifestAck(deviceAuth.deviceId, message?.payload))
+      return;
     const frame = outcome.ok
       ? {
           type: 'session.manifest.ack',
@@ -763,10 +764,23 @@ export class DeviceRoomHandler implements RoomTypeHandler {
     }
   }
 
-  /** The device advertised `protocol.manifest_ack` on this connection. */
-  private wantsManifestAck(deviceId: string): boolean {
+  /**
+   * The device advertised `protocol.manifest_ack` on this connection — or
+   * the frame carries a `digest`, which only a manifest_ack emitter adds
+   * (P1 contract section 5). The flags arrive with the first status/connected
+   * event, but a P1 device resends unacked manifests on connect and on
+   * `server.time`, before that; without the digest check those resends got
+   * no answer and burned the device's WS-send budget toward HTTP fallback.
+   * Legacy firmware never sends `digest` (and ignores unknown frames).
+   */
+  private wantsManifestAck(deviceId: string, payload?: unknown): boolean {
     const flags = this.config.connectionTracker?.getProtocol?.(deviceId);
-    return hasProtocolFlag(flags, 'manifest_ack');
+    if (hasProtocolFlag(flags, 'manifest_ack')) return true;
+    const digest =
+      payload && typeof payload === 'object'
+        ? (payload as { digest?: unknown }).digest
+        : undefined;
+    return typeof digest === 'string' && digest.length > 0;
   }
 }
 

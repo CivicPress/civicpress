@@ -81,7 +81,14 @@ export interface TranscriptionHeartbeat {
 }
 
 /** busy = the heavy slot is taken: stop scanning this cycle. */
-type Outcome = 'written' | 'skipped' | 'failed' | 'busy';
+/**
+ * `waiting`: nothing ran because the job is backing off, waiting for its
+ * redaction or for disk, or was interrupted. Counted as skipped, but it does
+ * not reset the consecutive-failure count (with the queue, every failure is
+ * followed by back-off cycles; resetting there meant the "keeps failing"
+ * warning never fired).
+ */
+type Outcome = 'written' | 'skipped' | 'waiting' | 'failed' | 'busy';
 
 /** Bytes per second of the 16 kHz mono s16 WAV the engine decodes to. */
 const WAV_BYTES_PER_S = 32_000;
@@ -139,7 +146,7 @@ export class TranscriptionWorker {
       const outcome = await this.processSession(session);
       if (outcome === 'busy') break;
       if (outcome === 'written') summary.processed++;
-      else if (outcome === 'skipped') summary.skipped++;
+      else if (outcome === 'skipped' || outcome === 'waiting') summary.skipped++;
       else summary.failed++;
       await this.trackFailure(session.id, outcome);
     }
@@ -194,7 +201,7 @@ export class TranscriptionWorker {
       logger.debug('redaction still pending — transcription waits', {
         id: session.id,
       });
-      return 'skipped';
+      return 'waiting';
     }
 
     let lease: MediaJobLeasePort | null = null;
@@ -229,7 +236,7 @@ export class TranscriptionWorker {
             detail: claim.detail,
           });
         }
-        return 'skipped';
+        return 'waiting';
       }
       lease = claim.lease;
     }
@@ -374,7 +381,7 @@ export class TranscriptionWorker {
     if ((this.stopRequested || lease?.signal.aborted) && !diskAbort) {
       logger.info('transcription interrupted — will resume', { id: recordId });
       await lease?.defer(0, 'interrupted; resumed on the next run');
-      return 'skipped';
+      return 'waiting';
     }
     const cause = diskAbort ? reason : error;
     this.lastError = cause instanceof Error ? cause.message : String(cause);
@@ -409,8 +416,9 @@ export class TranscriptionWorker {
         body:
           `The transcript of this session recording failed ${attempts} ` +
           `times (last error: ${error}) and is no longer retried ` +
-          `automatically. Use Retry on the recording to run it again; the ` +
-          `recording itself is not affected.`,
+          `automatically. Use "Retry transcript" under the session ` +
+          `record's attachments to run it again; the recording itself is ` +
+          `not affected.`,
         data: { recordId, attempts, error, state: 'needs_attention' },
         dedupeKey: transcriptionFailingKey(recordId),
         severity: 'critical',
@@ -427,6 +435,7 @@ export class TranscriptionWorker {
    * resets the count.
    */
   private async trackFailure(recordId: string, outcome: Outcome) {
+    if (outcome === 'waiting') return;
     if (outcome !== 'failed') {
       this.failures.delete(recordId);
       return;
