@@ -1022,3 +1022,15 @@ To fix:
 
 I have not reviewed the rest of the resilience work line by line. I will recheck
 the council transcript when it is back.
+
+## Recheck of the cleaned transcript (2026-12-30, 11:28)
+
+**PASS** on `record-1798574933745`, as `test-clerk`:
+
+- It starts at 10:04 with the first real words; no cue is without a letter or
+  digit. 4,192 cues instead of 4,265.
+- The invented credit is gone. The last cue is at 2:35:20 ("numéro 119.").
+- No three identical cues in a row are left.
+
+Still there, and minor: loops whose wording varies slightly, around 23:06 to
+23:23 and 1:11:45 to 1:12:29. Better sound may help more than more filtering.
