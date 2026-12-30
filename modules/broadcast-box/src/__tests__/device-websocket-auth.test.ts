@@ -183,15 +183,17 @@ describe('device gate', () => {
       expect(device.publicKey).toBeUndefined();
     });
 
-    // Who is admitted is exactly what it was before renewal existed.
+    // Who is admitted is exactly what it was before renewal existed. A
+    // revoked row is refused as TOKEN_REVOKED (final: the device stops); the
+    // other refused statuses keep INVALID_STATUS (P1 contract section 7).
     it.each([
-      ['active', true],
-      ['enrolled', true],
-      ['suspended', false],
-      ['revoked', false],
-      ['decommissioned', false],
-      ['something-else', false],
-    ])('device status %s is admitted: %s', async (status, admitted) => {
+      ['active', true, null],
+      ['enrolled', true, null],
+      ['suspended', false, 'INVALID_STATUS'],
+      ['revoked', false, 'TOKEN_REVOKED'],
+      ['decommissioned', false, 'INVALID_STATUS'],
+      ['something-else', false, 'INVALID_STATUS'],
+    ])('device status %s is admitted: %s', async (status, admitted, code) => {
       deviceManager = makeDeviceManager({ ...row, status });
       const { token } = await mintToken();
 
@@ -207,7 +209,7 @@ describe('device gate', () => {
       } else {
         await expect(attempt).rejects.toMatchObject({
           name: 'DeviceAuthenticationError',
-          code: 'INVALID_STATUS',
+          code,
         });
       }
     });
@@ -221,19 +223,24 @@ describe('device gate', () => {
       ).rejects.toMatchObject({ code: 'DEVICE_NOT_FOUND' });
     });
 
-    it('refuses a forged and an expired token (AUTH_FAILED) without reading the row', async () => {
+    it('refuses a forged (TOKEN_INVALID) and an expired (TOKEN_EXPIRED) token without reading the row', async () => {
       const { token, expiresAt } = await mintToken();
       const [payload, signature] = token.split('.');
       const forged = `${payload}.${signature[0] === 'A' ? 'B' : 'A'}${signature.slice(1)}`;
 
       await expect(
         authenticateDeviceToken(forged, deviceAuth, deviceManager, logger)
-      ).rejects.toMatchObject({ code: 'AUTH_FAILED' });
+      ).rejects.toMatchObject({ code: 'TOKEN_INVALID' });
 
       vi.setSystemTime(new Date(expiresAt.getTime() + 1000));
-      await expect(
-        authenticateDeviceToken(token, deviceAuth, deviceManager, logger)
-      ).rejects.toBeInstanceOf(DeviceAuthenticationError);
+      const expired = authenticateDeviceToken(
+        token,
+        deviceAuth,
+        deviceManager,
+        logger
+      );
+      await expect(expired).rejects.toBeInstanceOf(DeviceAuthenticationError);
+      await expect(expired).rejects.toMatchObject({ code: 'TOKEN_EXPIRED' });
 
       expect(deviceManager.getDeviceByUuid).not.toHaveBeenCalled();
     });

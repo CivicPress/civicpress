@@ -10,7 +10,14 @@
 
 import type { Logger, AuthService, AuthUser } from '@civicpress/core';
 import { coreWarn, coreInfo, coreDebug } from '@civicpress/core';
-import type { DeviceAuthService } from './device-auth.js';
+import {
+  DeviceAuthUnavailableError,
+  type DeviceAuthService,
+  type DeviceTokenPayload,
+  type DeviceTokenRefusal,
+} from './device-auth.js';
+
+export { DeviceAuthUnavailableError };
 import type { DeviceManager } from './device-manager.js';
 
 /** A device that connects with less than this left on its token is warned about. */
@@ -132,26 +139,123 @@ export async function authenticateDeviceToken(
   token: string,
   deviceAuthService: DeviceAuthService,
   deviceManager: DeviceManager,
-  logger: Logger
+  logger: Logger,
+  options: { timeoutMs?: number } = {}
 ): Promise<AuthenticatedDeviceConnection> {
-  // Validate the device token (signature, expiry, type === 'device').
-  const tokenPayload = await deviceAuthService.validateToken(token);
+  // P1 contract section 7: a check that cannot be made (database error,
+  // timeout) is DeviceAuthUnavailableError (503 AUTH_UNAVAILABLE), never a
+  // bad token. The whole check is bounded so a locked database cannot hold
+  // a device's request (or its WebSocket join) open indefinitely.
+  return withAuthTimeout(
+    authenticateDeviceTokenUnbounded(
+      token,
+      deviceAuthService,
+      deviceManager,
+      logger
+    ),
+    options.timeoutMs ?? DEVICE_AUTH_TIMEOUT_MS
+  );
+}
+
+/** How long a device credential check may take before it is "unavailable". */
+export const DEVICE_AUTH_TIMEOUT_MS = 10_000;
+
+function withAuthTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
+  if (!(timeoutMs > 0) || !Number.isFinite(timeoutMs)) return work;
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(
+        new DeviceAuthUnavailableError(
+          `Device credential check did not finish within ${timeoutMs} ms`
+        )
+      );
+    }, timeoutMs);
+    timer.unref?.();
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+}
+
+async function authenticateDeviceTokenUnbounded(
+  token: string,
+  deviceAuthService: DeviceAuthService,
+  deviceManager: DeviceManager,
+  _logger: Logger
+): Promise<AuthenticatedDeviceConnection> {
+  // Validate the device token (signature, expiry, type === 'device', denylist).
+  // checkToken says why a token is refused; a service without it (an older
+  // stub) only says "refused", which is TOKEN_INVALID.
+  let tokenPayload: DeviceTokenPayload | null;
+  let refusal: DeviceTokenRefusal = 'TOKEN_INVALID';
+  if (typeof deviceAuthService.checkToken === 'function') {
+    const result = await deviceAuthService.checkToken(token);
+    tokenPayload = result.ok ? result.payload : null;
+    if (!result.ok) refusal = result.code;
+  } else {
+    tokenPayload = await deviceAuthService.validateToken(token);
+  }
   if (!tokenPayload) {
-    coreWarn('Device authentication failed: invalid token', {
+    coreWarn(`Device authentication failed: ${refusal}`, {
       operation: 'broadcast-box:device-auth:invalid-token',
+      code: refusal,
       tokenLength: token.length,
     });
-    throw new DeviceAuthenticationError('Invalid device token');
+    throw new DeviceAuthenticationError(
+      refusal === 'TOKEN_EXPIRED'
+        ? 'Device token expired'
+        : refusal === 'TOKEN_REVOKED'
+          ? 'Device token revoked'
+          : 'Invalid device token',
+      refusal
+    );
   }
 
-  // Verify the device still exists.
-  const device = await deviceManager.getDeviceByUuid(tokenPayload.deviceUuid);
+  // Verify the device still exists. A lookup that fails is "could not
+  // check", not "no such device".
+  let device: Awaited<ReturnType<DeviceManager['getDeviceByUuid']>>;
+  try {
+    device = await deviceManager.getDeviceByUuid(tokenPayload.deviceUuid);
+  } catch (error) {
+    coreWarn('Device authentication could not load the device', {
+      operation: 'broadcast-box:device-auth:lookup-unavailable',
+      deviceUuid: tokenPayload.deviceUuid,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    throw new DeviceAuthUnavailableError(
+      'Device record could not be read',
+      error
+    );
+  }
   if (!device) {
     coreWarn('Device authentication failed: device not found', {
       operation: 'broadcast-box:device-auth:device-not-found',
       deviceUuid: tokenPayload.deviceUuid,
     });
     throw new DeviceAuthenticationError('Device not found', 'DEVICE_NOT_FOUND');
+  }
+
+  // A revoked device row refuses every token it was given: TOKEN_REVOKED,
+  // so the device stops (revocation is final). Other statuses that may not
+  // connect (suspended, decommissioned) keep INVALID_STATUS: a suspension
+  // can be lifted, so the device keeps retrying.
+  if (device.status === 'revoked') {
+    coreWarn('Device authentication denied: device revoked', {
+      operation: 'broadcast-box:device-auth:device-revoked',
+      deviceUuid: device.deviceUuid,
+      deviceId: device.id,
+    });
+    throw new DeviceAuthenticationError(
+      'Device has been revoked',
+      'TOKEN_REVOKED'
+    );
   }
 
   // Only 'active' and 'enrolled' devices may connect or upload.

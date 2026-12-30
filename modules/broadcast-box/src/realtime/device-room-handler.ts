@@ -30,6 +30,7 @@ import {
   authenticateDeviceConnection,
   authenticateUserObservingDevice,
   DeviceAuthenticationError,
+  DeviceAuthUnavailableError,
   DevicePermissionError,
 } from '../services/device-websocket-auth.js';
 import {
@@ -177,6 +178,38 @@ export class DeviceRoomHandler implements RoomTypeHandler {
         },
       };
     } catch (deviceAuthError: any) {
+      // P1 contract section 7: the credential could not be CHECKED (database
+      // error, timeout). Say so — the device backs off and retries — and do
+      // not fall through to the user path, whose failure would read as a bad
+      // token and send the device dormant.
+      if (deviceAuthError instanceof DeviceAuthUnavailableError) {
+        coreWarn('Device authentication unavailable', {
+          operation: 'broadcast-box:device-handler:device-auth:unavailable',
+          clientId,
+          deviceUuid,
+          error: deviceAuthError.message,
+        });
+        return {
+          success: false,
+          error: 'Device authentication is temporarily unavailable',
+          errorCode: 'AUTH_UNAVAILABLE',
+          retryAfter: deviceAuthError.retryAfterSeconds,
+        };
+      }
+      const deviceCode: string | undefined =
+        deviceAuthError instanceof DeviceAuthenticationError
+          ? deviceAuthError.code
+          : undefined;
+      // An expired or revoked token carried a VALID device signature: it is
+      // a device's token, not a user session, so there is no observer to try.
+      if (deviceCode === 'TOKEN_EXPIRED' || deviceCode === 'TOKEN_REVOKED') {
+        return {
+          success: false,
+          error: deviceAuthError.message,
+          errorCode: deviceCode,
+        };
+      }
+
       // If device authentication fails, try user authentication
       // This allows users to observe device rooms
       if (
@@ -239,10 +272,17 @@ export class DeviceRoomHandler implements RoomTypeHandler {
             userAuthError: userAuthError.message,
           });
 
+          // Neither a device token nor a user session. A token that is not
+          // a valid device token at all is TOKEN_INVALID (the device goes
+          // dormant only on that or TOKEN_REVOKED); the other device refusals
+          // (unknown device, status, UUID mismatch) keep the old answer.
           return {
             success: false,
             error: userAuthError.message || 'Authentication failed',
-            errorCode: userAuthError.code || 'AUTH_FAILED',
+            errorCode:
+              deviceCode === 'TOKEN_INVALID'
+                ? 'TOKEN_INVALID'
+                : userAuthError.code || 'AUTH_FAILED',
           };
         }
       }

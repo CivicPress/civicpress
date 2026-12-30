@@ -16,6 +16,12 @@ export interface AuthResult {
   error?: string;
   errorCode?: string;
   /**
+   * Seconds the client should wait before trying again, for a refusal that
+   * is temporary (e.g. the credential could not be checked). Sent to the
+   * client only by handlers that authenticate the connection themselves.
+   */
+  retryAfter?: number;
+  /**
    * For device connections: device authentication result
    */
   deviceAuth?: {
