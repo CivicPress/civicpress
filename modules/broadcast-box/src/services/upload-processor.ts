@@ -58,6 +58,7 @@ import {
   UploadHttpError,
   IN_PROGRESS_RETRY_AFTER_SECONDS,
   retryableUploadError,
+  classifyError,
 } from './upload-errors.js';
 import { STORAGE_TEMP_SUFFIX } from './temp-sweeper.js';
 // @ts-ignore - @civicpress/storage may not be available in all environments
@@ -94,6 +95,62 @@ interface StagingStorage {
 
 /** Upload-row metadata key of the storage temp file a finalize run writes. */
 const STAGING_META_KEY = 'stagingPart';
+/**
+ * Upload-row metadata key of the storage file id that run commits under. It
+ * is written BEFORE the commit, so a crash between the commit and the row's
+ * `complete` CAS leaves a durable pointer: the next run adopts that copy
+ * (or removes it) instead of storing a second one.
+ */
+const STAGING_FILE_ID_KEY = 'stagingFileId';
+const INTERNAL_META_KEYS = [STAGING_META_KEY, STAGING_FILE_ID_KEY] as const;
+
+/** Retry-After when the storage service refuses a verified recording. */
+export const STORAGE_REFUSED_RETRY_AFTER_SECONDS = 300;
+
+/**
+ * An upload row without its internal bookkeeping (lease owner, link state,
+ * the storage temp path / file id): what a device may see.
+ */
+export function withoutInternals<T extends UploadJob>(upload: T): T {
+  const {
+    leaseOwner: _leaseOwner,
+    linkStatus: _linkStatus,
+    linkAttempts: _linkAttempts,
+    linkNextAt: _linkNextAt,
+    linkError: _linkError,
+    ...rest
+  } = upload;
+  if (
+    rest.metadata &&
+    INTERNAL_META_KEYS.some((k) => k in (rest.metadata as object))
+  ) {
+    const meta: Record<string, unknown> = { ...rest.metadata };
+    for (const k of INTERNAL_META_KEYS) delete meta[k];
+    rest.metadata = Object.keys(meta).length > 0 ? meta : undefined;
+  }
+  return rest as T;
+}
+
+/**
+ * The storage service refused a recording whose hash and size were verified
+ * (no folder, provider missing, folder size limit...). That is a
+ * configuration problem the operator fixes, not a bad upload: the chunks are
+ * kept and the device retries slowly (503 ERR_TRANSIENT, not a 500 and not a
+ * permanent failure). Disk and transient errors keep their own class.
+ */
+function storageRefusal(error: unknown): unknown {
+  if (error instanceof UploadHttpError) return error;
+  if (classifyError(error) !== 'unknown') return error;
+  const message = error instanceof Error ? error.message : String(error);
+  return new UploadHttpError(
+    503,
+    'ERR_TRANSIENT',
+    `Storage refused the recording: ${message}`,
+    STORAGE_REFUSED_RETRY_AFTER_SECONDS,
+    {},
+    error
+  );
+}
 
 /**
  * FA-BB-007: hard cap on a single upload's declared (and actual) size.
@@ -133,6 +190,13 @@ export interface UploadProcessorOptions {
    * (the recording:complete hook links it first). Default 60 s.
    */
   linkGraceMs?: number;
+  /**
+   * P1-G: mark a completed upload `link_status = pending` so the link
+   * reconciler tracks it (default true). False when the reconciler is
+   * switched off: the row then stays untracked like a pre-P1 one, and the
+   * session sweeps keep watching the session.
+   */
+  trackLinks?: boolean;
 }
 
 /** Default {@link UploadProcessorOptions.linkGraceMs}. */
@@ -324,25 +388,107 @@ export class UploadProcessor {
     await fs.rm(file, { force: true }).catch(() => {});
   }
 
-  /** Remember the temp file this run writes (best-effort). */
+  /**
+   * Remember the temp file this run writes and the storage file id it will
+   * commit under. Not best-effort: without this note a crash after the
+   * commit would leave a second, unreferenced full copy, so a failed note
+   * fails the run (retryable; the row write failing usually means a full or
+   * busy database).
+   */
   private async noteStaging(
     upload: UploadJob,
-    relativePartPath: string
+    staged: Pick<StagedUpload, 'relativePartPath' | 'fileId'>
   ): Promise<void> {
-    try {
-      await this.uploadModel.update(upload.id, {
-        metadata: {
-          ...(upload.metadata ?? {}),
-          [STAGING_META_KEY]: relativePartPath,
-        },
-      });
-    } catch (error) {
-      coreWarn('Could not record the finalize temp file on the upload', {
-        operation: 'broadcast-box:upload:staging-note-error',
-        uploadId: upload.id,
-        error,
-      });
+    await this.uploadModel.update(upload.id, {
+      metadata: {
+        ...(upload.metadata ?? {}),
+        [STAGING_META_KEY]: staged.relativePartPath,
+        [STAGING_FILE_ID_KEY]: staged.fileId,
+      },
+    });
+  }
+
+  /**
+   * A previous run may have committed its copy and died before the row's
+   * `complete` CAS (crash, OOM, power loss). Its file id was noted before
+   * the commit:
+   *  - the storage row exists and its file is whole: adopt it (return its
+   *    id): the hash was verified before that commit, so it is the
+   *    recording, and no second copy is written;
+   *  - the storage row exists but its file is missing or the wrong size:
+   *    delete that row (and whatever bytes it has), store afresh;
+   *  - no storage row: a crash between the rename and the row insert leaves
+   *    the renamed file with nothing pointing at it: remove it.
+   * Then the leftover temp file is removed. Only paths inside the local
+   * storage root are touched.
+   */
+  private async resolvePriorRun(upload: UploadJob): Promise<string | null> {
+    const fileId = upload.metadata?.[STAGING_FILE_ID_KEY];
+    const rel = upload.metadata?.[STAGING_META_KEY];
+    const canLookUp =
+      typeof (this.storageService as Partial<CloudUuidStorageService>)
+        ?.getFileById === 'function';
+    if (typeof fileId === 'string' && fileId && canLookUp) {
+      type StoredRow = {
+        id: string;
+        size?: number;
+        provider_path?: string;
+        folder?: string;
+      };
+      let stored: StoredRow | null = null;
+      try {
+        stored = (await this.storageService.getFileById(
+          fileId
+        )) as StoredRow | null;
+      } catch {
+        stored = null;
+      }
+      if (stored) {
+        let whole = false;
+        try {
+          const st = stored.provider_path
+            ? await fs.stat(stored.provider_path)
+            : null;
+          whole =
+            !!st &&
+            st.size === upload.fileSize &&
+            Number(stored.size) === upload.fileSize &&
+            stored.folder === 'recordings_raw';
+        } catch {
+          whole = false;
+        }
+        if (whole) {
+          await this.removeStaleStaging(upload);
+          coreInfo('Finalize adopted the copy a crashed run had stored', {
+            operation: 'broadcast-box:upload:adopted-prior-copy',
+            uploadId: upload.id,
+            storageFileId: fileId,
+          });
+          return fileId;
+        }
+        try {
+          await this.storageService.deleteFile(fileId);
+        } catch (error) {
+          coreWarn('Could not remove a broken copy of a crashed finalize', {
+            operation: 'broadcast-box:upload:prior-copy-delete-error',
+            uploadId: upload.id,
+            storageFileId: fileId,
+            error,
+          });
+        }
+      } else if (typeof rel === 'string' && rel.endsWith(STORAGE_TEMP_SUFFIX)) {
+        // Renamed onto its final name, row never inserted.
+        const root = this.localStorageRoot();
+        const finalRel = rel.slice(0, -STORAGE_TEMP_SUFFIX.length);
+        const finalFile =
+          root && finalRel.includes(fileId)
+            ? resolveInside(root, finalRel)
+            : null;
+        if (finalFile) await fs.rm(finalFile, { force: true }).catch(() => {});
+      }
     }
+    await this.removeStaleStaging(upload);
+    return null;
   }
 
   /**
@@ -831,18 +977,7 @@ export class UploadProcessor {
     const inv = live ? await this.inventory(upload.id, upload.fileSize) : null;
     // Internal bookkeeping (lease owner, link state, the storage temp path)
     // is not part of the wire shape.
-    const {
-      leaseOwner: _leaseOwner,
-      linkStatus: _linkStatus,
-      linkAttempts: _linkAttempts,
-      linkNextAt: _linkNextAt,
-      linkError: _linkError,
-      ...rest
-    } = upload;
-    if (rest.metadata && STAGING_META_KEY in rest.metadata) {
-      const { [STAGING_META_KEY]: _staging, ...meta } = rest.metadata;
-      rest.metadata = Object.keys(meta).length > 0 ? meta : undefined;
-    }
+    const rest = withoutInternals(upload);
     const view: UploadView = {
       ...rest,
       status: upload.status,
@@ -1139,6 +1274,9 @@ export class UploadProcessor {
     const combinedPath = this.fileIn(uploadDir, `.combined-${owner}`);
     let staged: StagedUpload | null = null;
     let storedFileId: string | null = null;
+    // A copy a crashed run committed and this run adopted: never rolled
+    // back by this run (it is the only copy).
+    let adopted = false;
     let markedComplete = false;
 
     const checkLease = () => {
@@ -1146,10 +1284,83 @@ export class UploadProcessor {
     };
 
     try {
-      // A previous run's temp copy (crash, lost lease) goes first: it is a
-      // whole recording's worth of disk.
-      await this.removeStaleStaging(upload);
+      // A previous run's copy (crash, lost lease) goes first: adopted when
+      // it was committed whole, removed otherwise (a whole recording's
+      // worth of disk either way).
+      const prior = await this.resolvePriorRun(upload);
+      if (prior) {
+        storedFileId = prior;
+        adopted = true;
+      } else {
+        storedFileId = await this.combineAndStore(upload, {
+          combinedPath,
+          checkLease,
+          onStaged: (s) => {
+            staged = s;
+          },
+        });
+        staged = null;
+      }
+      await fs.rm(combinedPath, { force: true }).catch(() => {});
+      checkLease();
 
+      const completedAt = this.now();
+      const trackLinks = this.options.trackLinks ?? true;
+      const released = await this.release(uploadId, owner, {
+        status: 'complete',
+        storageLocation: storedFileId,
+        completedAt,
+        progressPercent: 100,
+        error: null,
+        lastErrorCode: null,
+        // P1-G: linked by the recording:complete hook below; the link
+        // reconciler retries from `linkGraceMs` on if that does not happen.
+        ...(trackLinks
+          ? {
+              linkPendingFrom: new Date(
+                completedAt.getTime() +
+                  (this.options.linkGraceMs ?? LINK_GRACE_MS)
+              ),
+            }
+          : {}),
+      });
+      if (!released) throw new LeaseLostError(uploadId);
+      markedComplete = true;
+      return await this.afterComplete(upload, storedFileId);
+    } catch (error) {
+      const pending = staged as StagedUpload | null;
+      throw await this.onFinalizeError(error, {
+        upload,
+        owner,
+        discardScratch: async () => {
+          await fs.rm(combinedPath, { force: true }).catch(() => {});
+          await pending?.abort().catch(() => {});
+        },
+        storedFileId: markedComplete || adopted ? null : storedFileId,
+      });
+    } finally {
+      lease.stop();
+    }
+  }
+
+  /**
+   * Combine + hash the chunks, verify, and store one copy. Returns the
+   * storage file id. `onStaged` hands the caller the staged upload so a
+   * failure can abort it.
+   */
+  private async combineAndStore(
+    upload: UploadJob,
+    ctx: {
+      combinedPath: string;
+      checkLease: () => void;
+      onStaged: (staged: StagedUpload | null) => void;
+    }
+  ): Promise<string> {
+    const uploadId = upload.id;
+    const uploadDir = this.uploadDirFor(uploadId);
+    const { combinedPath, checkLease } = ctx;
+    let staged: StagedUpload | null = null;
+    {
       // D3: the chunks are already on disk; finalize writes one more copy,
       // on the filesystem that copy lands on.
       const staging = this.stagingStorage();
@@ -1183,8 +1394,15 @@ export class UploadProcessor {
         uploaded_by: 'system', // System upload
       };
       if (staging) {
-        staged = await staging.beginLocalStagedUpload(storeRequest);
-        if (staged) await this.noteStaging(upload, staged.relativePartPath);
+        try {
+          staged = await staging.beginLocalStagedUpload(storeRequest);
+        } catch (error) {
+          // Validation / config refusal (or a disk / busy errno).
+          throw storageRefusal(error);
+        }
+        ctx.onStaged(staged);
+        // Durable BEFORE any byte is written or committed.
+        if (staged) await this.noteStaging(upload, staged);
       }
       const target = staged ? staged.partPath : combinedPath;
 
@@ -1233,8 +1451,10 @@ export class UploadProcessor {
         // fsync + rename onto the final name + storage row; on failure it
         // removes what it wrote and throws (the errno survives for the
         // 507 / 503 classification).
+        // commit() cleans up after itself on failure: not aborted again.
         const commit = staged.commit();
         staged = null;
+        ctx.onStaged(null);
         storageResult = await commit;
       } else {
         storageResult = await this.storageService.uploadFileStream({
@@ -1245,31 +1465,23 @@ export class UploadProcessor {
       }
 
       if (!storageResult.success || !storageResult.file) {
-        throw new Error(
-          storageResult.error || 'Failed to store file in storage service'
+        throw storageRefusal(
+          new Error(
+            storageResult.error || 'Failed to store file in storage service'
+          )
         );
       }
-      storedFileId = storageResult.file.id as string;
-      await fs.rm(combinedPath, { force: true }).catch(() => {});
-      checkLease();
+      return storageResult.file.id as string;
+    }
+  }
 
-      const completedAt = this.now();
-      const released = await this.release(uploadId, owner, {
-        status: 'complete',
-        storageLocation: storedFileId,
-        completedAt,
-        progressPercent: 100,
-        error: null,
-        lastErrorCode: null,
-        // P1-G: linked by the recording:complete hook below; the link
-        // reconciler retries from `linkGraceMs` on if that does not happen.
-        linkPendingFrom: new Date(
-          completedAt.getTime() + (this.options.linkGraceMs ?? LINK_GRACE_MS)
-        ),
-      });
-      if (!released) throw new LeaseLostError(uploadId);
-      markedComplete = true;
-
+  /** Everything after the `complete` CAS: cleanup, log, link hook. */
+  private async afterComplete(
+    upload: UploadJob,
+    storedFileId: string
+  ): Promise<string> {
+    const uploadId = upload.id;
+    {
       await this.cleanupUpload(uploadId);
 
       coreInfo('Upload finalized', {
@@ -1306,19 +1518,6 @@ export class UploadProcessor {
       }
 
       return storedFileId;
-    } catch (error) {
-      const pending = staged;
-      throw await this.onFinalizeError(error, {
-        upload,
-        owner,
-        discardScratch: async () => {
-          await fs.rm(combinedPath, { force: true }).catch(() => {});
-          await pending?.abort().catch(() => {});
-        },
-        storedFileId: markedComplete ? null : storedFileId,
-      });
-    } finally {
-      lease.stop();
     }
   }
 
@@ -1348,7 +1547,13 @@ export class UploadProcessor {
     const uploadId = upload.id;
 
     await ctx.discardScratch();
-    if (ctx.storedFileId) {
+    // Never roll back a copy the row already points at: a run that lost its
+    // lease while another run adopted this very copy (resolvePriorRun)
+    // would otherwise delete the only one.
+    const fresh = ctx.storedFileId
+      ? await this.uploadModel.getById(uploadId).catch(() => null)
+      : null;
+    if (ctx.storedFileId && fresh?.storageLocation !== ctx.storedFileId) {
       try {
         await this.storageService.deleteFile(ctx.storedFileId);
       } catch (rollbackError) {
@@ -1440,9 +1645,10 @@ export class UploadProcessor {
         .catch(() => null);
     }
 
-    // The original error object for unclassified errors (500), so its
-    // message and code survive for the caller and the logs.
-    return answer.code === 'ERR_INTERNAL' ? error : answer;
+    // Always the typed answer: a plain Error would be re-mapped by the route
+    // from its message ('... not found' -> 404 'upload not found'). The
+    // original error stays on `cause` for the logs.
+    return answer;
   }
 
   /**
@@ -1600,7 +1806,11 @@ export class UploadProcessor {
     limit?: number;
     offset?: number;
   }): Promise<UploadJob[]> {
-    return this.uploadModel.list(filters);
+    // The same wire shape as GET /:id: no lease owner, link state or
+    // storage temp path.
+    return (await this.uploadModel.list(filters)).map((u) =>
+      withoutInternals(u)
+    );
   }
 
   /**

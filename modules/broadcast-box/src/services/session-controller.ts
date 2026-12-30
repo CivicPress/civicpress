@@ -1236,16 +1236,19 @@ export class SessionController {
   }
 
   /**
-   * True when an upload of this session is stored (`complete`): the
-   * recording arrived, and the session is `stopping` only until the link
-   * reconciler (P1-G) has linked it. Unknown counts as false.
+   * True when an upload of this session is stored (`complete`) AND the link
+   * reconciler (P1-G) is tracking its link (`link_status = 'pending'`): the
+   * session is `stopping` only until that retry links it, and the
+   * reconciler alerts on repeated failure itself. An untracked row (pre-P1,
+   * or the reconciler switched off) or a permanently failed link is NOT
+   * skipped, so the sweeps still alert. Unknown counts as false.
    */
   private async hasStoredRecording(sessionId: string): Promise<boolean> {
     try {
       const rows = await this.db
         .getAdapter()
         .query(
-          `SELECT 1 AS found FROM broadcast_uploads WHERE session_id = ? AND status = 'complete' LIMIT 1`,
+          `SELECT 1 AS found FROM broadcast_uploads WHERE session_id = ? AND status = 'complete' AND link_status = 'pending' LIMIT 1`,
           [sessionId]
         );
       return Array.isArray(rows) && rows.length > 0;

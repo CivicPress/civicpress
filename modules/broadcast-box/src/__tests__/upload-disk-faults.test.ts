@@ -130,8 +130,14 @@ async function applyMigration(db: DatabaseService, file: string) {
 class StorageDb {
   files = new Map<string, any>();
   failInsert: Error | null = null;
+  /** Never resolves (a process killed mid-insert); called when reached. */
+  hangInsert: (() => void) | null = null;
   async createStorageFile(f: any) {
     if (this.failInsert) throw this.failInsert;
+    if (this.hangInsert) {
+      this.hangInsert();
+      return new Promise(() => {});
+    }
     this.files.set(f.id, f);
   }
   async getStorageFileById(id: string) {
@@ -610,6 +616,164 @@ describe('P1-B disk-efficient finalize + admission (real storage)', () => {
       expect(storedRecordings()).toHaveLength(1);
       expect(tempFiles()).toEqual([]);
       expect((await row(id)).status).toBe('complete');
+    });
+
+    /** Expire the (dead) run's lease, as 15 min passing would. */
+    const expireLease = (id: string) =>
+      db
+        .getAdapter()
+        .execute(`UPDATE broadcast_uploads SET lease_until = ? WHERE id = ?`, [
+          new Date(Date.now() - 60_000).toISOString(),
+          id,
+        ]);
+
+    it('killed after the commit, before the complete CAS: recovery adopts the stored copy (no second copy)', async () => {
+      const id = await createAndSend();
+      // The "process" that dies: its closing CAS never happens.
+      const dead = make({ leaseRenewMs: 1e9 });
+      let reached!: () => void;
+      const atRelease = new Promise<void>((r) => (reached = r));
+      vi.spyOn(dead as any, 'release').mockImplementation(() => {
+        reached();
+        return new Promise(() => {});
+      });
+      void dead.finalizeUpload(id, DEVICE).catch(() => {});
+      await atRelease;
+
+      // Committed: renamed onto its final name and its storage row inserted.
+      expect(storedRecordings()).toHaveLength(1);
+      expect(storageDb.files.size).toBe(1);
+      const [firstId] = [...storageDb.files.keys()];
+      const before = await row(id);
+      expect(before.status).toBe('processing');
+      expect(JSON.parse(before.metadata).stagingFileId).toBe(firstId);
+
+      await expireLease(id);
+      faults.opened = [];
+      const streamed = vi.spyOn(storage, 'uploadFileStream');
+      expect(await processor.recoverExpiredFinalizes()).toEqual([id]);
+
+      // One copy, one storage row, the row points at the first copy, and
+      // nothing was combined again.
+      expect(storedRecordings()).toHaveLength(1);
+      expect(storageDb.files.size).toBe(1);
+      expect(tempFiles()).toEqual([]);
+      expect(faults.opened.filter((p) => p.endsWith(PART_SUFFIX))).toEqual([]);
+      expect(streamed).not.toHaveBeenCalled();
+      const after = await row(id);
+      expect(after.status).toBe('complete');
+      expect(after.storage_location).toBe(firstId);
+      expect(after.link_status).toBe('pending');
+      expect(readFileSync(join(storageRoot, storedRecordings()[0]))).toEqual(
+        data
+      );
+      expect(existsSync(uploadDirOf(id))).toBe(false);
+      expect(hooks.emit).toHaveBeenCalledWith(
+        'broadcast-box:recording:complete',
+        expect.objectContaining({ uploadId: id, storageFileId: firstId })
+      );
+      dead.stop();
+    });
+
+    it('killed after the rename, before the storage row insert: recovery removes the unreferenced file and stores one copy', async () => {
+      const id = await createAndSend();
+      const dead = make({ leaseRenewMs: 1e9 });
+      let reached!: () => void;
+      const atInsert = new Promise<void>((r) => (reached = r));
+      storageDb.hangInsert = () => reached();
+      void dead.finalizeUpload(id, DEVICE).catch(() => {});
+      await atInsert;
+      storageDb.hangInsert = null;
+
+      // Renamed, no row: a full copy nothing points at.
+      expect(storedRecordings()).toHaveLength(1);
+      const orphan = storedRecordings()[0];
+      expect(storageDb.files.size).toBe(0);
+
+      await expireLease(id);
+      expect(await processor.recoverExpiredFinalizes()).toEqual([id]);
+
+      expect(existsSync(join(storageRoot, orphan))).toBe(false);
+      expect(storedRecordings()).toHaveLength(1);
+      expect(storageDb.files.size).toBe(1);
+      expect(tempFiles()).toEqual([]);
+      const after = await row(id);
+      expect(after.status).toBe('complete');
+      expect(storageDb.files.has(after.storage_location)).toBe(true);
+      expect(readFileSync(join(storageRoot, storedRecordings()[0]))).toEqual(
+        data
+      );
+      dead.stop();
+    });
+
+    it('a recorded copy whose file is not whole is dropped (row and bytes) and stored afresh', async () => {
+      const id = await createAndSend();
+      const dead = make({ leaseRenewMs: 1e9 });
+      let reached!: () => void;
+      const atRelease = new Promise<void>((r) => (reached = r));
+      vi.spyOn(dead as any, 'release').mockImplementation(() => {
+        reached();
+        return new Promise(() => {});
+      });
+      void dead.finalizeUpload(id, DEVICE).catch(() => {});
+      await atRelease;
+      const [firstId] = [...storageDb.files.keys()];
+      // Damaged afterwards (truncated).
+      writeFileSync(join(storageRoot, storedRecordings()[0]), 'short');
+
+      await expireLease(id);
+      expect(await processor.recoverExpiredFinalizes()).toEqual([id]);
+      expect(storageDb.files.has(firstId)).toBe(false);
+      expect(storageDb.files.size).toBe(1);
+      expect(storedRecordings()).toHaveLength(1);
+      expect(readFileSync(join(storageRoot, storedRecordings()[0]))).toEqual(
+        data
+      );
+      const after = await row(id);
+      expect(after.status).toBe('complete');
+      expect(after.storage_location).not.toBe(firstId);
+      dead.stop();
+    });
+
+    it('a failed staging note fails the run (retryable) before any byte is written', async () => {
+      const id = await createAndSend();
+      const model = (processor as any).uploadModel;
+      const realUpdate = model.update.bind(model);
+      const spy = vi
+        .spyOn(model, 'update')
+        .mockImplementation(async (rid: any, patch: any) => {
+          if (patch?.metadata?.stagingFileId) {
+            throw Object.assign(new Error('SQLITE_BUSY: database is locked'), {
+              code: 'SQLITE_BUSY',
+            });
+          }
+          return realUpdate(rid, patch);
+        });
+      const err = await processor.finalizeUpload(id, DEVICE).catch((e) => e);
+      expect(err?.httpStatus).toBe(503);
+      expect(err?.code).toBe('ERR_TRANSIENT');
+      expect(faults.opened.some((p) => p.endsWith(PART_SUFFIX))).toBe(false);
+      await expectRetryable(id, 'ERR_TRANSIENT');
+      spy.mockRestore();
+      await expectRetrySucceeds(id);
+    });
+
+    it('a storage refusal at staging (folder missing) is 503 slow-retry, not 500, chunks kept', async () => {
+      const id = await createAndSend();
+      const spy = vi
+        .spyOn(storage, 'beginLocalStagedUpload')
+        .mockRejectedValueOnce(
+          new Error("Storage folder 'recordings_raw' not found")
+        );
+      const err = await processor.finalizeUpload(id, DEVICE).catch((e) => e);
+      expect(err).toBeInstanceOf(UploadHttpError);
+      expect(err.httpStatus).toBe(503);
+      expect(err.code).toBe('ERR_TRANSIENT');
+      expect(err.retryAfterSeconds).toBe(300);
+      await expectRetryable(id, 'ERR_TRANSIENT');
+      expect(alerts.finalizeFailed).toHaveBeenCalledTimes(1);
+      spy.mockRestore();
+      await expectRetrySucceeds(id);
     });
 
     it('never removes a recorded path outside the storage root or without the temp suffix', async () => {

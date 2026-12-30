@@ -756,8 +756,14 @@ describe('P1-A resumable upload + async finalize (platform)', () => {
       const err = await processor
         .finalizeUpload(upload.id, DEVICE)
         .catch((e) => e);
-      expect(err).not.toBeInstanceOf(UploadHttpError);
+      // Typed (so the route cannot re-map it by its message), original on
+      // `cause`.
+      expect(err).toBeInstanceOf(UploadHttpError);
+      expect(err.httpStatus).toBe(500);
+      expect(err.code).toBe('ERR_INTERNAL');
       expect(err.message).toBe('something odd');
+      expect(err.cause).toBeInstanceOf(Error);
+      expect((err.cause as Error).message).toBe('something odd');
       expect((await processor.getUploadView(upload.id))?.status).toBe(
         'uploading'
       );
@@ -1223,6 +1229,86 @@ describe('P1-A resumable upload + async finalize (platform)', () => {
         code: 'ERR_TRANSIENT',
         retryAfter: 60,
       });
+    });
+
+    it("a storage error mentioning 'not found' after the claim is not answered as 'upload not found'", async () => {
+      const { upload } = await (await create()).json();
+      for (let i = 0; i < parts.length; i++)
+        await chunk(upload.id, i, parts[i]);
+      // An unexpected throw from storage whose text happens to say 'not found'.
+      storage.failNext = new Error("Active provider 'x' not found");
+      const r = await finalize(upload.id);
+      expect(r.status).toBe(500);
+      expect((await r.json()).error.code).toBe('ERR_INTERNAL');
+      // The upload exists and keeps its chunks.
+      const g = await (await fetch(`${base}/${upload.id}`)).json();
+      expect(g.upload.status).toBe('uploading');
+      expect(g.upload.receivedChunks).toHaveLength(parts.length);
+    });
+
+    it('a storage refusal of a verified recording is 503 ERR_TRANSIENT (slow retry), chunks kept', async () => {
+      const { upload } = await (await create()).json();
+      for (let i = 0; i < parts.length; i++)
+        await chunk(upload.id, i, parts[i]);
+      const real = storage.uploadFileStream.bind(storage);
+      storage.uploadFileStream = (async (opts: any) => {
+        for await (const _ of opts.stream) void _;
+        return {
+          success: false,
+          error: "Storage folder 'recordings_raw' not found",
+        };
+      }) as any;
+      const r = await finalize(upload.id);
+      expect(r.status).toBe(503);
+      expect(r.headers.get('retry-after')).toBe('300');
+      const body = await r.json();
+      expect(body.error).toMatchObject({
+        code: 'ERR_TRANSIENT',
+        retryAfter: 300,
+      });
+      expect(body.error.message).toMatch(/Storage refused the recording/);
+      const g = await (await fetch(`${base}/${upload.id}`)).json();
+      expect(g.upload.status).toBe('uploading');
+      expect(g.upload.lastError.code).toBe('ERR_TRANSIENT');
+      expect(g.upload.receivedChunks).toHaveLength(parts.length);
+
+      // Operator fixed the storage: the retry completes with no re-send.
+      storage.uploadFileStream = real as any;
+      const ok = await finalize(upload.id);
+      expect(ok.status).toBe(200);
+    });
+
+    it('GET /uploads (list) has the same internal fields stripped as GET /:id', async () => {
+      const { upload } = await (await create()).json();
+      await db
+        .getAdapter()
+        .execute(
+          `UPDATE broadcast_uploads SET lease_owner = 'run-x', link_status = 'pending', link_attempts = 2, link_error = 'e', metadata = ? WHERE id = ?`,
+          [
+            JSON.stringify({
+              recovered: true,
+              stagingPart: 'recordings_raw/a.mp4.civicpress-tmp',
+              stagingFileId: 'f-1',
+            }),
+            upload.id,
+          ]
+        );
+      const list = await (await fetch(`${base}?sessionId=${SESSION}`)).json();
+      expect(list.uploads).toHaveLength(1);
+      const row = list.uploads[0];
+      for (const k of [
+        'leaseOwner',
+        'linkStatus',
+        'linkAttempts',
+        'linkNextAt',
+        'linkError',
+      ]) {
+        expect(row).not.toHaveProperty(k);
+      }
+      expect(row.metadata).toEqual({ recovered: true });
+      const one = (await (await fetch(`${base}/${upload.id}`)).json()).upload;
+      expect(one.metadata).toEqual({ recovered: true });
+      expect(one).not.toHaveProperty('leaseOwner');
     });
 
     it('404 unknown upload, 403 another device', async () => {

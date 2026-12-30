@@ -46,7 +46,10 @@ import {
   type AlertNotifier,
 } from './services/operator-alerts.js';
 import { BroadcastBoxWorkflowTriggers } from './workflows/triggers.js';
-import { RecordingLinkReconciler } from './services/link-reconciler.js';
+import {
+  RecordingLinkReconciler,
+  linkReconcileEnabled,
+} from './services/link-reconciler.js';
 import { BroadcastBoxWorkflowActions } from './workflows/actions.js';
 
 /**
@@ -503,7 +506,9 @@ export async function registerBroadcastBoxServices(
       systemDataDir,
       logger,
       hookSystem,
-      c.resolve<BroadcastBoxAlerts>('broadcastBoxAlerts')
+      c.resolve<BroadcastBoxAlerts>('broadcastBoxAlerts'),
+      // P1-G: track links only when the reconciler that retries them runs.
+      { trackLinks: linkReconcileEnabled() }
     );
 
     // Initialize uploads directory
@@ -720,6 +725,9 @@ export async function registerBroadcastBoxServices(
       logger,
       alerts
     );
+    // Switched off: the hook links the pre-P1 way (alert at once, session
+    // completed) instead of leaving a pending link nothing retries.
+    const reconcile = linkReconcileEnabled();
     const triggers = new BroadcastBoxWorkflowTriggers(
       hookSystem,
       sessionController,
@@ -727,10 +735,10 @@ export async function registerBroadcastBoxServices(
       uploadProcessor,
       logger,
       alerts,
-      linkReconciler
+      reconcile ? linkReconciler : undefined
     );
     triggers.registerTriggers();
-    if (process.env.BROADCAST_BOX_LINK_RECONCILE_ENABLED !== 'false') {
+    if (reconcile) {
       linkReconciler.start();
       container.registerInstance('broadcastBoxLinkReconciler', linkReconciler);
     }

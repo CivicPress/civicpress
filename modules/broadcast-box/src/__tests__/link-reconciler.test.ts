@@ -36,6 +36,7 @@ import {
   linkBackoffMs,
   LINK_BACKOFF_BASE_MS,
   LINK_BACKOFF_CAP_MS,
+  linkReconcileEnabled,
 } from '../services/link-reconciler.js';
 import { BroadcastBoxWorkflowTriggers } from '../workflows/triggers.js';
 
@@ -557,6 +558,101 @@ describe('P1-G link reconciler', () => {
     expect(await dedupeKeys()).not.toContain(
       expect.stringMatching(/stuck-stopping/)
     );
+  });
+
+  describe('reconciler switched off (BROADCAST_BOX_LINK_RECONCILE_ENABLED=false)', () => {
+    it('linkReconcileEnabled reads the switch (default on)', () => {
+      expect(linkReconcileEnabled({})).toBe(true);
+      expect(
+        linkReconcileEnabled({ BROADCAST_BOX_LINK_RECONCILE_ENABLED: 'true' })
+      ).toBe(true);
+      expect(
+        linkReconcileEnabled({ BROADCAST_BOX_LINK_RECONCILE_ENABLED: 'false' })
+      ).toBe(false);
+    });
+
+    /** A processor + triggers wired as broadcast-box-services does when off. */
+    function wiredOff(withHook = true) {
+      const offHooks = new Hooks();
+      const alerts = new BroadcastBoxAlerts(() => notifier);
+      const off = new UploadProcessor(
+        db,
+        new FakeStorage() as any,
+        dir,
+        logger,
+        withHook ? (offHooks as any) : undefined,
+        alerts,
+        { statfs: plentyStatfs, now, trackLinks: false }
+      );
+      new BroadcastBoxWorkflowTriggers(
+        offHooks as any,
+        controller,
+        { getDevice: vi.fn(async () => null) } as any,
+        off,
+        logger,
+        alerts,
+        undefined
+      ).registerTriggers();
+      return off;
+    }
+
+    async function uploadWith(p: UploadProcessor): Promise<string> {
+      await p.initialize();
+      const up = await p.createUpload(
+        {
+          sessionId: SESSION,
+          fileName: 'rec.mp4',
+          fileSize: data.length,
+          fileHash: sha(data),
+          mimeType: 'video/mp4',
+        },
+        DEVICE
+      );
+      await p.processChunk(up.id, data, 0, DEVICE);
+      await p.finalizeUpload(up.id, DEVICE);
+      return up.id;
+    }
+
+    it('a link failure alerts at once and completes the session (pre-P1), the row is untracked', async () => {
+      const off = wiredOff();
+      records.failNext = 1;
+      const id = await uploadWith(off);
+      const row = await uploadRow(id);
+      expect(row.status).toBe('complete');
+      expect(row.link_status).toBeNull(); // nothing will retry it
+      expect(await dedupeKeys()).toContain(linkFailedKey(id));
+      expect(await sessionStatus()).toBe('complete');
+      await off.waitForIdle();
+      off.stop();
+    });
+
+    it('a stored, untracked recording does not suppress the stuck-stopping sweep', async () => {
+      const off = wiredOff(false); // the hook never fires
+      const id = await uploadWith(off);
+      expect((await uploadRow(id)).link_status).toBeNull();
+      expect(await sessionStatus()).toBe('stopping');
+      await sessions.update(SESSION, {
+        stoppedAt: new Date(Date.now() - STUCK_STOPPING_MS - MIN),
+      });
+      expect(await controller.sweepStuckStopping()).toBe(1);
+      await off.waitForIdle();
+      off.stop();
+    });
+  });
+
+  it('a permanently failed link does not suppress the stuck-stopping sweep', async () => {
+    records.failNext = 1000;
+    const id = await uploadRecording();
+    await db
+      .getAdapter()
+      .execute(
+        `UPDATE broadcast_uploads SET link_status = 'failed' WHERE id = ?`,
+        [id]
+      );
+    await sessions.update(SESSION, {
+      stoppedAt: new Date(Date.now() - STUCK_STOPPING_MS - MIN),
+    });
+    expect(await controller.sweepStuckStopping()).toBe(1);
   });
 
   it('linkBackoffMs doubles from the base and is capped', () => {

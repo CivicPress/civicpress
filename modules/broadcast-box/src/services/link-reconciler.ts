@@ -42,6 +42,18 @@ export const LINK_RECONCILE_INTERVAL_MS = 60_000;
 const LINK_ATTEMPT_HOLD_MS = 5 * 60_000;
 
 /** Backoff after `attempts` failed attempts (1 -> base). */
+/**
+ * Whether the link reconciler runs (P1-G). `BROADCAST_BOX_LINK_RECONCILE_ENABLED=false`
+ * switches it off: completed uploads are then not tracked (link_status stays
+ * NULL), the recording:complete hook links them the pre-P1 way (alert at
+ * once on failure, session completed), and the session sweeps keep watching.
+ */
+export function linkReconcileEnabled(
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  return env.BROADCAST_BOX_LINK_RECONCILE_ENABLED !== 'false';
+}
+
 export function linkBackoffMs(
   attempts: number,
   baseMs = LINK_BACKOFF_BASE_MS,
