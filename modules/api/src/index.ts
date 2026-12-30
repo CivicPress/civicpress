@@ -34,7 +34,11 @@ import { importRouter } from './routes/import.js';
 import { hooksRouter } from './routes/hooks.js';
 import { templatesRouter } from './routes/templates.js';
 import { workflowsRouter } from './routes/workflows.js';
-import { installProcessSafetyNet } from './process-safety.js';
+import {
+  installProcessSafetyNet,
+  installSignalShutdown,
+  shutdownOnce,
+} from './process-safety.js';
 import { createIndexingRouter } from './routes/indexing.js';
 import { createHistoryRouter } from './routes/history.js';
 import { createStatusRouter } from './routes/status.js';
@@ -1017,25 +1021,20 @@ if (isMainModule) {
   // Log-and-survive unhandled rejections; log-and-exit (supervisor restarts)
   // on an uncaught exception. Without this one floating promise killed the
   // whole server. See process-safety.ts.
-  installProcessSafetyNet({ logger, shutdown: () => api.shutdown() });
+  const stop = shutdownOnce(() => api.shutdown());
+  installProcessSafetyNet({ logger, shutdown: stop });
 
   // Graceful shutdown handlers. Clearing the run marker is what tells the next
   // boot this one ended cleanly (P0-E unclean-boot alert); every other way out
-  // (uncaught exception, kill -9, OOM, power cut) leaves it behind.
-  process.on('SIGINT', async () => {
-    logger.info('Received SIGINT, shutting down gracefully...');
-    const marker = api.getRunMarkerPath();
-    await api.shutdown();
-    if (marker) clearRunMarker(marker);
-    process.exit(0);
-  });
-
-  process.on('SIGTERM', async () => {
-    logger.info('Received SIGTERM, shutting down gracefully...');
-    const marker = api.getRunMarkerPath();
-    await api.shutdown();
-    if (marker) clearRunMarker(marker);
-    process.exit(0);
+  // (uncaught exception, failed shutdown, kill -9, OOM, power cut) leaves it
+  // behind. The process always exits, even when shutdown throws or hangs.
+  installSignalShutdown({
+    logger,
+    shutdown: stop,
+    onClean: () => {
+      const marker = api.getRunMarkerPath();
+      if (marker) clearRunMarker(marker);
+    },
   });
 
   api
