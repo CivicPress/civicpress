@@ -15,6 +15,9 @@
  *   bb:unclean-boot                        the API did not shut down cleanly
  *   bb:capture-alert:<sessionId>:<kind>    the device's capture.alert event
  *   bb:session-stuck-stopping:<sessionId>  `stopping` with no device report
+ *   bb:manifest-changed-after-redaction:<recordId>
+ *                                          a different manifest arrived after
+ *                                          the public version was published
  *
  * (`bb:recording-unconfirmed:*` and `bb:recording-needs-attention:*` are
  * raised by RecordingStatusService.)
@@ -40,6 +43,8 @@ export const captureAlertKey = (sessionOrDevice: string, kind: string) =>
   `bb:capture-alert:${sessionOrDevice}:${kind}`;
 export const stuckStoppingKey = (sessionId: string) =>
   `bb:session-stuck-stopping:${sessionId}`;
+export const manifestChangedAfterRedactionKey = (recordId: string) =>
+  `bb:manifest-changed-after-redaction:${recordId}`;
 
 /** The slice of core's OperatorNotifier used here. */
 export interface AlertNotifier {
@@ -183,6 +188,39 @@ export class BroadcastBoxAlerts {
       },
       dedupeKey: redactionEscalatedKey(input.recordId),
       severity: input.reason === 'visibility_unknown' ? 'warning' : 'critical',
+    });
+  }
+  /**
+   * A device sent a DIFFERENT capture block (segments, timing) after the
+   * public recording was already redacted and published (P1 contract
+   * section 5). The new block is stored, but the published file was cut
+   * from the old one and is NOT redone automatically: a person must check
+   * which is right.
+   */
+  manifestChangedAfterRedaction(input: {
+    recordId: string;
+    deviceId?: string;
+    previousDigest?: string | null;
+    digest: string;
+  }): Promise<number | null> {
+    return this.raise({
+      title: `Recording visibility changed after publishing: ${input.recordId}`,
+      body:
+        'The recording device sent a new description of which parts of the ' +
+        'meeting were public after the public version of the recording had ' +
+        'already been produced. The new description was saved, but the ' +
+        'published recording was made from the old one and was not changed. ' +
+        'Check the session record: under its attachments, "Produce the ' +
+        'public version again" re-cuts it from the new description and ' +
+        'replaces the published version.',
+      data: {
+        recordId: input.recordId,
+        deviceId: input.deviceId,
+        previousDigest: input.previousDigest ?? null,
+        digest: input.digest,
+      },
+      dedupeKey: manifestChangedAfterRedactionKey(input.recordId),
+      severity: 'critical',
     });
   }
 }

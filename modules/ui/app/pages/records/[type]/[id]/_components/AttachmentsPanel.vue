@@ -20,9 +20,13 @@ interface Props {
     redaction_status?: string;
     redaction_hold_reason?: string | null;
     redaction_last_error?: string | null;
+    /** Set when the device's segments changed after the public version was made. */
+    manifest_changed_after_redaction_at?: string | null;
   };
   /** The record id, for the staff Retry / Publish controls. */
   recordId?: string;
+  /** The record's transcript_status; empty while it has no transcript. */
+  transcriptStatus?: string | null;
 }
 
 const props = defineProps<Props>();
@@ -112,6 +116,69 @@ const runOverride = async (action: 'retry' | 'publish_public') => {
       t('records.attachments.staff.failed');
   } finally {
     overrideBusy.value = null;
+  }
+};
+
+// P1-D: the device sent different segments after the public version was
+// made. The published file was NOT changed; staff can have it made again
+// (the override Retry; the re-run replaces the published variant).
+const canManageMedia = computed(
+  () => Boolean(props.recordId) && authStore.hasPermission('storage:manage')
+);
+const manifestChanged = computed(
+  () =>
+    canManageMedia.value &&
+    !requeued.value &&
+    props.capture?.redaction_status === 'complete' &&
+    Boolean(props.capture?.manifest_changed_after_redaction_at)
+);
+const reproduceConfirmOpen = ref(false);
+const reproduce = async () => {
+  await runOverride('retry');
+  if (!overrideError.value) reproduceConfirmOpen.value = false;
+};
+
+// P1-C: a transcription that ran out of automatic attempts. Its state lives
+// in the media-job queue, so it is asked for only by staff, only when the
+// recording is published (or redaction is off) and has no transcript yet.
+const transcriptNeedsAttention = ref(false);
+const transcriptBusy = ref(false);
+const transcriptRequeued = ref(false);
+const transcriptError = ref('');
+const shouldCheckTranscript = computed(
+  () =>
+    canManageMedia.value &&
+    Boolean(props.capture?.av_file) &&
+    !props.transcriptStatus &&
+    (props.capture?.redaction_status === 'complete' ||
+      !props.capture?.redaction_status)
+);
+watch(
+  () => [shouldCheckTranscript.value, props.recordId] as const,
+  async ([check, recordId]) => {
+    transcriptNeedsAttention.value = false;
+    if (!check || !recordId) return;
+    const jobs = await bb.getMediaJobs(recordId);
+    transcriptNeedsAttention.value = jobs.some(
+      (j) => j.kind === 'transcription' && j.state === 'needs_attention'
+    );
+  },
+  { immediate: true }
+);
+const retryTranscript = async () => {
+  if (!props.recordId || transcriptBusy.value) return;
+  transcriptBusy.value = true;
+  transcriptError.value = '';
+  try {
+    await bb.retryTranscription(props.recordId);
+    transcriptNeedsAttention.value = false;
+    transcriptRequeued.value = true;
+  } catch (err: unknown) {
+    transcriptError.value =
+      (err as { message?: string })?.message ||
+      t('records.attachments.staff.failed');
+  } finally {
+    transcriptBusy.value = false;
   }
 };
 
@@ -221,6 +288,91 @@ function toMediaFile(file: AttachedFile) {
           </p>
         </div>
       </div>
+    </div>
+
+    <div
+      v-if="manifestChanged"
+      class="border rounded-lg p-4 bg-amber-50 border-amber-200 dark:bg-amber-950 dark:border-amber-800 space-y-2 text-sm"
+      data-testid="manifest-changed"
+    >
+      <p class="text-amber-900 dark:text-amber-100">
+        {{ t('records.attachments.staff.manifestChanged') }}
+      </p>
+      <UButton
+        v-if="!reproduceConfirmOpen"
+        size="xs"
+        color="warning"
+        variant="soft"
+        icon="i-lucide-rotate-ccw"
+        data-testid="manifest-reproduce"
+        @click="reproduceConfirmOpen = true"
+      >
+        {{ t('records.attachments.staff.reproduce') }}
+      </UButton>
+      <div v-else class="space-y-2" data-testid="manifest-reproduce-confirm">
+        <p>{{ t('records.attachments.staff.reproduceConfirm') }}</p>
+        <div class="flex gap-2">
+          <UButton
+            size="xs"
+            color="warning"
+            :loading="overrideBusy === 'retry'"
+            data-testid="manifest-reproduce-yes"
+            @click="reproduce"
+          >
+            {{ t('records.attachments.staff.reproduceYes') }}
+          </UButton>
+          <UButton
+            size="xs"
+            color="neutral"
+            variant="ghost"
+            @click="reproduceConfirmOpen = false"
+          >
+            {{ t('common.cancel') }}
+          </UButton>
+        </div>
+      </div>
+      <p
+        v-if="overrideError"
+        class="text-red-700 dark:text-red-300"
+        data-testid="manifest-reproduce-error"
+      >
+        {{ overrideError }}
+      </p>
+    </div>
+
+    <div
+      v-if="transcriptNeedsAttention || transcriptRequeued"
+      class="border rounded-lg p-4 bg-amber-50 border-amber-200 dark:bg-amber-950 dark:border-amber-800 space-y-2 text-sm"
+      data-testid="transcript-problem"
+    >
+      <template v-if="transcriptRequeued">
+        <p class="text-amber-900 dark:text-amber-100">
+          {{ t('records.attachments.staff.transcriptRequeued') }}
+        </p>
+      </template>
+      <template v-else>
+        <p class="text-amber-900 dark:text-amber-100">
+          {{ t('records.attachments.staff.transcriptProblem') }}
+        </p>
+        <UButton
+          size="xs"
+          color="primary"
+          variant="soft"
+          icon="i-lucide-rotate-ccw"
+          :loading="transcriptBusy"
+          data-testid="transcript-retry"
+          @click="retryTranscript"
+        >
+          {{ t('records.attachments.staff.retryTranscript') }}
+        </UButton>
+        <p
+          v-if="transcriptError"
+          class="text-red-700 dark:text-red-300"
+          data-testid="transcript-retry-error"
+        >
+          {{ transcriptError }}
+        </p>
+      </template>
     </div>
 
     <div v-if="attachedFiles && attachedFiles.length > 0" class="space-y-4">

@@ -423,13 +423,15 @@ export interface SessionMetadata {
   abandoned?: { at: string; by: string; previousStatus: SessionStatus };
 }
 
-/** Kinds of `capture.alert` (P0 contract section 3). */
+/** Kinds of `capture.alert` (P0 contract section 3, P1 section 8). */
 export type CaptureAlertKind =
   | 'process_exited'
   | 'device_lost'
   | 'disk_low'
   | 'start_failed'
-  | 'recovered';
+  | 'recovered'
+  | 'join_failed'
+  | 'manifest_rejected';
 
 export interface CaptureAlertEntry {
   kind: CaptureAlertKind;

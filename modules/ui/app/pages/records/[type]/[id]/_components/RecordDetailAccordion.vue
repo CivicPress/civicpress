@@ -74,6 +74,10 @@ defineEmits<{
         :attached-files="record.attachedFiles"
         :capture="(record.metadata as any)?.capture ?? (record as any).capture"
         :record-id="record.id"
+        :transcript-status="
+          (record.metadata as any)?.transcript_status ??
+          (record as any).transcript_status
+        "
         @download="(id, name) => $emit('download', id, name)"
       />
 

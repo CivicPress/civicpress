@@ -369,7 +369,14 @@
         "publish": "Publish",
         "publishConfirm": "Publish the whole recording? Only if the whole meeting was public. Any part the device recorded as in camera is still blanked.",
         "publishYes": "Yes, publish",
-        "failed": "The request did not go through."
+        "failed": "The request did not go through.",
+        "manifestChanged": "The device sent a new description of which parts of the meeting were public after this public version was made. It was not changed.",
+        "reproduce": "Produce the public version again",
+        "reproduceConfirm": "Make the public version again from the new description? It replaces the published version.",
+        "reproduceYes": "Yes, make it again",
+        "transcriptProblem": "The transcript of this recording kept failing and is no longer retried automatically.",
+        "retryTranscript": "Retry transcript",
+        "transcriptRequeued": "The transcript will be made again shortly."
       }
     },
     "linkedRecords": {
@@ -915,7 +922,9 @@
           "device_lost": "camera or microphone disconnected",
           "disk_low": "device storage low",
           "start_failed": "recording could not start",
-          "recovered": "recovered after an interruption"
+          "recovered": "recovered after an interruption",
+          "join_failed": "recording parts could not be joined",
+          "manifest_rejected": "visibility refused by CivicPress"
         }
       },
       "redaction": "redaction",

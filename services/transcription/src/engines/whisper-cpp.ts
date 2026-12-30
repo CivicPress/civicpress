@@ -15,11 +15,11 @@
  *   - whisper rejects region subtags: `fr-CA` → must pass `fr`.
  */
 
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, readFile, rm, access, stat } from 'node:fs/promises';
 import { constants as FS } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type {
   AudioRef,
   Logger,
@@ -45,8 +45,20 @@ export interface WhisperCppEngineOptions {
    * whisper as its initial prompt so it spells them the same way each time.
    */
   vocabulary?: string[];
+  /**
+   * Longest one child process (ffmpeg decode, one whisper pass) may run
+   * before it is killed (P1-C). Default 6 h.
+   */
+  timeoutMs?: number;
   logger?: Logger;
 }
+
+/** Default per-process limit: 6 h. */
+export const DEFAULT_PROCESS_TIMEOUT_MS = 6 * 60 * 60 * 1000;
+/** stderr kept per child: the tail only, so a chatty child cannot grow memory. */
+export const MAX_STDERR_BYTES = 16 * 1024;
+/** Grace between SIGTERM and SIGKILL when a child is stopped. */
+const KILL_GRACE_MS = 5_000;
 
 /** The subset of whisper.cpp `-oj` output this adapter consumes. */
 /** Public ranges shorter than this are not transcribed (see transcribe()). */
@@ -158,8 +170,21 @@ export function vocabularyPrompt(terms: string[]): string {
 
 export class WhisperCppEngine implements TranscriptionEngine {
   readonly name = 'whisper-cpp';
+  private readonly children = new Set<ChildProcess>();
+  private aborted = false;
 
   constructor(private readonly opts: WhisperCppEngineOptions) {}
+
+  /** Kill every running child; the pending transcribe() rejects (P1-C). */
+  abort(): void {
+    this.aborted = true;
+    for (const child of this.children) killChild(child);
+  }
+
+  /** Children still running (tests). */
+  get activeChildren(): number {
+    return this.children.size;
+  }
 
   /** Precondition probe: the binary is executable and the model is readable. */
   async available(): Promise<boolean> {
@@ -178,6 +203,7 @@ export class WhisperCppEngine implements TranscriptionEngine {
     publicRanges: TimeRange[] | null;
   }): Promise<TranscriptResult> {
     const lang = toWhisperLanguage(input.language ?? this.opts.language);
+    this.aborted = false;
     const workDir = await mkdtemp(join(tmpdir(), 'whisper-'));
     try {
       // whisper-cli reads 16 kHz mono WAV only — decode the source A/V first.
@@ -307,24 +333,78 @@ export class WhisperCppEngine implements TranscriptionEngine {
     return JSON.parse(raw) as WhisperJson;
   }
 
-  /** Spawn a process; resolve on exit 0, reject with stderr otherwise. */
+  /**
+   * Spawn a process; resolve on exit 0, reject with the stderr tail
+   * otherwise. The child is killed on timeout and on abort(), and only the
+   * last MAX_STDERR_BYTES of its stderr are kept.
+   */
   private exec(command: string, args: string[]): Promise<void> {
+    if (this.aborted) {
+      return Promise.reject(abortError(command));
+    }
+    const timeoutMs = this.opts.timeoutMs ?? DEFAULT_PROCESS_TIMEOUT_MS;
     return new Promise((resolve, reject) => {
       const child = spawn(command, args, { stdio: ['ignore', 'ignore', 'pipe'] });
-      let stderr = '';
-      child.stderr?.on('data', (d) => {
-        stderr += String(d);
+      this.children.add(child);
+      let stderr = Buffer.alloc(0);
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        killChild(child);
+      }, timeoutMs);
+      timer.unref?.();
+      child.stderr?.on('data', (d: Buffer) => {
+        stderr = Buffer.concat([stderr, d]);
+        if (stderr.length > MAX_STDERR_BYTES) {
+          stderr = stderr.subarray(stderr.length - MAX_STDERR_BYTES);
+        }
       });
-      child.on('error', reject);
-      child.on('close', (code) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.children.delete(child);
+      };
+      child.on('error', (error) => {
+        done();
+        reject(error);
+      });
+      child.on('close', (code, signal) => {
+        done();
+        const name = basename(command);
+        const tail = stderr.toString('utf-8').trim().slice(-500);
         if (code === 0) resolve();
+        else if (timedOut)
+          reject(
+            Object.assign(
+              new Error(`${name} timed out after ${Math.round(timeoutMs / 1000)}s`),
+              { code: 'ERR_PROCESS_TIMEOUT' }
+            )
+          );
+        else if (this.aborted) reject(abortError(command));
         else
           reject(
             new Error(
-              `whisper-cli exited ${code}: ${stderr.trim().slice(-500)}`
+              `${name} exited ${code ?? signal}: ${tail}`
             )
           );
       });
     });
   }
+}
+
+function abortError(command: string): Error {
+  return Object.assign(new Error(`${basename(command)} stopped`), {
+    code: 'ABORT_ERR',
+  });
+}
+
+/** SIGTERM, then SIGKILL if it is still there after the grace period. */
+function killChild(child: ChildProcess): void {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  child.kill('SIGTERM');
+  const timer = setTimeout(() => {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGKILL');
+    }
+  }, KILL_GRACE_MS);
+  timer.unref?.();
 }

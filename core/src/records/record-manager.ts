@@ -673,6 +673,9 @@ export class RecordManager {
    *        idempotency latches ("don't overwrite a completed redaction").
    * @param options.appendAttachedFile  Appended to `attached_files` (if not
    *        already present by id) in the SAME atomic update.
+   * @param options.removeAttachedFileIds  Evaluated INSIDE the lock against
+   *        the current capture: attachments with these ids are removed in the
+   *        SAME update (a superseded public recording variant).
    * @returns the merged capture that was written, or null when the
    *          precondition declined the write.
    * @throws when the record does not exist or the lock cannot be acquired.
@@ -684,6 +687,9 @@ export class RecordManager {
     options: {
       precondition?: (existingCapture: Record<string, unknown>) => boolean;
       appendAttachedFile?: { id: string } & Record<string, unknown>;
+      removeAttachedFileIds?: (
+        existingCapture: Record<string, unknown>
+      ) => string[];
     } = {}
   ): Promise<Record<string, unknown> | null> {
     const { ResourceLockManager } = await import('../saga/resource-lock.js');
@@ -711,6 +717,9 @@ export class RecordManager {
     options: {
       precondition?: (existingCapture: Record<string, unknown>) => boolean;
       appendAttachedFile?: { id: string } & Record<string, unknown>;
+      removeAttachedFileIds?: (
+        existingCapture: Record<string, unknown>
+      ) => string[];
     }
   ): Promise<Record<string, unknown> | null> {
     const record = await this.getRecord(id);
@@ -733,14 +742,29 @@ export class RecordManager {
     const request: UpdateRecordRequest = {
       metadata: { capture: merged },
     };
+    const removeIds = new Set(
+      (options.removeAttachedFileIds?.(existing) ?? []).filter(
+        (fileId) => fileId !== options.appendAttachedFile?.id
+      )
+    );
+    let attached = record.attachedFiles ?? [];
+    let attachedChanged = false;
+    if (removeIds.size > 0) {
+      const kept = attached.filter((f) => !removeIds.has(f?.id as string));
+      attachedChanged = kept.length !== attached.length;
+      attached = kept;
+    }
     if (options.appendAttachedFile) {
-      const attached = record.attachedFiles ?? [];
       if (!attached.some((f) => f?.id === options.appendAttachedFile!.id)) {
-        request.attachedFiles = [
+        attached = [
           ...attached,
           options.appendAttachedFile,
-        ] as RecordData['attachedFiles'];
+        ] as RecordData['attachedFiles'] & unknown[];
+        attachedChanged = true;
       }
+    }
+    if (attachedChanged) {
+      request.attachedFiles = attached as RecordData['attachedFiles'];
     }
     await this.updateRecord(id, request, user);
     return merged;

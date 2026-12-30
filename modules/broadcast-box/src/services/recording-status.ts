@@ -34,13 +34,20 @@ import type { DeviceProtocolFlags } from './device-connection-tracker.js';
 import { captureAlertKey } from './operator-alerts.js';
 import { withSessionLock } from './session-metadata-lock.js';
 
-/** `capture.alert` kinds (P0 contract section 3); anything else is ignored. */
+/**
+ * `capture.alert` kinds (P0 contract section 3, P1 section 8: `join_failed`
+ * = the crash parts of a recording could not be joined, `manifest_rejected`
+ * = the server refused the device's manifest for good); anything else is
+ * ignored.
+ */
 export const CAPTURE_ALERT_KINDS: readonly CaptureAlertKind[] = [
   'process_exited',
   'device_lost',
   'disk_low',
   'start_failed',
   'recovered',
+  'join_failed',
+  'manifest_rejected',
 ];
 /** Capture alerts kept on a session (newest last). */
 export const MAX_CAPTURE_ALERTS = 20;
@@ -790,6 +797,8 @@ export class RecordingStatusService {
         disk_low: 'Device storage is low',
         start_failed: 'Recording could not start',
         recovered: 'Recording recovered after an interruption',
+        join_failed: 'Recording parts could not be joined',
+        manifest_rejected: 'Recording visibility was refused',
       };
       const hint: Record<CaptureAlertKind, string> = {
         process_exited:
@@ -803,6 +812,13 @@ export class RecordingStatusService {
           'Check the device, its camera and microphone, then start again.',
         recovered:
           'Capture continues in a new part. The recording may have a short gap.',
+        join_failed:
+          'The device keeps the separate parts. Check the recording once it ' +
+          'arrives; parts may be missing from it.',
+        manifest_rejected:
+          'CivicPress refused the description of which parts were public, so ' +
+          'the recording is not published automatically. Check the device ' +
+          '(clock, signing key) and the session record.',
       };
       try {
         await this.deps.notifier.systemError({

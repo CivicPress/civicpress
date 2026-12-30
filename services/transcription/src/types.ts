@@ -126,6 +126,68 @@ export interface TranscriptionEngine {
      */
     publicRanges: TimeRange[] | null;
   }): Promise<TranscriptResult>;
+  /**
+   * Kill whatever child processes a running transcribe() started (P1-C:
+   * worker stop, lost lease, disk past the heavy watermark). The pending
+   * transcribe() rejects. Optional: an in-process engine has nothing to kill.
+   */
+  abort?(): void;
+}
+
+/**
+ * The durable media-job queue as the worker sees it (P1-C). Implemented by
+ * the broadcast-box module (its `broadcast_media_jobs` table) and handed in
+ * by the API wiring; this package does not depend on it.
+ */
+export interface MediaJobLeasePort {
+  /** Aborts on stop, a lost lease, or the disk crossing the heavy watermark. */
+  readonly signal: AbortSignal;
+  /** Why `signal` fired (an error whose code is ERR_INSUFFICIENT_STORAGE for disk). */
+  readonly abortReason?: unknown;
+  succeed(): Promise<void>;
+  /** Back in the queue, no attempt used. */
+  defer(delayMs?: number, lastError?: string | null): Promise<void>;
+  /** Classify + record a failure; `needs_attention` once attempts run out. */
+  fail(error: unknown): Promise<{ state: string; attempts: number }>;
+}
+
+export type MediaJobClaimPort =
+  | { ok: true; lease: MediaJobLeasePort }
+  | {
+      ok: false;
+      reason: 'busy' | 'not_due' | 'needs_attention' | 'done' | 'disk';
+      detail?: string;
+    };
+
+export interface MediaJobsPort {
+  /** Take the ONE global heavy-job slot (shared with redaction) for a job. */
+  claim(
+    kind: 'transcription',
+    recordId: string,
+    subject: string | null,
+    options?: { diskPaths?: string[]; neededBytes?: number }
+  ): Promise<MediaJobClaimPort>;
+  /** Fresh attempt budget for a record's job (finished/escalated → queued). */
+  rearm?(recordId: string, kind?: 'transcription'): Promise<number>;
+  /**
+   * True while a redaction worker runs in this process: transcription then
+   * waits until the record's redaction has left `pending`.
+   */
+  redactionEnabled?(): boolean;
+}
+
+/** A transcript computed but not yet written back (P1-C checkpoint). */
+export interface TranscriptCheckpoint {
+  /** Hash of what it was computed from (A/V file, public ranges, language). */
+  fingerprint: string;
+  transcript: TranscriptResult;
+  savedAt: string;
+}
+
+export interface TranscriptCheckpointStore {
+  load(recordId: string): Promise<TranscriptCheckpoint | null>;
+  save(recordId: string, checkpoint: TranscriptCheckpoint): Promise<void>;
+  clear(recordId: string): Promise<void>;
 }
 
 /**

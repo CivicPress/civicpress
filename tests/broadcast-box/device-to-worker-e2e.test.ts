@@ -203,7 +203,11 @@ describe('device → server → worker (synthetic, real CivicPress)', () => {
           capture: {
             ...(recAfterManifest.metadata?.capture ?? {}),
             av_file: 'av-uuid-1',
-            redaction_status: 'pending',
+            // Seeded as already redacted: since P1-C transcription waits
+            // while the mounted module's redaction worker still has the
+            // record `pending`, and the verified variant (real ffmpeg on
+            // real media) is not what this test covers.
+            redaction_status: 'complete',
           },
         },
       },
@@ -263,5 +267,13 @@ describe('device → server → worker (synthetic, real CivicPress)', () => {
       { start: 0, end: 4 },
       { start: 11, end: 15 },
     ]);
+
+    // P1-C wiring: the job ran through the module's durable queue (migration
+    // 008 applied by the real runner) and released the heavy slot.
+    const jobs = civic.getContainer().resolve('broadcastBoxMediaJobs');
+    await vi.waitFor(async () =>
+      expect((await jobs.get('transcription', id))?.state).toBe('done')
+    );
+    expect(await jobs.slotHolder()).toBeNull();
   });
 });

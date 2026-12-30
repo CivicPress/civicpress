@@ -54,12 +54,28 @@ export type DeviceProtocolFlags = Record<string, number>;
  */
 export interface TrackedSocket {
   close(code?: number, reason?: string): void;
+  /**
+   * Liveness (P1 contract section 9), all optional so stubs and other
+   * transports keep working: `ping` sends a WebSocket ping frame (the device
+   * library answers it with a pong on its own), `terminate` drops the TCP
+   * connection at once (a half-open socket never completes a close
+   * handshake), `on`/`off` subscribe to 'pong'.
+   */
+  ping?(): void;
+  terminate?(): void;
+  on?(event: 'pong', listener: () => void): unknown;
+  off?(event: 'pong', listener: () => void): unknown;
 }
 
 /** Close code sent to a device socket that a newer connection replaced. */
 export const SUPERSEDED_CLOSE_CODE = 4000;
 /** Close code sent to a device socket the stale reaper evicted. */
 export const STALE_CLOSE_CODE = 4008;
+
+/** How often the server pings each device socket (P1 contract section 9). */
+export const LIVENESS_PING_INTERVAL_MS = 30_000;
+/** Pings in a row without a pong before the socket is terminated. */
+export const LIVENESS_MAX_MISSED_PONGS = 2;
 
 export class DeviceConnectionTracker {
   private connections: Map<string, DeviceConnectionState> = new Map();
@@ -72,6 +88,10 @@ export class DeviceConnectionTracker {
   // the first await, so registrations are ordered by when their sockets
   // connected, not by which getDevice() lookup happened to finish first.
   private registerSeq: Map<string, number> = new Map();
+  // clientId -> pings sent since the last pong, and the pong listener to
+  // detach when the connection goes away.
+  private liveness: Map<string, { missed: number; onPong: () => void }> =
+    new Map();
 
   constructor(
     private deviceManager: DeviceManager,
@@ -139,6 +159,7 @@ export class DeviceConnectionTracker {
     this.clientToDevice.set(clientId, deviceId);
     if (socket) {
       this.sockets.set(clientId, socket);
+      this.watchLiveness(clientId, socket);
     }
     if (previous?.clientId && previous.clientId !== clientId) {
       this.closeSuperseded(deviceId, previous.clientId);
@@ -197,7 +218,7 @@ export class DeviceConnectionTracker {
   ): Promise<void> {
     if (clientId) {
       this.clientToDevice.delete(clientId);
-      this.sockets.delete(clientId);
+      this.forgetSocket(clientId);
     }
 
     const connection = this.connections.get(deviceId);
@@ -223,7 +244,7 @@ export class DeviceConnectionTracker {
     this.connections.delete(deviceId);
     if (connection.clientId) {
       this.clientToDevice.delete(connection.clientId);
-      this.sockets.delete(connection.clientId);
+      this.forgetSocket(connection.clientId);
     }
 
     // Log disconnection event
@@ -260,7 +281,7 @@ export class DeviceConnectionTracker {
    */
   private closeSuperseded(deviceId: string, oldClientId: string): void {
     const socket = this.sockets.get(oldClientId);
-    this.sockets.delete(oldClientId);
+    this.forgetSocket(oldClientId);
     coreInfo('Device reconnected; closing the superseded connection', {
       operation: 'broadcast-box:connection:superseded',
       deviceId,
@@ -382,6 +403,11 @@ export class DeviceConnectionTracker {
     const connection = this.connections.get(deviceId);
     if (!connection) return;
     connection.lastMessageAt = new Date();
+    // Any frame from the current socket proves it is alive, like a pong.
+    const live = connection.clientId
+      ? this.liveness.get(connection.clientId)
+      : undefined;
+    if (live) live.missed = 0;
     if (connection.connectionHealth === 'degraded') {
       connection.connectionHealth = 'online';
     }
@@ -440,6 +466,7 @@ export class DeviceConnectionTracker {
 
   private healthMonitorInterval: ReturnType<typeof setInterval> | null = null;
   private staleReaperInterval: ReturnType<typeof setInterval> | null = null;
+  private livenessInterval: ReturnType<typeof setInterval> | null = null;
 
   /**
    * Start BOTH the health monitor and the stale-connection reaper. These were
@@ -450,9 +477,11 @@ export class DeviceConnectionTracker {
   start(
     healthIntervalMs = 15000,
     reapIntervalMs = 60000,
-    staleTimeoutMs = 90000
+    staleTimeoutMs = 90000,
+    pingIntervalMs = LIVENESS_PING_INTERVAL_MS
   ): void {
     this.startHealthMonitor(healthIntervalMs);
+    this.startLiveness(pingIntervalMs);
     this.stopStaleReaper();
     this.staleReaperInterval = setInterval(() => {
       void this.cleanupStaleConnections(staleTimeoutMs).catch((error) => {
@@ -464,10 +493,125 @@ export class DeviceConnectionTracker {
     }, reapIntervalMs);
   }
 
-  /** Stop both periodic tasks. */
+  /** Stop the periodic tasks. */
   stop(): void {
     this.stopHealthMonitor();
     this.stopStaleReaper();
+    this.stopLiveness();
+  }
+
+  /**
+   * Ping every tracked device socket each `intervalMs` (P1 contract section
+   * 9). A half-open TCP connection (a link that died without a FIN: a
+   * pulled cable, a NAT that forgot the flow) never errors on the server
+   * side; without this the device stayed "connected" and uncommandable
+   * until the stale reaper noticed its silence.
+   */
+  startLiveness(intervalMs: number = LIVENESS_PING_INTERVAL_MS): void {
+    this.stopLiveness();
+    if (!(intervalMs > 0)) return;
+    this.livenessInterval = setInterval(() => {
+      this.sweepLiveness();
+    }, intervalMs);
+  }
+
+  stopLiveness(): void {
+    if (this.livenessInterval) {
+      clearInterval(this.livenessInterval);
+      this.livenessInterval = null;
+    }
+  }
+
+  /**
+   * One liveness round: a socket that has not answered the last
+   * LIVENESS_MAX_MISSED_PONGS pings is terminated and its entry removed
+   * (compare-and-delete on its clientId); every other socket is pinged.
+   * Returns the device ids whose socket was terminated.
+   */
+  sweepLiveness(maxMissed: number = LIVENESS_MAX_MISSED_PONGS): string[] {
+    const terminated: string[] = [];
+    for (const [deviceId, connection] of this.connections.entries()) {
+      const clientId = connection.clientId;
+      if (!clientId) continue;
+      const socket = this.sockets.get(clientId);
+      const live = this.liveness.get(clientId);
+      if (!socket || !live || typeof socket.ping !== 'function') continue;
+
+      if (live.missed >= maxMissed) {
+        terminated.push(deviceId);
+        coreWarn('Device socket did not answer pings; terminating it', {
+          operation: 'broadcast-box:connection:liveness-terminated',
+          deviceId,
+          clientId,
+          missedPongs: live.missed,
+        });
+        this.terminateSocket(socket);
+        // The socket's close event unregisters it too; this one covers a
+        // transport that never emits it. Both are compare-and-delete.
+        void this.unregisterConnection(deviceId, clientId).catch((error) => {
+          coreWarn('Failed to record a terminated device connection', {
+            operation: 'broadcast-box:connection:liveness-unregister-failed',
+            deviceId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+        continue;
+      }
+
+      live.missed += 1;
+      try {
+        socket.ping();
+      } catch {
+        // A socket that cannot even send a ping is gone: the next round
+        // terminates it (missed keeps counting).
+      }
+    }
+    return terminated;
+  }
+
+  /** Track pongs for a socket that can be pinged. */
+  private watchLiveness(clientId: string, socket: TrackedSocket): void {
+    if (typeof socket.ping !== 'function') return;
+    const entry = {
+      missed: 0,
+      onPong: () => {
+        entry.missed = 0;
+      },
+    };
+    this.liveness.set(clientId, entry);
+    try {
+      socket.on?.('pong', entry.onPong);
+    } catch {
+      // a transport without events: messages still reset the count
+    }
+  }
+
+  /** Drop a socket and its pong listener. */
+  private forgetSocket(clientId: string): void {
+    const socket = this.sockets.get(clientId);
+    const live = this.liveness.get(clientId);
+    if (socket && live) {
+      try {
+        socket.off?.('pong', live.onPong);
+      } catch {
+        // nothing to detach
+      }
+    }
+    this.liveness.delete(clientId);
+    this.sockets.delete(clientId);
+  }
+
+  /** Drop the connection now; close() when the transport cannot terminate. */
+  private terminateSocket(socket: TrackedSocket, code = STALE_CLOSE_CODE): void {
+    try {
+      if (typeof socket.terminate === 'function') {
+        socket.terminate();
+      } else {
+        socket.close(code, 'stale');
+      }
+    } catch {
+      // already closed
+    }
   }
 
   private stopStaleReaper(): void {
@@ -515,6 +659,10 @@ export class DeviceConnectionTracker {
   async cleanupStaleConnections(timeoutMs: number = 90 * 1000): Promise<void> {
     const now = Date.now();
     const staleDevices: string[] = [];
+    // The clientId that went stale, taken at scan time: an eviction below
+    // awaits a DB write, and a device that reconnects meanwhile has a NEW
+    // clientId whose connection is not stale and must be left alone.
+    const staleClient = new Map<string, string | undefined>();
 
     for (const [deviceId, connection] of this.connections.entries()) {
       const lastActivity = connection.lastMessageAt ?? connection.lastHeartbeat;
@@ -525,10 +673,17 @@ export class DeviceConnectionTracker {
       const timeSinceActivity = now - lastActivity.getTime();
       if (timeSinceActivity > timeoutMs) {
         staleDevices.push(deviceId);
+        staleClient.set(deviceId, connection.clientId);
       }
     }
 
     for (const deviceId of staleDevices) {
+      const scannedClientId = staleClient.get(deviceId);
+      if (this.connections.get(deviceId)?.clientId !== scannedClientId) {
+        // Reconnected since the scan: the stale socket was already closed as
+        // superseded, and the new connection is fresh.
+        continue;
+      }
       // Evicting only the entry left a still-open socket that could never be
       // commanded again (only a NEW connection re-registers). Close it so the
       // device reconnects and registers afresh.
@@ -539,7 +694,10 @@ export class DeviceConnectionTracker {
       const clientId = this.connections.get(deviceId)?.clientId;
       const socket = clientId ? this.sockets.get(clientId) : undefined;
       try {
-        await this.unregisterConnection(deviceId);
+        // Compare-and-delete: the device may have reconnected while an
+        // earlier eviction in this sweep awaited its DB write; only the
+        // connection that went stale is removed.
+        await this.unregisterConnection(deviceId, clientId);
       } catch (error) {
         coreWarn('Failed to record stale device disconnect', {
           operation: 'broadcast-box:connection:stale-unregister-failed',
@@ -548,10 +706,18 @@ export class DeviceConnectionTracker {
         });
       } finally {
         if (socket) {
+          // Close with the stale code (a live but silent device learns why),
+          // then terminate: a half-open socket never answers the close
+          // handshake and would otherwise linger until the ws close timeout.
           try {
             socket.close(STALE_CLOSE_CODE, 'stale');
           } catch {
             // already closing — nothing to do
+          }
+          try {
+            socket.terminate?.();
+          } catch {
+            // already gone
           }
         }
       }

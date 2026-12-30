@@ -35,6 +35,12 @@ import {
 } from '@civicpress/transcription';
 import type { MediaProcessor, MediaProbe } from './redaction-ffmpeg.js';
 import type { BroadcastBoxAlerts } from './operator-alerts.js';
+import {
+  classifyJobError,
+  type MediaJobLease,
+  type MediaJobQueue,
+} from './media-jobs.js';
+import { InsufficientStorageError } from '../utils/disk-admission.js';
 
 /** Verification thresholds (design: black ≈ luma 16, silence ≈ -91 dB). */
 const MAX_BLACK_LUMA = 48;
@@ -164,6 +170,10 @@ export interface RedactionRecordStore {
     options?: {
       precondition?: (existingCapture: Record<string, unknown>) => boolean;
       appendAttachedFile?: { id: string } & Record<string, unknown>;
+      /** Optional on older stores: a superseded variant then stays attached. */
+      removeAttachedFileIds?: (
+        existingCapture: Record<string, unknown>
+      ) => string[];
     }
   ): Promise<Record<string, unknown> | null>;
 }
@@ -176,6 +186,11 @@ export interface RedactionBlobStore {
     provider_path: string;
     original_name: string;
   } | null>;
+  /**
+   * Remove a published file whose record write-back failed (P1-C). Optional:
+   * without it the orphan is only logged (the orphan report still finds it).
+   */
+  deleteFile?(id: string, userId?: string): Promise<boolean>;
   uploadFileStream(request: {
     stream: NodeJS.ReadableStream;
     filename: string;
@@ -210,6 +225,13 @@ export interface RedactionWorkerOptions {
   maxAttempts?: number;
   /** Operator inbox (P0-E): told once per escalation. */
   alerts?: Pick<BroadcastBoxAlerts, 'redactionEscalated'>;
+  /**
+   * Durable media-job queue (P1-C): the global heavy-job slot shared with
+   * transcription, the lease, transient back-off and the publish intent.
+   * Optional: without it the worker runs as before (no slot, no back-off
+   * persistence), but transient errors still never use up attempts.
+   */
+  jobs?: Pick<MediaJobQueue, 'get' | 'claim' | 'rearm'>;
 }
 
 /** Liveness of the worker loop, for /health/detailed (P0-E). */
@@ -237,6 +259,13 @@ export interface RedactionRunSummary {
 }
 
 const SYSTEM_USER = { id: 1, username: 'system', role: 'admin' };
+
+type RawFile = NonNullable<
+  Awaited<ReturnType<RedactionBlobStore['getFileById']>>
+>;
+
+/** busy = the heavy slot is taken (stop the scan); deferred = not now. */
+type JobOutcome = 'published' | 'held' | 'failed' | 'busy' | 'deferred';
 
 /**
  * Capture states that can never become work for this worker again.
@@ -376,33 +405,23 @@ export class RedactionWorker {
       const capture = field<SessionCapture>(record, 'capture');
       if (!capture?.av_file || capture.redaction_status !== 'pending') continue;
 
+      let outcome: JobOutcome;
       try {
-        this.failureReason = null;
-        const outcome = await this.processSession(id, capture);
-        if (outcome === 'published') summary.published++;
-        else if (outcome === 'held') summary.held++;
-        else {
-          summary.failed++;
-          await this.recordFailure(
-            id,
-            capture,
-            this.failureReason ?? 'redaction failed'
-          ).catch(() => {});
-        }
+        outcome = await this.runJob(id, capture);
       } catch (error) {
-        summary.failed++;
-        logger.error('redaction failed — will retry next cycle', {
-          operation: 'broadcast-box:redaction:session-error',
+        // The queue itself failed (DB): leave the session for the next cycle.
+        logger.error('redaction: job bookkeeping failed — will retry', {
+          operation: 'broadcast-box:redaction:job-error',
           recordId: id,
           error: error instanceof Error ? error.message : String(error),
         });
-        await this.recordFailure(
-          id,
-          capture,
-          publicRedactionError(error),
-          clipError(error)
-        ).catch(() => {});
+        summary.failed++;
+        continue;
       }
+      if (outcome === 'busy') break; // the heavy slot is taken: next cycle
+      if (outcome === 'published') summary.published++;
+      else if (outcome === 'held') summary.held++;
+      else if (outcome === 'failed') summary.failed++;
     }
 
     if (summary.published + summary.held + summary.failed > 0) {
@@ -458,13 +477,268 @@ export class RedactionWorker {
     return ids;
   }
 
-  private async processSession(
+  /**
+   * One session through the job queue: claim the heavy slot (P1-C), run,
+   * then settle the job by outcome and error class.
+   */
+  private async runJob(
     recordId: string,
     capture: SessionCapture
-  ): Promise<'published' | 'held' | 'failed'> {
-    const { storage, media, logger } = this.opts;
+  ): Promise<JobOutcome> {
+    const { storage, media, logger, jobs } = this.opts;
 
-    const rawFile = await storage.getFileById(capture.av_file!);
+    let rawFile: RawFile | null = null;
+    try {
+      rawFile = await storage.getFileById(capture.av_file!);
+    } catch (error) {
+      rawFile = null;
+      this.failureReason = null;
+      if (classifyJobError(error) === 'transient') {
+        // A busy storage DB: come back later without spending an attempt.
+        return 'deferred';
+      }
+    }
+    let rawSize = 0;
+    if (rawFile) {
+      rawSize = await fs
+        .stat(rawFile.provider_path)
+        .then((s) => s.size)
+        .catch(() => 0);
+    }
+
+    let lease: MediaJobLease | null = null;
+    if (jobs) {
+      // The capture is the source of truth for redaction: `pending` on a job
+      // that finished or escalated means someone re-queued it (operator
+      // Retry / Publish). Start it over, and give the record's transcription
+      // a fresh budget with it (the operator has one Retry per record).
+      const existing = await jobs.get('redaction', recordId);
+      if (
+        existing &&
+        existing.subject === capture.av_file &&
+        (existing.state === 'done' || existing.state === 'needs_attention')
+      ) {
+        await jobs.rearm(recordId);
+      }
+      const claim = await jobs.claim('redaction', recordId, capture.av_file!, {
+        diskPaths: [
+          this.opts.workDir ?? os.tmpdir(),
+          ...(rawFile && path.isAbsolute(rawFile.provider_path)
+            ? [path.dirname(rawFile.provider_path)]
+            : []),
+        ],
+        neededBytes: rawSize,
+      });
+      if (!claim.ok) {
+        if (claim.reason === 'busy') return 'busy';
+        if (claim.reason === 'disk') {
+          logger.warn('redaction: disk past the heavy-job watermark — waiting', {
+            operation: 'broadcast-box:redaction:disk-wait',
+            recordId,
+            detail: claim.detail,
+          });
+          await this.noteTransient(
+            recordId,
+            capture,
+            new InsufficientStorageError(claim.detail ?? 'disk full')
+          );
+        }
+        return 'deferred';
+      }
+      lease = claim.lease;
+    }
+
+    // Stop, a lost lease or the disk crossing 95 % mid-run kills the encode.
+    const onAbort = () => media.abort?.();
+    lease?.signal.addEventListener('abort', onAbort);
+    try {
+      if (lease) await this.cleanUpPublishIntent(recordId, capture, lease);
+      this.failureReason = null;
+      let outcome: 'published' | 'held' | 'failed';
+      try {
+        outcome = await this.processSession(recordId, capture, rawFile, lease);
+      } catch (error) {
+        const interrupted = this.stopRequested || lease?.signal.aborted;
+        const reason = lease?.abortReason;
+        if (interrupted && !(reason instanceof InsufficientStorageError)) {
+          logger.info('redaction interrupted — will resume', {
+            operation: 'broadcast-box:redaction:interrupted',
+            recordId,
+          });
+          await lease?.defer(0, 'interrupted; resumed on the next run');
+          return 'deferred';
+        }
+        const cause = reason instanceof InsufficientStorageError ? reason : error;
+        logger.error('redaction failed — will retry', {
+          operation: 'broadcast-box:redaction:session-error',
+          recordId,
+          error: cause instanceof Error ? cause.message : String(cause),
+        });
+        await this.handleFailure(
+          recordId,
+          capture,
+          cause,
+          lease,
+          publicRedactionError(cause),
+          clipError(cause)
+        );
+        return 'failed';
+      }
+      if (outcome === 'published') {
+        await lease?.succeed();
+      } else if (outcome === 'held') {
+        // Re-checked on the next poll (the hold escalates on its own clock).
+        await lease?.defer(0);
+      } else {
+        const reason = this.failureReason ?? 'redaction failed';
+        await this.handleFailure(
+          recordId,
+          capture,
+          new Error(reason),
+          lease,
+          reason
+        );
+      }
+      return outcome;
+    } finally {
+      lease?.signal.removeEventListener('abort', onAbort);
+      // Never leave a claimed job running: a path that did not settle it
+      // (an unexpected throw above) gives the slot back.
+      await lease?.defer(0).catch(() => {});
+    }
+  }
+
+  /**
+   * Settle a failed run. Transient (disk full, busy, lock timeout) backs off
+   * WITHOUT using an attempt; anything else counts toward the cap (Commit G).
+   * Either way the public-safe reason lands in `redaction_last_error`.
+   */
+  private async handleFailure(
+    recordId: string,
+    capture: SessionCapture,
+    error: unknown,
+    lease: MediaJobLease | null,
+    lastError: string,
+    detail: string = lastError
+  ): Promise<void> {
+    if (classifyJobError(error) === 'transient') {
+      await lease?.fail(error, { errorClass: 'transient' });
+      await this.noteTransient(recordId, capture, error, lastError);
+      return;
+    }
+    const escalated = await this.recordFailure(
+      recordId,
+      capture,
+      lastError,
+      detail
+    ).catch(() => false);
+    if (escalated) await lease?.escalate(error);
+    else await lease?.fail(error, { maxAttempts: Number.POSITIVE_INFINITY });
+  }
+
+  /** Persist why a session is waiting (no attempt used, no status change). */
+  private async noteTransient(
+    recordId: string,
+    capture: SessionCapture,
+    error: unknown,
+    lastError: string = publicRedactionError(error)
+  ): Promise<void> {
+    if ((capture as Record<string, unknown>).redaction_last_error === lastError) {
+      return; // unchanged: no record write (each one is a commit)
+    }
+    await this.opts.records
+      .mergeCapture(
+        recordId,
+        { redaction_last_error: lastError },
+        SYSTEM_USER,
+        { precondition: (c) => c.redaction_status === 'pending' }
+      )
+      .catch(() => null);
+  }
+
+  /**
+   * A publish intent left by an earlier run means it died between publishing
+   * and the write-back (or its clean-up failed). If the record does not point
+   * at that file, the file is an orphan: delete it before publishing again.
+   */
+  private async cleanUpPublishIntent(
+    recordId: string,
+    capture: SessionCapture,
+    lease: MediaJobLease
+  ): Promise<void> {
+    const intent = lease.publishIntent;
+    if (!intent) return;
+    if (intent.fileId && capture.public_file !== intent.fileId) {
+      const removed = await this.deletePublished(recordId, intent.fileId);
+      if (!removed) return; // keep the intent: try again next run
+    }
+    await lease.setPublishIntent(null);
+  }
+
+  /**
+   * Re-read the record after a failed write-back: true when it already points
+   * at `fileId` (capture.public_file or an attachment). A failed re-read
+   * answers false (the caller then keeps the file anyway).
+   */
+  private async recordReferences(
+    recordId: string,
+    fileId: string
+  ): Promise<boolean> {
+    try {
+      const record = await this.opts.records.getRecord(recordId);
+      if (!record) return false;
+      const capture = field<SessionCapture>(record, 'capture');
+      if (capture?.public_file === fileId) return true;
+      const attached = (record.attachedFiles ?? record.attached_files) as
+        | Array<{ id?: unknown }>
+        | undefined;
+      return Array.isArray(attached) && attached.some((f) => f?.id === fileId);
+    } catch {
+      return false;
+    }
+  }
+
+  /** Delete a published file nothing points at. True when it is gone. */
+  private async deletePublished(
+    recordId: string,
+    fileId: string
+  ): Promise<boolean> {
+    const { storage, logger } = this.opts;
+    if (!storage.deleteFile) {
+      logger.warn('redaction: orphaned public file left in storage', {
+        operation: 'broadcast-box:redaction:orphan-left',
+        recordId,
+        fileId,
+      });
+      return true;
+    }
+    try {
+      await storage.deleteFile(fileId, 'system');
+      logger.warn('redaction: removed a public file the record never got', {
+        operation: 'broadcast-box:redaction:orphan-removed',
+        recordId,
+        fileId,
+      });
+      return true;
+    } catch (error) {
+      logger.error('redaction: could not remove an orphaned public file', {
+        operation: 'broadcast-box:redaction:orphan-remove-failed',
+        recordId,
+        fileId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+  }
+
+  private async processSession(
+    recordId: string,
+    capture: SessionCapture,
+    rawFile: RawFile | null,
+    lease: MediaJobLease | null
+  ): Promise<'published' | 'held' | 'failed'> {
+    const { media, logger } = this.opts;
+
     if (!rawFile) {
       logger.error('redaction: raw A/V not found in storage — holding', {
         operation: 'broadcast-box:redaction:raw-missing',
@@ -474,9 +748,10 @@ export class RedactionWorker {
       this.failureReason = 'the raw recording is not in storage';
       return 'failed';
     }
-    // Operate on the provider's local path — a multi-hour recording must
-    // never be loaded into a Buffer. (Remote providers need a streamed temp;
-    // deferred until a non-local provider carries recordings.)
+    // Operate on the provider's local path, in place — a multi-hour
+    // recording is never copied or loaded into a Buffer. (Remote providers
+    // need a streamed temp; deferred until a non-local provider carries
+    // recordings.)
     const rawPath = rawFile.provider_path;
     try {
       await fs.access(rawPath);
@@ -509,7 +784,14 @@ export class RedactionWorker {
 
     if (decision.kind === 'none_public') {
       // Fully closed: publishes nothing, and that IS the completed outcome.
-      await this.writeBack(recordId, { redaction_status: 'complete' }, null);
+      // A re-run that now finds nothing public withdraws an earlier variant.
+      await this.writeBack(
+        recordId,
+        (capture.public_file
+          ? { redaction_status: 'complete', public_file: null }
+          : { redaction_status: 'complete' }) as Partial<SessionCapture>,
+        null
+      );
       logger.info('redaction: no public content — completed without publish', {
         operation: 'broadcast-box:redaction:none-public',
         recordId,
@@ -533,12 +815,58 @@ export class RedactionWorker {
 
       await this.verifyOutput(outPath, hiddenRanges, probe);
 
+      // P1-C: record the intent BEFORE publishing, so a crash between the
+      // upload and the write-back leaves a trace the next run cleans up.
+      await lease?.setPublishIntent({ stage: 'uploading', at: Date.now() });
       const publicId = await this.publish(recordId, outPath);
-      await this.writeBack(
-        recordId,
-        { public_file: publicId, redaction_status: 'complete' },
-        publicId
-      );
+      await lease?.setPublishIntent({
+        stage: 'uploaded',
+        fileId: publicId,
+        at: Date.now(),
+      });
+      let written: Record<string, unknown> | null;
+      try {
+        written = await this.writeBack(
+          recordId,
+          { public_file: publicId, redaction_status: 'complete' },
+          publicId
+        );
+      } catch (error) {
+        // A throw does NOT mean the record never got the file: for a draft
+        // session, core's updateRecord commits the DB row first and only then
+        // writes the YAML, audits and runs hooks — any of which can throw
+        // (ENOSPC). Deleting here could leave a record that says `complete`
+        // pointing at a file that is gone, with nothing left to repair it.
+        if (await this.recordReferences(recordId, publicId)) {
+          await lease?.setPublishIntent(null).catch(() => {});
+          logger.warn('redaction: write-back reported an error after the record took the file — kept', {
+            operation: 'broadcast-box:redaction:writeback-partial',
+            recordId,
+            publicFile: publicId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return 'published';
+        }
+        // Unknown whether the database row took it: keep the file and the
+        // `uploaded` intent. If the record is still pending next run,
+        // cleanUpPublishIntent removes the orphan before publishing again; if
+        // the database row says complete, the scan skips it and the file the
+        // row points at stays (an orphan is recoverable; a dangling public
+        // file reference is not).
+        throw error;
+      }
+      if (!written) {
+        // Another run completed this record first: ours is a duplicate.
+        if (await this.deletePublished(recordId, publicId)) {
+          await lease?.setPublishIntent(null).catch(() => {});
+        }
+        logger.info('redaction: already completed elsewhere — duplicate removed', {
+          operation: 'broadcast-box:redaction:duplicate',
+          recordId,
+        });
+        return 'published';
+      }
+      await lease?.setPublishIntent(null);
       logger.info('redaction: verified variant published', {
         operation: 'broadcast-box:redaction:published',
         recordId,
@@ -619,7 +947,7 @@ export class RedactionWorker {
     capture: SessionCapture,
     lastError: string,
     detail: string = lastError
-  ): Promise<void> {
+  ): Promise<boolean> {
     const { records, logger } = this.opts;
     const maxAttempts = this.opts.maxAttempts ?? 5;
     const attempts =
@@ -660,6 +988,7 @@ export class RedactionWorker {
         }
       );
     }
+    return escalate && merged !== null;
   }
 
   /**
@@ -755,13 +1084,28 @@ export class RedactionWorker {
     recordId: string,
     capturePatch: Partial<SessionCapture>,
     publicFileId: string | null
-  ): Promise<void> {
-    await this.opts.records.mergeCapture(
+  ): Promise<Record<string, unknown> | null> {
+    // A re-run after an operator Retry on a COMPLETED record (e.g. the
+    // device sent a corrected manifest) supersedes the earlier public
+    // variant: it was cut from the outdated segments and may show a part
+    // that is now in camera. Its attachment goes in the same update (decided
+    // inside the capture lock); the file itself is deleted once the record
+    // no longer points at it.
+    let superseded: string | null = null;
+    const merged = await this.opts.records.mergeCapture(
       recordId,
       capturePatch as Record<string, unknown>,
       SYSTEM_USER,
       {
         precondition: (existing) => existing.redaction_status !== 'complete',
+        removeAttachedFileIds: (existing) => {
+          const previous = existing.public_file;
+          if (typeof previous === 'string' && previous && previous !== publicFileId) {
+            superseded = previous;
+            return [previous];
+          }
+          return [];
+        },
         ...(publicFileId
           ? {
               appendAttachedFile: {
@@ -775,6 +1119,34 @@ export class RedactionWorker {
           : {}),
       }
     );
+    if (merged && superseded) {
+      await this.deleteSuperseded(recordId, superseded);
+    }
+    return merged;
+  }
+
+  /** Remove the earlier public variant a re-run replaced (best effort). */
+  private async deleteSuperseded(recordId: string, fileId: string) {
+    const { storage, logger } = this.opts;
+    try {
+      if (!storage.deleteFile) throw new Error('storage cannot delete files');
+      await storage.deleteFile(fileId, 'system');
+      logger.info('redaction: removed the superseded public variant', {
+        operation: 'broadcast-box:redaction:superseded-removed',
+        recordId,
+        fileId,
+      });
+    } catch (error) {
+      logger.error(
+        'redaction: the superseded public variant could not be removed from storage',
+        {
+          operation: 'broadcast-box:redaction:superseded-remove-failed',
+          recordId,
+          fileId,
+          error: error instanceof Error ? error.message : String(error),
+        }
+      );
+    }
   }
 
   /** Poll forever until stop(). */
@@ -802,10 +1174,19 @@ export class RedactionWorker {
     }
   }
 
+  /**
+   * Stop the loop and kill any running ffmpeg (P1-C): the job is deferred
+   * (no attempt used) and resumes on the next start.
+   */
   stop(): void {
     this.running = false;
     this.stopRequested = true;
     if (this.sleepTimer) clearTimeout(this.sleepTimer);
     this.wakeSleep?.();
+    try {
+      this.opts.media.abort?.();
+    } catch {
+      // best effort
+    }
   }
 }

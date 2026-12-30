@@ -33,6 +33,7 @@ import { TempSweeper, type SweeperStorage } from './services/temp-sweeper.js';
 import { UploadJobModel } from './models/upload-job.js';
 import { RedactionWorker } from './services/redaction-worker.js';
 import { FfmpegMediaProcessor } from './services/redaction-ffmpeg.js';
+import { MediaJobQueue } from './services/media-jobs.js';
 import { DeviceEventModel } from './models/device-event.js';
 import { BroadcastSessionModel } from './models/broadcast-session.js';
 import {
@@ -286,6 +287,12 @@ export async function registerBroadcastBoxServices(
       await executeMigration(
         path.join(migrationsDir, '007_upload_resume.sql'),
         '007_upload_resume'
+      );
+
+      // Migration 008: Durable media-job queue (resilience P1-C)
+      await executeMigration(
+        path.join(migrationsDir, '008_media_jobs.sql'),
+        '008_media_jobs'
       );
 
       logger.info('Broadcast Box database migrations completed');
@@ -604,6 +611,17 @@ export async function registerBroadcastBoxServices(
     }
   }
 
+  // P1-C: the media-job queue exists whenever the module mounts, so the
+  // transcription worker gets the slot/back-off even with redaction off.
+  const mediaJobs = resolveMediaJobs(container, logger);
+  try {
+    container
+      .resolve<SessionController>('broadcastBoxSessionController')
+      .setMediaJobs(mediaJobs);
+  } catch {
+    // no SessionController: the staff transcription Retry is unavailable
+  }
+
   // Register + start the FA-BB-002 redaction worker: the only path that makes
   // a recording publicly visible (verified blanked variant → public_file).
   // Gated by env (default on wherever broadcast-box mounts); ffmpeg-missing
@@ -623,6 +641,7 @@ export async function registerBroadcastBoxServices(
         media: new FfmpegMediaProcessor({ logger }),
         logger,
         alerts: container.resolve<BroadcastBoxAlerts>('broadcastBoxAlerts'),
+        jobs: resolveMediaJobs(container, logger) ?? undefined,
       });
       void redactionWorker.start(pollIntervalMs).catch((error) => {
         logger.error('Redaction worker loop terminated unexpectedly', {
@@ -846,5 +865,41 @@ export async function registerBroadcastBoxServices(
         error: e?.message || 'unknown',
       }
     );
+  }
+}
+
+/**
+ * The durable media-job queue (P1-C): one per process, registered as
+ * `broadcastBoxMediaJobs` so the transcription worker (started by the API)
+ * shares the same heavy-job slot. Boot recovery releases leases left by a
+ * crashed process. Null when the database is unusable (workers then run
+ * without the queue, as before).
+ */
+function resolveMediaJobs(
+  container: ServiceContainer,
+  logger: Logger
+): MediaJobQueue | null {
+  try {
+    if (container.isRegistered('broadcastBoxMediaJobs')) {
+      return container.resolve<MediaJobQueue>('broadcastBoxMediaJobs');
+    }
+    const queue = new MediaJobQueue(
+      container.resolve<DatabaseService>('database'),
+      { logger }
+    );
+    container.registerInstance('broadcastBoxMediaJobs', queue);
+    void queue.recoverOnBoot().catch((error) => {
+      logger.warn('Media-job boot recovery failed', {
+        operation: 'broadcast-box:media-jobs:recover-failed',
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+    return queue;
+  } catch (error) {
+    logger.warn('Media-job queue unavailable; heavy jobs run unqueued', {
+      operation: 'broadcast-box:media-jobs:unavailable',
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
   }
 }

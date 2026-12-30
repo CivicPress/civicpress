@@ -1,0 +1,710 @@
+/**
+ * Resilience P1-D (P1 contract sections 5 and 6): acked, idempotent manifest.
+ *
+ *  - WS: a device advertising `protocol.manifest_ack` gets
+ *    `session.manifest.ack` (applied | duplicate) or `session.manifest.nack`
+ *    (code + retryable + server_time). Devices without the flag get no frame.
+ *  - The applied digest is stored on the session record; the same capture
+ *    block again is `duplicate` and writes nothing. A different block after
+ *    redaction completed is stored but never resets the redaction or
+ *    re-publishes; it raises `bb:manifest-changed-after-redaction:<id>`.
+ *  - `server.time` is sent right after a device joins.
+ *  - HTTP fallback POST /api/v1/broadcast-box/sessions/:sessionId/manifest
+ *    goes through the same validation (status codes per section 6).
+ *
+ * Fault-injection tests from plan P1-D:
+ *  - socket down when the upload completes: the redaction worker gives up
+ *    waiting (awaiting_visibility); the manifest arrives on reconnect and the
+ *    recording is redacted and published with no operator action;
+ *  - device clock 20 min behind: refused as stale (retryable) with the
+ *    server time, then accepted once re-signed with the server offset;
+ *  - resend after redaction completed: a no-op.
+ */
+
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import * as crypto from 'node:crypto';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import express from 'express';
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import { SessionController } from '../services/session-controller.js';
+import { DeviceConnectionTracker } from '../services/device-connection-tracker.js';
+import { createDeviceRoomHandler } from '../realtime/device-room-handler.js';
+import { RedactionWorker } from '../services/redaction-worker.js';
+import type { MediaProcessor } from '../services/redaction-ffmpeg.js';
+import {
+  BroadcastBoxAlerts,
+  manifestChangedAfterRedactionKey,
+} from '../services/operator-alerts.js';
+import {
+  manifestContentDigest,
+  processSessionManifest,
+} from '../services/manifest-intake.js';
+import { createSessionManifestRouter } from '../api/session-manifest.js';
+
+const logger = {
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+  debug: vi.fn(),
+} as any;
+
+const DEVICE = 'dev-1';
+const RECORD = 'pv-1';
+const SEGMENTS = [
+  { start: 0, end: 20, visibility: 'public' },
+  { start: 20, end: 40, visibility: 'in_camera' },
+  { start: 40, end: 60, visibility: 'public' },
+];
+
+const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+const PUBLIC_PEM = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+
+/** A signed `session.manifest` payload, as the P1 firmware sends it. */
+function signedPayload(
+  capture: Record<string, unknown>,
+  signedAtMs: number = Date.now(),
+  sessionId = RECORD
+) {
+  const manifest = JSON.stringify({
+    session_id: sessionId,
+    capture,
+    signed_at: new Date(signedAtMs).toISOString(),
+  });
+  return {
+    session_id: sessionId,
+    manifest,
+    signature: crypto
+      .sign(null, Buffer.from(manifest, 'utf8'), privateKey)
+      .toString('base64'),
+    alg: 'ed25519',
+    // The device's digest of its canonical capture block.
+    digest: crypto
+      .createHash('sha256')
+      .update(JSON.stringify(capture))
+      .digest('hex'),
+  };
+}
+
+/** In-memory records with RecordManager.mergeCapture semantics. */
+function memoryRecords(records: Record<string, any>[]) {
+  const byId = new Map(records.map((r) => [r.id, r]));
+  let writes = 0;
+  let failNext: Error | null = null;
+  return {
+    byId,
+    get writes() {
+      return writes;
+    },
+    failNextMerge(error: Error) {
+      failNext = error;
+    },
+    listRecords: vi.fn(
+      async (options: { limit?: number | 'all'; offset?: number } = {}) => {
+        const all = [...byId.values()];
+        const offset = options.offset ?? 0;
+        const end =
+          (options.limit ?? 'all') === 'all'
+            ? all.length
+            : offset + (options.limit as number);
+        return {
+          records: all.slice(offset, end).map((r) => ({
+            id: r.id,
+            metadata: JSON.stringify(r.metadata ?? {}),
+          })),
+        };
+      }
+    ),
+    getRecord: vi.fn(async (id: string) => byId.get(id) ?? null),
+    mergeCapture: vi.fn(
+      async (id: string, patch: any, _user: any, options: any = {}) => {
+        if (failNext) {
+          const e = failNext;
+          failNext = null;
+          throw e;
+        }
+        const rec = byId.get(id);
+        if (!rec) throw new Error(`Record not found: ${id}`);
+        const existing = rec.metadata?.capture ?? {};
+        if (options.precondition && !options.precondition(existing)) {
+          return null;
+        }
+        const merged = { ...existing, ...patch };
+        rec.metadata = { ...rec.metadata, capture: merged };
+        if (options.appendAttachedFile) {
+          const attached: any[] = rec.attachedFiles ?? [];
+          if (!attached.some((f) => f?.id === options.appendAttachedFile.id)) {
+            rec.attachedFiles = [...attached, options.appendAttachedFile];
+          }
+        }
+        writes += 1;
+        return merged;
+      }
+    ),
+  };
+}
+
+function sessionRecord(capture: Record<string, unknown>) {
+  return {
+    id: RECORD,
+    type: 'session',
+    attachedFiles: [],
+    metadata: { capture: { device: DEVICE, av_file: 'raw-1', ...capture } },
+  };
+}
+
+interface Harness {
+  records: ReturnType<typeof memoryRecords>;
+  controller: SessionController;
+  tracker: DeviceConnectionTracker;
+  handler: ReturnType<typeof createDeviceRoomHandler>;
+  deviceManager: { getDevice: ReturnType<typeof vi.fn> };
+  notifier: { systemError: ReturnType<typeof vi.fn> };
+  frames: any[];
+  owner: { deviceId: string } | null;
+  send(payload: unknown): Promise<void>;
+}
+
+async function makeHarness(
+  capture: Record<string, unknown>,
+  opts: { manifestAck?: boolean; publicKey?: string | null } = {}
+): Promise<Harness> {
+  const records = memoryRecords([sessionRecord(capture)]);
+  const deviceManager = {
+    getDevice: vi.fn().mockResolvedValue({
+      id: DEVICE,
+      publicKey: opts.publicKey === undefined ? PUBLIC_PEM : opts.publicKey,
+    }),
+    updateLastSeen: vi.fn().mockResolvedValue(undefined),
+  };
+  const tracker = new DeviceConnectionTracker(
+    deviceManager as any,
+    { create: vi.fn().mockResolvedValue(undefined) } as any,
+    logger
+  );
+  await tracker.registerConnection(DEVICE, 'c-1', 'cloud');
+  tracker.setProtocol(
+    DEVICE,
+    opts.manifestAck === false
+      ? null
+      : { outbox: 1, cmd_dedupe: 1, capture_alert: 1, manifest_ack: 1 }
+  );
+  const notifier = { systemError: vi.fn().mockResolvedValue(1) };
+  const controller = new SessionController(
+    deviceManager as any,
+    tracker,
+    null,
+    {} as any,
+    records as any,
+    {} as any,
+    logger,
+    undefined,
+    new BroadcastBoxAlerts(() => notifier)
+  );
+  const h: Harness = {
+    records,
+    controller,
+    tracker,
+    deviceManager,
+    notifier,
+    frames: [],
+    owner: { deviceId: DEVICE },
+    handler: undefined as any,
+    async send(payload: unknown) {
+      await h.handler.onMessage({
+        clientId: 'c-1',
+        message: { type: 'session.manifest', payload },
+        auth: {
+          success: true,
+          clientMetadata: { isDevice: true },
+          deviceAuth: {
+            deviceId: DEVICE,
+            deviceUuid: 'uuid-1',
+            organizationId: 'org',
+          },
+        },
+        ws: { send: (raw: string) => h.frames.push(JSON.parse(raw)) },
+        sendError: vi.fn(),
+        broadcastToRoom: vi.fn(),
+        sendToClient: vi.fn(),
+      } as any);
+    },
+  };
+  (controller as any).sessionModel = {
+    getByCivicPressSessionId: vi.fn(async () => h.owner),
+  };
+  h.handler = createDeviceRoomHandler({
+    deviceAuthService: {} as any,
+    deviceManager: deviceManager as any,
+    connectionTracker: tracker,
+    deviceCommandService: {} as any,
+    deviceEventModel: {} as any,
+    authService: {} as any,
+    sessionController: controller,
+    logger,
+  });
+  return h;
+}
+
+const lastFrame = (h: Harness) => h.frames[h.frames.length - 1];
+
+describe('P1-D manifest ack over WS', () => {
+  it('acks `applied`, stores the digest, and acks a re-signed resend as `duplicate` without a write', async () => {
+    const h = await makeHarness({ redaction_status: 'pending' });
+    const capture = { device: DEVICE, duration_s: 60, segments: SEGMENTS };
+    const first = signedPayload(capture);
+
+    await h.send(first);
+    expect(lastFrame(h)).toEqual({
+      type: 'session.manifest.ack',
+      payload: {
+        session_id: RECORD,
+        digest: first.digest,
+        status: 'applied',
+        server_time: expect.stringMatching(/^\d{4}-\d\d-\d\dT.*\.\d{3}Z$/),
+      },
+    });
+    const stored = h.records.byId.get(RECORD).metadata.capture;
+    expect(stored.segments).toEqual(SEGMENTS);
+    expect(stored.manifest_digest).toBe(first.digest);
+    expect(stored.manifest_content_digest).toBe(manifestContentDigest(capture));
+    expect(h.records.writes).toBe(1);
+
+    // Resent on reconnect, re-signed a minute later, keys in another order.
+    const again = signedPayload(
+      { segments: SEGMENTS, duration_s: 60, device: DEVICE },
+      Date.now() + 60_000
+    );
+    await h.send(again);
+    expect(lastFrame(h).payload.status).toBe('duplicate');
+    expect(lastFrame(h).payload.digest).toBe(again.digest);
+    expect(h.records.writes).toBe(1);
+  });
+
+  it('a legacy device (no manifest_ack) gets no frame, and its manifest is still applied', async () => {
+    const h = await makeHarness({}, { manifestAck: false, publicKey: null });
+    await h.send({ session_id: RECORD, capture: { segments: SEGMENTS } });
+    expect(h.frames).toEqual([]);
+    expect(h.records.byId.get(RECORD).metadata.capture.segments).toEqual(
+      SEGMENTS
+    );
+  });
+
+  it('a manifest with a digest sent BEFORE the first status frame (no flags yet) is still acked', async () => {
+    const h = await makeHarness({}, { manifestAck: false });
+    const payload = signedPayload({ segments: SEGMENTS });
+    expect(typeof payload.digest).toBe('string');
+    await h.send(payload);
+    expect(lastFrame(h)).toMatchObject({
+      type: 'session.manifest.ack',
+      payload: { status: 'applied', digest: payload.digest },
+    });
+  });
+
+  it('nacks with the contract codes and retryable flags', async () => {
+    const h = await makeHarness({});
+    const capture = { segments: SEGMENTS };
+
+    h.owner = { deviceId: 'someone-else' };
+    await h.send(signedPayload(capture));
+    expect(lastFrame(h)).toMatchObject({
+      type: 'session.manifest.nack',
+      payload: { code: 'ERR_NOT_OWNER', retryable: false },
+    });
+
+    h.owner = null;
+    await h.send(signedPayload(capture));
+    expect(lastFrame(h).payload).toMatchObject({
+      code: 'ERR_SESSION_UNKNOWN',
+      retryable: true,
+    });
+
+    h.owner = { deviceId: DEVICE };
+    const forged = { ...signedPayload(capture), signature: 'AAAA' };
+    await h.send(forged);
+    expect(lastFrame(h).payload).toMatchObject({
+      code: 'ERR_SIGNATURE_INVALID',
+      retryable: false,
+      digest: forged.digest,
+    });
+
+    h.records.failNextMerge(new Error('SagaLockError: lock timeout'));
+    await h.send(signedPayload(capture));
+    expect(lastFrame(h).payload).toMatchObject({
+      code: 'ERR_TRANSIENT',
+      retryable: true,
+    });
+    for (const f of h.frames) {
+      expect(typeof f.payload.server_time).toBe('string');
+      expect(f.payload.session_id).toBe(RECORD);
+    }
+    expect(h.records.writes).toBe(0);
+
+    // After the transient failure, the resend is applied.
+    await h.send(signedPayload(capture));
+    expect(lastFrame(h).payload.status).toBe('applied');
+  });
+
+  it('device clock 20 min behind: stale nack with server_time, then accepted once re-signed with the offset', async () => {
+    const h = await makeHarness({});
+    const capture = { segments: SEGMENTS };
+    const deviceNow = () => Date.now() - 20 * 60 * 1000;
+
+    await h.send(signedPayload(capture, deviceNow()));
+    const nack = lastFrame(h);
+    expect(nack.payload).toMatchObject({
+      code: 'ERR_SIGNATURE_STALE',
+      retryable: true,
+    });
+
+    // The device computes offset = server_now - local_now and re-signs.
+    const offset = Date.parse(nack.payload.server_time) - deviceNow();
+    await h.send(signedPayload(capture, deviceNow() + offset));
+    expect(lastFrame(h).payload.status).toBe('applied');
+  });
+
+  it('sends server.time right after a device joins (not to an observer)', async () => {
+    const h = await makeHarness({});
+    const sent: any[] = [];
+    const ws = { send: (raw: string) => sent.push(JSON.parse(raw)) };
+    const before = Date.now();
+    await h.handler.onPostConnect!(
+      { clientId: 'c-1', ws, fullRoomId: 'device:uuid-1' } as any,
+      {
+        success: true,
+        clientMetadata: { isDevice: true },
+        deviceAuth: { deviceId: DEVICE, deviceUuid: 'uuid-1', organizationId: 'o' },
+      }
+    );
+    expect(sent).toHaveLength(1);
+    expect(sent[0].type).toBe('server.time');
+    const now = Date.parse(sent[0].payload.now);
+    expect(now).toBeGreaterThanOrEqual(before - 1);
+    expect(now).toBeLessThanOrEqual(Date.now() + 1);
+    expect(sent[0].payload.now).toMatch(/\.\d{3}Z$/);
+
+    sent.length = 0;
+    await h.handler.onPostConnect!(
+      { clientId: 'c-2', ws, fullRoomId: 'device:uuid-1' } as any,
+      {
+        success: true,
+        clientMetadata: { isDevice: false, isObserver: true },
+        userAuth: {
+          userId: 1,
+          username: 'u',
+          role: 'admin',
+          permissions: { canView: true, canEdit: false },
+        },
+      }
+    );
+    expect(sent).toEqual([]);
+  });
+});
+
+describe('P1-D idempotent apply and redaction', () => {
+  it('resend after redaction completed is a no-op', async () => {
+    const h = await makeHarness({});
+    const capture = { segments: SEGMENTS };
+    await h.send(signedPayload(capture));
+    const rec = h.records.byId.get(RECORD);
+    rec.metadata.capture = {
+      ...rec.metadata.capture,
+      redaction_status: 'complete',
+      public_file: 'public-1',
+    };
+    const before = JSON.stringify(rec.metadata.capture);
+    const writes = h.records.writes;
+
+    await h.send(signedPayload(capture, Date.now() + 1000));
+    expect(lastFrame(h).payload.status).toBe('duplicate');
+    expect(h.records.writes).toBe(writes);
+    expect(JSON.stringify(rec.metadata.capture)).toBe(before);
+    expect(h.notifier.systemError).not.toHaveBeenCalled();
+  });
+
+  it('a DIFFERENT manifest after redaction completed is stored, never resets the redaction, and alerts the operator', async () => {
+    const h = await makeHarness({});
+    await h.send(signedPayload({ segments: SEGMENTS }));
+    const rec = h.records.byId.get(RECORD);
+    rec.metadata.capture = {
+      ...rec.metadata.capture,
+      redaction_status: 'complete',
+      public_file: 'public-1',
+      redaction_attempts: 1,
+    };
+    rec.attachedFiles = [{ id: 'public-1', category: 'Recording' }];
+
+    const changed = [{ start: 0, end: 60, visibility: 'public' }];
+    const p = signedPayload({ segments: changed });
+    await h.send(p);
+
+    expect(lastFrame(h).payload).toMatchObject({
+      status: 'applied',
+      digest: p.digest,
+    });
+    const c = rec.metadata.capture;
+    expect(c.segments).toEqual(changed);
+    expect(c.redaction_status).toBe('complete');
+    expect(c.public_file).toBe('public-1');
+    expect(c.redaction_attempts).toBe(1);
+    expect(rec.attachedFiles).toEqual([{ id: 'public-1', category: 'Recording' }]);
+    expect(h.notifier.systemError).toHaveBeenCalledTimes(1);
+    expect(h.notifier.systemError.mock.calls[0][0]).toMatchObject({
+      dedupeKey: manifestChangedAfterRedactionKey(RECORD),
+      severity: 'critical',
+      data: expect.objectContaining({ recordId: RECORD, digest: p.digest }),
+    });
+    expect(manifestChangedAfterRedactionKey(RECORD)).toBe(
+      'bb:manifest-changed-after-redaction:pv-1'
+    );
+  });
+
+  it('a first manifest after a completed redaction with the SAME segments raises no alert', async () => {
+    const h = await makeHarness({
+      redaction_status: 'complete',
+      public_file: 'public-1',
+      segments: SEGMENTS,
+    });
+    await h.send(signedPayload({ segments: SEGMENTS }));
+    expect(lastFrame(h).payload.status).toBe('applied');
+    expect(h.notifier.systemError).not.toHaveBeenCalled();
+    expect(h.records.byId.get(RECORD).metadata.capture.redaction_status).toBe(
+      'complete'
+    );
+  });
+});
+
+describe('P1-D fault injection: socket down when the upload completes', () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'p1d-manifest-'));
+  });
+  afterEach(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  it('the manifest delivered on reconnect lets redaction proceed with no operator action', async () => {
+    expect(dir.startsWith(os.tmpdir())).toBe(true);
+    const rawPath = path.join(dir, 'raw.mp4');
+    await fs.writeFile(rawPath, 'raw-bytes');
+    // Upload finalized and linked (redaction pending), but the manifest was
+    // lost with the socket: no segments on the record.
+    const h = await makeHarness({ redaction_status: 'pending' });
+    const media: MediaProcessor = {
+      available: vi.fn(async () => true),
+      probe: vi.fn(async () => ({ durationS: 60, hasAudio: true, hasVideo: true })),
+      copy: vi.fn(async (_i: string, out: string) => fs.writeFile(out, 'copy')),
+      blank: vi.fn(async (_i: string, out: string) => fs.writeFile(out, 'blank')),
+      frameMaxLuma: vi.fn(async () => 16),
+      meanVolumeDb: vi.fn(async () => -91),
+    };
+    const storage = {
+      getFileById: vi.fn(async (id: string) => ({
+        id,
+        folder: 'recordings_raw',
+        provider_path: rawPath,
+        original_name: 'recording.mp4',
+      })),
+      uploadFileStream: vi.fn(async () => ({
+        success: true,
+        file: { id: 'public-1' },
+      })),
+    };
+    const worker = new RedactionWorker({
+      records: h.records as any,
+      storage: storage as any,
+      media,
+      logger,
+      workDir: dir,
+      visibilityTimeoutMs: 1,
+    });
+
+    // The worker holds (visibility unknown), then gives up waiting.
+    await worker.runOnce();
+    await new Promise((r) => setTimeout(r, 5));
+    await worker.runOnce();
+    const rec = h.records.byId.get(RECORD);
+    expect(rec.metadata.capture.redaction_status).toBe('awaiting_visibility');
+    expect(storage.uploadFileStream).not.toHaveBeenCalled();
+
+    // The device reconnects and resends its unacked manifest.
+    await h.send(signedPayload({ duration_s: 60, segments: SEGMENTS }));
+    expect(lastFrame(h).payload.status).toBe('applied');
+    expect(rec.metadata.capture.redaction_status).toBe('pending');
+    expect(rec.metadata.capture.redaction_hold_reason).toBeNull();
+
+    // Next worker cycle: redacted from the delivered segments and published.
+    const summary = await worker.runOnce();
+    expect(summary.published).toBe(1);
+    expect(media.blank).toHaveBeenCalledOnce();
+    expect(rec.metadata.capture.redaction_status).toBe('complete');
+    expect(rec.metadata.capture.public_file).toBe('public-1');
+  });
+});
+
+describe('P1-D HTTP fallback route', () => {
+  let server: Server;
+  let base: string;
+  let h: Harness;
+  let fallthrough: ReturnType<typeof vi.fn>;
+  let authenticated = true;
+
+  beforeEach(async () => {
+    authenticated = true;
+    h = await makeHarness({});
+    fallthrough = vi.fn((_req, res) => res.status(418).json({ operator: true }));
+    const app = express();
+    app.use(express.json());
+    app.use(
+      '/api/v1/broadcast-box/sessions',
+      createSessionManifestRouter(
+        {
+          sessionController: h.controller,
+          deviceManager: h.deviceManager as any,
+        },
+        (req: any, res, next) => {
+          if (!authenticated) {
+            res.status(401).json({
+              success: false,
+              error: { message: 'x', code: 'TOKEN_INVALID' },
+            });
+            return;
+          }
+          req.device = { deviceId: DEVICE, deviceUuid: 'uuid-1', organizationId: 'o' };
+          next();
+        },
+        logger
+      )
+    );
+    app.use('/api/v1/broadcast-box/sessions', fallthrough);
+    server = await new Promise<Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1/broadcast-box/sessions`;
+  });
+
+  afterEach(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  const post = (sessionId: string, body: unknown) =>
+    fetch(`${base}/${sessionId}/manifest`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+  it('200 applied, then 200 duplicate; shares the WS digest bookkeeping', async () => {
+    const p = signedPayload({ segments: SEGMENTS });
+    const r1 = await post(RECORD, p);
+    expect(r1.status).toBe(200);
+    expect(await r1.json()).toEqual({
+      success: true,
+      data: { status: 'applied', digest: p.digest, server_time: expect.any(String) },
+    });
+    // The same manifest over WS afterwards is a duplicate.
+    await h.send(signedPayload({ segments: SEGMENTS }, Date.now() + 500));
+    expect(lastFrame(h).payload.status).toBe('duplicate');
+
+    const r2 = await post(RECORD, signedPayload({ segments: SEGMENTS }));
+    expect(r2.status).toBe(200);
+    expect((await r2.json()).data.status).toBe('duplicate');
+    expect(h.records.writes).toBe(1);
+  });
+
+  it('maps nack codes to 409 / 403 / 422 / 503 + Retry-After', async () => {
+    const capture = { segments: SEGMENTS };
+
+    h.owner = null;
+    let r = await post(RECORD, signedPayload(capture));
+    expect(r.status).toBe(409);
+    expect((await r.json()).error.code).toBe('ERR_SESSION_UNKNOWN');
+
+    h.owner = { deviceId: 'other' };
+    r = await post(RECORD, signedPayload(capture));
+    expect(r.status).toBe(403);
+    expect((await r.json()).error.code).toBe('ERR_NOT_OWNER');
+
+    h.owner = { deviceId: DEVICE };
+    r = await post(RECORD, signedPayload(capture, Date.now() - 20 * 60 * 1000));
+    expect(r.status).toBe(422);
+    const stale = await r.json();
+    expect(stale.error.code).toBe('ERR_SIGNATURE_STALE');
+    // Over HTTP the nack is the device's only clock while the WS is down.
+    expect(Math.abs(Date.parse(stale.error.server_time) - Date.now())).toBeLessThan(
+      5_000
+    );
+
+    r = await post(RECORD, { ...signedPayload(capture), signature: 'AAAA' });
+    expect(r.status).toBe(422);
+    expect((await r.json()).error.code).toBe('ERR_SIGNATURE_INVALID');
+
+    h.records.failNextMerge(new Error('SQLITE_BUSY: database is locked'));
+    r = await post(RECORD, signedPayload(capture));
+    expect(r.status).toBe(503);
+    expect(r.headers.get('retry-after')).toBe('30');
+    expect(await r.json()).toEqual({
+      success: false,
+      error: {
+        message: expect.any(String),
+        code: 'ERR_TRANSIENT',
+        retryAfter: 30,
+        server_time: expect.stringMatching(/^\d{4}-\d\d-\d\dT.*Z$/),
+      },
+    });
+  });
+
+  it('a device 20 min behind re-signs with the HTTP nack server_time and is accepted', async () => {
+    const skew = -20 * 60 * 1000;
+    const capture = { segments: SEGMENTS };
+    let r = await post(RECORD, signedPayload(capture, Date.now() + skew));
+    expect(r.status).toBe(422);
+    const { error } = await r.json();
+    const offset = Date.parse(error.server_time) - (Date.now() + skew);
+    r = await post(RECORD, signedPayload(capture, Date.now() + skew + offset));
+    expect(r.status).toBe(200);
+    expect((await r.json()).data.status).toBe('applied');
+  });
+
+  it('the URL session id must equal payload.session_id', async () => {
+    const r = await post('pv-other', signedPayload({ segments: SEGMENTS }));
+    expect(r.status).toBe(422);
+    const json = await r.json();
+    expect(json.error.code).toBe('ERR_SIGNATURE_INVALID');
+    expect(typeof json.error.server_time).toBe('string');
+    expect(h.records.writes).toBe(0);
+  });
+
+  it('device auth runs first; other session paths fall through to the operator router', async () => {
+    authenticated = false;
+    const r = await post(RECORD, signedPayload({ segments: SEGMENTS }));
+    expect(r.status).toBe(401);
+    expect(h.records.writes).toBe(0);
+
+    const list = await fetch(`${base}`);
+    expect(list.status).toBe(418);
+    const other = await fetch(`${base}/${RECORD}/stop`, { method: 'POST' });
+    expect(other.status).toBe(418);
+    expect(fallthrough).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('processSessionManifest', () => {
+  it('without a controller answers ERR_TRANSIENT (the device keeps it)', async () => {
+    const out = await processSessionManifest(
+      { session_id: RECORD, capture: {} },
+      DEVICE,
+      { deviceManager: { getDevice: vi.fn() } as any }
+    );
+    expect(out).toMatchObject({ ok: false, code: 'ERR_TRANSIENT', retryable: true });
+  });
+
+  it('an invalid device digest is ignored: the server digest is echoed', async () => {
+    const h = await makeHarness({}, { publicKey: null });
+    const capture = { segments: SEGMENTS };
+    await h.send({ session_id: RECORD, capture, digest: 'NOT-HEX' });
+    expect(lastFrame(h).payload.digest).toBe(manifestContentDigest(capture));
+  });
+});

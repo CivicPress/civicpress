@@ -806,13 +806,41 @@ export class RealtimeServer {
           error: authResult.error,
           errorCode: authResult.errorCode,
         });
-        this.sendError(
+        // A handler that authenticates the connection itself (device rooms)
+        // names WHY in errorCode (e.g. TOKEN_EXPIRED, AUTH_UNAVAILABLE) and
+        // the client needs it to decide between stopping and retrying, so it
+        // is carried in the error frame and the close reason. Other rooms
+        // keep the generic AUTH_FAILED.
+        const clientCode =
+          handler.authenticatesConnection && authResult.errorCode
+            ? authResult.errorCode
+            : undefined;
+        const failure = new AuthenticationFailedError({
+          message: authResult.error || 'Authorization failed',
+        });
+        if (clientCode) {
+          this.sendAuthRejection(
+            ws,
+            clientCode,
+            authResult.error || 'Authorization failed',
+            authResult.retryAfter
+          );
+        } else {
+          this.sendError(ws, failure);
+        }
+        this.closeWithCode(
           ws,
-          new AuthenticationFailedError({
-            message: authResult.error || 'Authorization failed',
-          })
+          4003,
+          'PERMISSION_DENIED',
+          clientCode
+            ? {
+                errorCode: clientCode,
+                ...(typeof authResult.retryAfter === 'number'
+                  ? { retryAfter: authResult.retryAfter }
+                  : {}),
+              }
+            : {}
         );
-        this.closeWithCode(ws, 4003, 'PERMISSION_DENIED');
         return;
       }
     } else {
@@ -1384,6 +1412,32 @@ export class RealtimeServer {
     };
 
     ws.send(JSON.stringify(message));
+  }
+
+  /**
+   * Error frame for a connection a handler refused with its own code: the
+   * same `{type:control, event:error, error:{code, message}}` shape as
+   * sendError, plus `errorCode` (the same value) and `retryAfter` (seconds)
+   * when the refusal is temporary.
+   */
+  private sendAuthRejection(
+    ws: WebSocket,
+    code: string,
+    message: string,
+    retryAfter?: number
+  ): void {
+    ws.send(
+      JSON.stringify({
+        type: MessageType.CONTROL,
+        event: 'error',
+        error: {
+          code,
+          errorCode: code,
+          message,
+          ...(typeof retryAfter === 'number' ? { retryAfter } : {}),
+        },
+      })
+    );
   }
 
   /** Send pong response. */

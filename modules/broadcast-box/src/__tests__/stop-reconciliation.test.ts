@@ -685,4 +685,48 @@ describe('stop reconciliation (P0 contract section 7)', () => {
       );
     });
   });
+  // P1 contract section 8: ERR_SESSION_NOT_ACTIVE for the session being
+  // stopped, from a cmd_dedupe device, means it already stopped.
+  describe('stop ack ERR_SESSION_NOT_ACTIVE (P1 section 8)', () => {
+    it('cmd_dedupe device: treated as a successful stop (stopping, on to the upload path)', async () => {
+      await makeSession('s-done');
+      device.capturing = null; // it stopped already; the first ack was lost
+
+      const out = await controller.stopSession('s-done');
+      expect(out.status).toBe('stopping');
+      const s = (await sessions.getById('s-done'))!;
+      expect(s.status).toBe('stopping');
+      expect(s.error ?? null).toBeNull();
+      expect(s.stoppedAt).toBeInstanceOf(Date);
+
+      // The upload then completes the session, as for any stop.
+      await controller.handleSessionComplete('s-done');
+      expect((await sessions.getById('s-done'))!.status).toBe('complete');
+    });
+
+    it('the upload finalizes while the retried stop waits for its ack → the session stays complete', async () => {
+      await makeSession('s-race');
+      device.capturing = null;
+      const realExecute =
+        commandService.executeCommand.getMockImplementation()!;
+      commandService.executeCommand.mockImplementationOnce(async (req: any) => {
+        // During the round-trip the recording is delivered.
+        await controller.handleSessionComplete('s-race');
+        return realExecute(req);
+      });
+
+      const out = await controller.stopSession('s-race');
+      expect(out.status).toBe('complete');
+      expect((await sessions.getById('s-race'))!.status).toBe('complete');
+    });
+
+    it('legacy device: the session is still marked interrupted (failed), as before', async () => {
+      tracker.setProtocol(DEVICE, null);
+      await makeSession('s-legacy');
+      device.capturing = null;
+
+      await controller.stopSession('s-legacy');
+      expect((await sessions.getById('s-legacy'))!.status).toBe('failed');
+    });
+  });
 });
