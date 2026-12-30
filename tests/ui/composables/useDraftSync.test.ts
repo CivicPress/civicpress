@@ -227,3 +227,43 @@ describe('useDraftSync', () => {
     expect(s.version.value).toBe(9);
   });
 });
+
+describe('useDraftSync: S8, a copy of the published record', () => {
+  const published = { isDraft: false, updated_at: '2026-12-30T10:00:00Z' };
+
+  it('a first save (base 0) carries the published record it was loaded from', () => {
+    const form = makeForm();
+    const sync = useDraftSync(form, { versioned: () => true });
+    sync.noteLoaded(published);
+    form.markdownBody = 'edited';
+    const save = sync.beginSave()!;
+    expect(save.body.baseVersion).toBe(0);
+    expect(save.body.basePublishedAt).toBe('2026-12-30T10:00:00Z');
+  });
+
+  it('once the draft exists, saves are judged by its version only', () => {
+    const form = makeForm();
+    const sync = useDraftSync(form, { versioned: () => true });
+    sync.noteLoaded(published);
+    form.markdownBody = 'edited';
+    sync.beginSave()!.done({ draftVersion: 1 });
+    form.markdownBody = 'edited again';
+    const next = sync.beginSave()!;
+    expect(next.body.baseVersion).toBe(1);
+    expect(next.body).not.toHaveProperty('basePublishedAt');
+  });
+
+  it('a loaded draft, or an unversioned editor, sends no basePublishedAt', () => {
+    const form = makeForm();
+    const sync = useDraftSync(form, { versioned: () => true });
+    sync.noteLoaded({ isDraft: true, draftVersion: 3, updated_at: 'x' });
+    form.markdownBody = 'edited';
+    expect(sync.beginSave()!.body).not.toHaveProperty('basePublishedAt');
+
+    const collab = useDraftSync(makeForm(), { versioned: () => false });
+    collab.noteLoaded(published);
+    expect(collab.beginSave({ explicit: true })!.body).not.toHaveProperty(
+      'basePublishedAt'
+    );
+  });
+});

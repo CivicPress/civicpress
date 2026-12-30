@@ -19,6 +19,7 @@ export function createEngine(
       model: config.whisperCpp.model,
       threads: config.whisperCpp.threads,
       language: config.language,
+      vocabulary: config.vocabulary,
       logger,
     });
   }

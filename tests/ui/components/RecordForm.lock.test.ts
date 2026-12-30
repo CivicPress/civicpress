@@ -262,6 +262,45 @@ describe('RecordForm: edit lock', () => {
     expect(server.puts).toHaveLength(0);
   });
 
+  it('(S8) when their lock goes away, the page reloads the record before it can be edited', async () => {
+    lockMode.onStart = THEIRS;
+    const server = fakeServer();
+    const w = await mountLoaded();
+    expect(disabledOf(w, 'MarkdownEditor')).toBe(true);
+    const loadsBefore = civicApiMock.mock.calls.filter(([u]) =>
+      String(u).endsWith('?edit=true')
+    ).length;
+
+    // Meanwhile the holder saved and published: the server has newer text.
+    const newer = { ...draftRecord, markdownBody: '# Policy\n\nTheir change.' };
+    civicApiMock.mockImplementation(async (url: string, opts: any = {}) => {
+      if (url.endsWith('?edit=true'))
+        return { success: true, data: { ...newer } };
+      if (url.endsWith('/draft') && opts.method === 'PUT') {
+        server.puts.push(JSON.parse(JSON.stringify(opts.body)));
+        return { success: true, data: { ...newer, draftVersion: 6 } };
+      }
+      return { success: true, data: {} };
+    });
+    lockMode.last.lockInfo.value = {
+      locked: false,
+      lockedBy: null,
+      lockedByName: null,
+      lockedAt: null,
+      expiresAt: null,
+      heldByMe: false,
+    };
+    await settle();
+
+    const loadsAfter = civicApiMock.mock.calls.filter(([u]) =>
+      String(u).endsWith('?edit=true')
+    ).length;
+    expect(loadsAfter).toBe(loadsBefore + 1);
+    expect((w.vm as any).form.markdownBody).toContain('Their change.');
+    expect(disabledOf(w, 'MarkdownEditor')).toBe(false);
+    expect(server.puts).toHaveLength(0); // the reload itself saves nothing
+  });
+
   it('(c) collaborative mode: no lock taken, never shown as locked', async () => {
     lockMode.onStart = THEIRS;
     fakeServer();

@@ -37,6 +37,7 @@ describe('normalizeTranscriptionConfig', () => {
       pollIntervalMs: 15000,
       leadPadS: 3,
       trailPadS: 5,
+      vocabulary: [],
       whisperCpp: {
         binary: '/opt/whisper/whisper-cli',
         model: '/opt/whisper/ggml-small.bin',

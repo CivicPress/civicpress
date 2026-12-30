@@ -603,6 +603,17 @@ const saveMineAnyway = async () => {
   await handleSaveDraft();
 };
 
+// S8: when someone else's lock goes away (they left, or it expired), this
+// page still shows the text from when it was opened, and they may have saved
+// and published since. Reload before the editor can be used again. Nothing is
+// lost: the form could not be edited while it was locked. If the reload
+// fails, the server still refuses a save from the outdated copy.
+watch(isLocked, (lockedNow, lockedBefore) => {
+  if (lockedBefore && !lockedNow && props.isEditing && form.id) {
+    void loadOtherVersion();
+  }
+});
+
 const conflictGone = computed(
   () => draftSync.conflict.value?.currentVersion === null
 );

@@ -40,6 +40,11 @@ export interface WhisperCppEngineOptions {
   language?: string;
   /** ffmpeg binary used to decode the A/V to 16 kHz mono WAV (default `ffmpeg`). */
   ffmpeg?: string;
+  /**
+   * Names and terms the meeting uses (council members, streets), given to
+   * whisper as its initial prompt so it spells them the same way each time.
+   */
+  vocabulary?: string[];
   logger?: Logger;
 }
 
@@ -74,20 +79,81 @@ export function mapWhisperJson(
   fallbackLanguage: string
 ): TranscriptResult {
   const rows = Array.isArray(json.transcription) ? json.transcription : [];
-  const segments: TranscriptSegment[] = rows
-    .filter((r) => r && r.offsets && typeof r.text === 'string')
-    .map((r) => ({
-      start: (r.offsets?.from ?? 0) / 1000,
-      end: (r.offsets?.to ?? 0) / 1000,
-      text: (r.text ?? '').trim(),
-    }))
-    .filter((s) => s.text.length > 0);
+  const segments = collapseRepeats(
+    rows
+      .filter((r) => r && r.offsets && typeof r.text === 'string')
+      .map((r) => ({
+        start: (r.offsets?.from ?? 0) / 1000,
+        end: (r.offsets?.to ?? 0) / 1000,
+        text: (r.text ?? '').trim(),
+      }))
+      // "." or "..." alone: nothing was said.
+      .filter((s) => HAS_WORD.test(s.text))
+      .filter((s) => !INVENTED_CREDIT.some((re) => re.test(s.text)))
+  );
 
   return {
     language: json.result?.language || fallbackLanguage,
     text: segments.map((s) => s.text).join(' ').trim(),
     segments,
   };
+}
+
+const HAS_WORD = /[\p{L}\p{N}]/u;
+
+/**
+ * Subtitle credits the model writes over silence or music, learned from
+ * subtitled video: nobody said them, and they must not appear in a council's
+ * record. Kept narrow on purpose (credits only, never short real phrases).
+ */
+export const INVENTED_CREDIT: RegExp[] = [
+  /amara\.org/i,
+  /sous-titr(?:es|age)\s+(?:r[ée]alis[ée]s?\s+)?par\b/i,
+  /sous-titrage\s+st'?\s*\d+/i,
+  /\bsubtitles?\s+by\b/i,
+];
+
+/** A run of this many identical cues or more is the model looping. */
+export const REPEAT_RUN = 3;
+
+/**
+ * Collapse a run of REPEAT_RUN+ consecutive cues with the same text into one
+ * cue covering the run. Two in a row stay (people do repeat themselves).
+ */
+export function collapseRepeats(
+  segments: TranscriptSegment[]
+): TranscriptSegment[] {
+  const key = (s: TranscriptSegment) =>
+    s.text.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const out: TranscriptSegment[] = [];
+  for (let i = 0; i < segments.length; ) {
+    let j = i + 1;
+    while (j < segments.length && key(segments[j]) === key(segments[i])) j++;
+    if (j - i >= REPEAT_RUN) {
+      out.push({ ...segments[i], end: segments[j - 1].end });
+    } else {
+      out.push(...segments.slice(i, j));
+    }
+    i = j;
+  }
+  return out;
+}
+
+/**
+ * whisper keeps at most n_text_ctx/2 (224) prompt tokens. Stay well under it
+ * by characters, cutting at a term boundary, so the list is never cut
+ * mid-name and the excess is dropped rather than rejected.
+ */
+export const MAX_PROMPT_CHARS = 600;
+
+export function vocabularyPrompt(terms: string[]): string {
+  let out = '';
+  for (const term of terms) {
+    const next = out ? `${out}, ${term}` : term;
+    if (next.length + 1 > MAX_PROMPT_CHARS) break;
+    out = next;
+  }
+  return out ? `${out}.` : '';
 }
 
 export class WhisperCppEngine implements TranscriptionEngine {
@@ -228,6 +294,13 @@ export class WhisperCppEngine implements TranscriptionEngine {
       '-np', // no progress prints; the JSON file is the contract
     ];
     if (this.opts.threads) args.push('-t', String(this.opts.threads));
+    const vocabulary = (this.opts.vocabulary ?? [])
+      .map((w) => w.trim())
+      .filter(Boolean);
+    if (vocabulary.length > 0) {
+      // Spawned without a shell: the prompt is one argument, never parsed.
+      args.push('--prompt', vocabularyPrompt(vocabulary));
+    }
 
     await this.exec(this.opts.binary, args);
     const raw = await readFile(`${prefix}.json`, 'utf-8');

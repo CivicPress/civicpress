@@ -447,6 +447,97 @@ describe('PUT /api/v1/records/:id/draft — version check (bug 1)', () => {
     expect((await load('published-elsewhere')).body.data.isDraft).toBe(false);
   });
 
+  describe('S8: a copy of the published record that is out of date', () => {
+    // The reported steps: the clerk opens a published record (no draft, base
+    // 0) while the admin holds the lock. The admin saves, publishes and
+    // leaves, so there is no draft again. The clerk's page, never reloaded,
+    // saves with base 0 — and used to create a draft from the OLD text, which
+    // a publish then put over the admin's changes without a word.
+    const clerkOpens = async (id: string) => {
+      const loaded = await load(id);
+      expect(loaded.body.data.isDraft).toBe(false);
+      return loaded.body.data.updated_at as string;
+    };
+    const adminEditsAndPublishes = async (id: string) => {
+      const saved = await put(id, {
+        title: 'Published',
+        type: 'policy',
+        markdownBody: "# Published\n\nthe admin's change",
+      });
+      expect(saved.status).toBe(200);
+      const pub = await request(app)
+        .post(`/api/v1/records/${id}/publish`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ status: 'published' });
+      expect([200, 201]).toContain(pub.status);
+      expect(await draftRow(id)).toBeNull();
+    };
+
+    it('a stale first save is refused and the published change survives', async () => {
+      const id = await publishedWithoutDraft();
+      const basePublishedAt = await clerkOpens(id);
+      await adminEditsAndPublishes(id);
+
+      const stale = await put(id, {
+        title: 'Published',
+        type: 'policy',
+        markdownBody: '# Published\n\nthe old text',
+        baseVersion: 0,
+        editSession: 'clerk-tab',
+        basePublishedAt,
+      });
+      expect(stale.status).toBe(409);
+      expect(stale.body.error.code).toBe('DRAFT_CONFLICT');
+      expect(stale.body.error.details).toEqual({ currentVersion: null });
+      expect(await draftRow(id)).toBeNull();
+      expect((await load(id)).body.data.markdownBody).toContain(
+        "the admin's change"
+      );
+    });
+
+    it('a first save from an up-to-date copy creates the draft as before', async () => {
+      const id = await publishedWithoutDraft();
+      const basePublishedAt = await clerkOpens(id);
+      const ok = await put(id, {
+        title: 'Published',
+        type: 'policy',
+        markdownBody: '# Published\n\nmy edit',
+        baseVersion: 0,
+        editSession: 'clerk-tab',
+        basePublishedAt,
+      });
+      expect(ok.status).toBe(200);
+      expect((await draftRow(id))?.markdown_body).toContain('my edit');
+    });
+
+    it("a client that does not send basePublishedAt keeps today's behaviour", async () => {
+      const id = await publishedWithoutDraft();
+      await clerkOpens(id);
+      await adminEditsAndPublishes(id);
+      const legacy = await put(id, {
+        title: 'Published',
+        type: 'policy',
+        markdownBody: 'legacy save',
+        baseVersion: 0,
+        editSession: 'old-ui',
+      });
+      expect(legacy.status).toBe(200);
+    });
+
+    it('refuses a malformed basePublishedAt with 400 and writes nothing', async () => {
+      const id = await publishedWithoutDraft();
+      const bad = await put(id, {
+        title: 'Published',
+        type: 'policy',
+        markdownBody: 'x',
+        baseVersion: 0,
+        basePublishedAt: 12,
+      });
+      expect(bad.status).toBe(400);
+      expect(await draftRow(id)).toBeNull();
+    });
+  });
+
   it('two saves on the same base racing over HTTP: exactly one wins', async () => {
     const v = await openSharedDraft('http-race');
     const results = await Promise.all([

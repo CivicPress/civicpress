@@ -723,139 +723,6 @@ onMounted(refresh);
           </div>
         </UCard>
 
-        <!-- Sessions -->
-        <UCard class="overflow-visible">
-          <template #header>
-            <div class="flex items-center justify-between">
-              <div>
-                <h3 class="text-lg font-semibold">
-                  {{ t('settings.broadcastBox.sessions') }}
-                </h3>
-                <p class="text-sm text-gray-600 dark:text-gray-400">
-                  {{ t('settings.broadcastBox.sessionsDescription') }}
-                </p>
-              </div>
-              <UButton
-                v-if="canCreateSessions"
-                icon="i-lucide-circle-play"
-                color="primary"
-                :disabled="devices.length === 0"
-                @click="openStart"
-              >
-                {{ t('settings.broadcastBox.startSession') }}
-              </UButton>
-            </div>
-          </template>
-
-          <div
-            v-if="sessions.length === 0"
-            class="py-6 text-center text-gray-500"
-          >
-            {{ t('settings.broadcastBox.noSessions') }}
-          </div>
-          <div v-else class="grid gap-3">
-            <div
-              v-for="s in sessions"
-              :key="s.id"
-              class="flex flex-col gap-2 rounded-lg border border-gray-200 dark:border-gray-800 p-3 sm:flex-row sm:items-center sm:justify-between"
-              data-testid="session-row"
-            >
-              <div class="min-w-0">
-                <div class="font-medium truncate">{{ sessionTitle(s) }}</div>
-                <div class="text-xs text-gray-500">
-                  {{ t('settings.broadcastBox.started') }}
-                  {{ formatDate(s.startedAt) }}
-                </div>
-                <div
-                  v-if="heldRedaction(s)"
-                  class="mt-1 space-y-1 text-xs"
-                  data-testid="redaction-hold"
-                >
-                  <div class="text-gray-700 dark:text-gray-300">
-                    {{ holdReasonText(heldRedaction(s)!) }}
-                  </div>
-                  <div
-                    v-if="heldRedaction(s)!.lastError"
-                    class="font-mono text-gray-500 break-words"
-                    data-testid="redaction-hold-error"
-                  >
-                    {{ heldRedaction(s)!.lastError }}
-                  </div>
-                  <div v-if="canManageStorage" class="flex flex-wrap gap-2">
-                    <UButton
-                      size="xs"
-                      color="primary"
-                      variant="soft"
-                      icon="i-lucide-rotate-ccw"
-                      :loading="redactionBusy === s.civicpressSessionId"
-                      data-testid="redaction-retry"
-                      @click="overrideRedaction(s, 'retry')"
-                    >
-                      {{ t('settings.broadcastBox.redactionHold.retry') }}
-                    </UButton>
-                    <UButton
-                      size="xs"
-                      color="warning"
-                      variant="soft"
-                      icon="i-lucide-globe"
-                      data-testid="redaction-publish"
-                      @click="publishConfirmFor = s"
-                    >
-                      {{ t('settings.broadcastBox.redactionHold.publish') }}
-                    </UButton>
-                  </div>
-                </div>
-              </div>
-              <div class="flex flex-wrap items-center gap-2">
-                <UBadge :color="sessionColor(s.status)" variant="soft">
-                  {{ statusLabel('session', s.status) }}
-                </UBadge>
-                <UBadge
-                  v-if="redaction[s.civicpressSessionId]"
-                  :color="redactionColor(redaction[s.civicpressSessionId])"
-                  variant="soft"
-                >
-                  {{ t('settings.broadcastBox.redaction')
-                  }}{{ t('common.colon') }}
-                  {{
-                    statusLabel('redaction', redaction[s.civicpressSessionId])
-                  }}
-                </UBadge>
-                <UButton
-                  v-if="s.status === 'recording'"
-                  :to="sessionRecordPath(s.civicpressSessionId)"
-                  size="sm"
-                  color="error"
-                  icon="i-lucide-radio"
-                  data-testid="open-live"
-                >
-                  {{ t('settings.broadcastBox.live.openLive') }}
-                </UButton>
-                <UButton
-                  v-else
-                  :to="sessionRecordPath(s.civicpressSessionId)"
-                  size="sm"
-                  variant="ghost"
-                  icon="i-lucide-external-link"
-                >
-                  {{ t('settings.broadcastBox.viewRecord') }}
-                </UButton>
-                <UButton
-                  v-if="canManageSessions && isActive(s)"
-                  size="sm"
-                  color="error"
-                  variant="soft"
-                  icon="i-lucide-circle-stop"
-                  :loading="stopBusyId === s.id"
-                  @click="stop(s)"
-                >
-                  {{ t('settings.broadcastBox.stop') }}
-                </UButton>
-              </div>
-            </div>
-          </div>
-        </UCard>
-
         <!-- Recording delivery: stopped recordings on their way -->
         <UCard
           v-if="deliverySessions.length > 0"
@@ -983,6 +850,139 @@ onMounted(refresh);
                   @click="abandonFor = s"
                 >
                   {{ t('settings.broadcastBox.delivery.abandon') }}
+                </UButton>
+              </div>
+            </div>
+          </div>
+        </UCard>
+
+        <!-- Sessions -->
+        <UCard class="overflow-visible">
+          <template #header>
+            <div class="flex items-center justify-between">
+              <div>
+                <h3 class="text-lg font-semibold">
+                  {{ t('settings.broadcastBox.sessions') }}
+                </h3>
+                <p class="text-sm text-gray-600 dark:text-gray-400">
+                  {{ t('settings.broadcastBox.sessionsDescription') }}
+                </p>
+              </div>
+              <UButton
+                v-if="canCreateSessions"
+                icon="i-lucide-circle-play"
+                color="primary"
+                :disabled="devices.length === 0"
+                @click="openStart"
+              >
+                {{ t('settings.broadcastBox.startSession') }}
+              </UButton>
+            </div>
+          </template>
+
+          <div
+            v-if="sessions.length === 0"
+            class="py-6 text-center text-gray-500"
+          >
+            {{ t('settings.broadcastBox.noSessions') }}
+          </div>
+          <div v-else class="grid gap-3">
+            <div
+              v-for="s in sessions"
+              :key="s.id"
+              class="flex flex-col gap-2 rounded-lg border border-gray-200 dark:border-gray-800 p-3 sm:flex-row sm:items-center sm:justify-between"
+              data-testid="session-row"
+            >
+              <div class="min-w-0">
+                <div class="font-medium truncate">{{ sessionTitle(s) }}</div>
+                <div class="text-xs text-gray-500">
+                  {{ t('settings.broadcastBox.started') }}
+                  {{ formatDate(s.startedAt) }}
+                </div>
+                <div
+                  v-if="heldRedaction(s)"
+                  class="mt-1 space-y-1 text-xs"
+                  data-testid="redaction-hold"
+                >
+                  <div class="text-gray-700 dark:text-gray-300">
+                    {{ holdReasonText(heldRedaction(s)!) }}
+                  </div>
+                  <div
+                    v-if="heldRedaction(s)!.lastError"
+                    class="font-mono text-gray-500 break-words"
+                    data-testid="redaction-hold-error"
+                  >
+                    {{ heldRedaction(s)!.lastError }}
+                  </div>
+                  <div v-if="canManageStorage" class="flex flex-wrap gap-2">
+                    <UButton
+                      size="xs"
+                      color="primary"
+                      variant="soft"
+                      icon="i-lucide-rotate-ccw"
+                      :loading="redactionBusy === s.civicpressSessionId"
+                      data-testid="redaction-retry"
+                      @click="overrideRedaction(s, 'retry')"
+                    >
+                      {{ t('settings.broadcastBox.redactionHold.retry') }}
+                    </UButton>
+                    <UButton
+                      size="xs"
+                      color="warning"
+                      variant="soft"
+                      icon="i-lucide-globe"
+                      data-testid="redaction-publish"
+                      @click="publishConfirmFor = s"
+                    >
+                      {{ t('settings.broadcastBox.redactionHold.publish') }}
+                    </UButton>
+                  </div>
+                </div>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <UBadge :color="sessionColor(s.status)" variant="soft">
+                  {{ statusLabel('session', s.status) }}
+                </UBadge>
+                <UBadge
+                  v-if="redaction[s.civicpressSessionId]"
+                  :color="redactionColor(redaction[s.civicpressSessionId])"
+                  variant="soft"
+                >
+                  {{ t('settings.broadcastBox.redaction')
+                  }}{{ t('common.colon') }}
+                  {{
+                    statusLabel('redaction', redaction[s.civicpressSessionId])
+                  }}
+                </UBadge>
+                <UButton
+                  v-if="s.status === 'recording'"
+                  :to="sessionRecordPath(s.civicpressSessionId)"
+                  size="sm"
+                  color="error"
+                  icon="i-lucide-radio"
+                  data-testid="open-live"
+                >
+                  {{ t('settings.broadcastBox.live.openLive') }}
+                </UButton>
+                <UButton
+                  v-else
+                  :to="sessionRecordPath(s.civicpressSessionId)"
+                  size="sm"
+                  variant="ghost"
+                  icon="i-lucide-external-link"
+                >
+                  {{ t('settings.broadcastBox.viewRecord') }}
+                </UButton>
+                <UButton
+                  v-if="canManageSessions && isActive(s)"
+                  size="sm"
+                  color="error"
+                  variant="soft"
+                  icon="i-lucide-circle-stop"
+                  :loading="stopBusyId === s.id"
+                  @click="stop(s)"
+                >
+                  {{ t('settings.broadcastBox.stop') }}
                 </UButton>
               </div>
             </div>
