@@ -88,7 +88,12 @@ export function registerServeCommand(cli: CAC) {
         spawnChild: () =>
           spawn(process.execPath, [apiEntry], {
             stdio: 'inherit',
-            env: { ...process.env, PORT: String(port) },
+            env: {
+              ...process.env,
+              PORT: String(port),
+              // The child stops if this supervisor dies (no orphan on the port).
+              CIVIC_SERVE_PARENT_PID: String(process.pid),
+            },
           }),
         restart: options.restart !== false,
         log: (message) => process.stderr.write(`  civic serve: ${message}\n`),
