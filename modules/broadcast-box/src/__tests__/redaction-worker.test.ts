@@ -453,7 +453,7 @@ describe('RedactionWorker', () => {
     expect(third).toEqual({ published: 0, held: 0, failed: 0 });
   });
 
-  it('G: bounded retry — failures count attempts, the cap escalates to awaiting_visibility', async () => {
+  it('G: bounded retry — failures count attempts, the cap escalates to needs_attention (D9)', async () => {
     const rec = sessionRecord({
       redaction_status: 'pending',
       duration_s: 60,
@@ -476,7 +476,12 @@ describe('RedactionWorker', () => {
 
     await worker.runOnce();
     expect(rec.metadata.capture.redaction_attempts).toBe(2);
-    expect(rec.metadata.capture.redaction_status).toBe('awaiting_visibility');
+    // A processing problem, not a review hold (D9): its own status + reason.
+    expect(rec.metadata.capture.redaction_status).toBe('needs_attention');
+    expect(rec.metadata.capture.redaction_hold_reason).toBe(
+      'attempts_exhausted'
+    );
+    expect(rec.metadata.capture.redaction_last_error).toMatch(/verification/);
     expect(rec.metadata.capture.public_file).toBeUndefined(); // never published
   });
 
@@ -582,6 +587,150 @@ describe('RedactionWorker', () => {
     expect(rec.metadata.capture.public_file).toBeUndefined();
     expect(rec.metadata.capture.redaction_status).toBe('pending');
   });
+
+  // ---------------------------------------------------------------------------
+  // P0-E: escalation tells the operator once, keeps the reason and the error,
+  // and the loop reports a heartbeat for /health/detailed.
+  // ---------------------------------------------------------------------------
+
+  it('P0-E: a review hold raises bb:redaction-escalated once, with its reason', async () => {
+    const rec = sessionRecord({
+      redaction_status: 'pending',
+      redaction_pending_since: new Date(Date.now() - 120_000).toISOString(),
+    }); // no segments → hold, already past the timeout
+    const records = fakeRecords([rec]);
+    const alerts = { redactionEscalated: vi.fn(async () => 1) };
+    const worker = new RedactionWorker({
+      records,
+      storage: fakeStorage(rawPath),
+      media: fakeMedia(),
+      logger: silentLogger,
+      visibilityTimeoutMs: 60_000,
+      alerts,
+    });
+    await worker.runOnce();
+    await worker.runOnce(); // terminal now: not scanned, not re-alerted
+    expect(rec.metadata.capture.redaction_status).toBe('awaiting_visibility');
+    expect(rec.metadata.capture.redaction_hold_reason).toBe(
+      'visibility_unknown'
+    );
+    expect(rec.metadata.capture.redaction_escalated_at).toBeTruthy();
+    expect(alerts.redactionEscalated).toHaveBeenCalledTimes(1);
+    expect(alerts.redactionEscalated).toHaveBeenCalledWith({
+      recordId: 'pv-1',
+      reason: 'visibility_unknown',
+    });
+  });
+
+  it('P0-E: exhausted retries raise one alert carrying the last error', async () => {
+    const rec = sessionRecord({
+      redaction_status: 'pending',
+      duration_s: 60,
+      segments: PARTIAL_SEGMENTS,
+    });
+    const records = fakeRecords([rec]);
+    const alerts = { redactionEscalated: vi.fn(async () => 1) };
+    const worker = new RedactionWorker({
+      records,
+      storage: fakeStorage(rawPath),
+      media: fakeMedia({ frameMaxLuma: vi.fn(async () => 200) }),
+      logger: silentLogger,
+      maxAttempts: 2,
+      alerts,
+    });
+    await worker.runOnce();
+    expect(alerts.redactionEscalated).not.toHaveBeenCalled();
+    expect(rec.metadata.capture.redaction_last_error).toMatch(/verification/);
+    await worker.runOnce();
+    await worker.runOnce();
+    expect(alerts.redactionEscalated).toHaveBeenCalledTimes(1);
+    expect(alerts.redactionEscalated.mock.calls[0][0]).toMatchObject({
+      recordId: 'pv-1',
+      reason: 'attempts_exhausted',
+      attempts: 2,
+    });
+    expect(alerts.redactionEscalated.mock.calls[0][0].lastError).toMatch(
+      /verification/
+    );
+  });
+
+  it('P0-E: a raw file missing from storage is recorded with its reason', async () => {
+    const rec = sessionRecord({
+      redaction_status: 'pending',
+      duration_s: 60,
+      segments: PARTIAL_SEGMENTS,
+    });
+    const records = fakeRecords([rec]);
+    const worker = new RedactionWorker({
+      records,
+      storage: { ...fakeStorage(rawPath), getFileById: vi.fn(async () => null) },
+      media: fakeMedia(),
+      logger: silentLogger,
+    });
+    await worker.runOnce();
+    expect(rec.metadata.capture.redaction_last_error).toBe(
+      'the raw recording is not in storage'
+    );
+  });
+
+  it('P0-E: fault — the inbox throws; the escalation is still written', async () => {
+    const rec = sessionRecord({
+      redaction_status: 'pending',
+      duration_s: 60,
+      segments: PARTIAL_SEGMENTS,
+    });
+    const records = fakeRecords([rec]);
+    const worker = new RedactionWorker({
+      records,
+      storage: fakeStorage(rawPath),
+      media: fakeMedia({ frameMaxLuma: vi.fn(async () => 200) }),
+      logger: silentLogger,
+      maxAttempts: 1,
+      alerts: {
+        redactionEscalated: vi.fn(async () => {
+          throw new Error('SQLITE_FULL');
+        }),
+      },
+    });
+    await expect(worker.runOnce()).resolves.toBeTruthy();
+    expect(rec.metadata.capture.redaction_status).toBe('needs_attention');
+  });
+
+  it('P0-E: heartbeat — idle before start, beats after each cycle, busy inside one', async () => {
+    const records = fakeRecords([]);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const media = fakeMedia({ available: vi.fn(async () => { await gate; return true; }) });
+    const worker = new RedactionWorker({
+      records,
+      storage: fakeStorage(rawPath),
+      media,
+      logger: silentLogger,
+    });
+    expect(worker.heartbeat()).toEqual({
+      running: false,
+      busy: false,
+      lastBeatAt: null,
+      pollIntervalMs: null,
+    });
+    const loop = worker.start(60_000);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(worker.heartbeat()).toMatchObject({
+      running: true,
+      busy: true,
+      pollIntervalMs: 60_000,
+    });
+    const before = worker.heartbeat().lastBeatAt!;
+    release();
+    await new Promise((r) => setTimeout(r, 10));
+    const hb = worker.heartbeat();
+    expect(hb.busy).toBe(false);
+    expect(hb.lastBeatAt!).toBeGreaterThanOrEqual(before);
+    worker.stop();
+    await loop;
+    expect(worker.heartbeat().running).toBe(false);
+  });
+
 });
 
 describe('hiddenWindowProbes', () => {

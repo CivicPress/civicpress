@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { TranscriptionWorker } from '../worker.js';
+import { TranscriptionWorker, transcriptionFailingKey } from '../worker.js';
 import { NoopEngine } from '../engines/noop.js';
 import type {
   RecordsGateway,
@@ -219,5 +219,106 @@ describe('TranscriptionWorker.runOnce', () => {
 describe('NoopEngine', () => {
   it('is never available, so the worker degrades gracefully', async () => {
     expect(await new NoopEngine().available()).toBe(false);
+  });
+});
+
+describe('P0-E: a transcription that keeps failing is told to the operator', () => {
+  const notifierFake = () => ({ systemError: vi.fn(async () => 1) });
+
+  it('raises bb:transcription-failing:<id> once after 3 failures in a row', async () => {
+    const gw = new FakeGateway([needs()]);
+    const notifier = notifierFake();
+    const w = new TranscriptionWorker({
+      records: gw,
+      engine: mockEngine({ throws: true }),
+      logger: silentLogger,
+      notifier,
+    });
+    await w.runOnce();
+    await w.runOnce();
+    expect(notifier.systemError).not.toHaveBeenCalled();
+    await w.runOnce();
+    await w.runOnce();
+    await w.runOnce();
+    expect(notifier.systemError).toHaveBeenCalledTimes(1);
+    const input = notifier.systemError.mock.calls[0][0];
+    expect(input.dedupeKey).toBe(transcriptionFailingKey('pv-2026-06-09'));
+    expect(input.dedupeKey).toBe('bb:transcription-failing:pv-2026-06-09');
+    expect(input.severity).toBe('warning');
+    expect(input.body).toMatch(/engine boom/);
+  });
+
+  it('a success in between resets the count', async () => {
+    const gw = new FakeGateway([needs()]);
+    const notifier = notifierFake();
+    let fail = true;
+    const engine: TranscriptionEngine = {
+      name: 'flaky',
+      available: vi.fn(async () => true),
+      transcribe: vi.fn(async () => {
+        if (fail) throw new Error('boom');
+        return TRANSCRIPT;
+      }),
+    };
+    const w = new TranscriptionWorker({
+      records: gw,
+      engine,
+      logger: silentLogger,
+      notifier,
+      failureAlertAfter: 2,
+    });
+    await w.runOnce(); // 1 failure
+    fail = false;
+    await w.runOnce(); // written: count reset
+    gw.sessions[0].transcript_status = undefined; // needs it again
+    fail = true;
+    await w.runOnce(); // 1 failure again, not 2
+    expect(notifier.systemError).not.toHaveBeenCalled();
+    await w.runOnce(); // 2 in a row now
+    expect(notifier.systemError).toHaveBeenCalledTimes(1);
+  });
+
+  it('fault: the inbox throws — the cycle still completes and the next one retries the alert', async () => {
+    const gw = new FakeGateway([needs()]);
+    const systemError = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('SQLITE_FULL'))
+      .mockResolvedValue(5);
+    const w = new TranscriptionWorker({
+      records: gw,
+      engine: mockEngine({ throws: true }),
+      logger: silentLogger,
+      notifier: { systemError },
+      failureAlertAfter: 1,
+    });
+    await expect(w.runOnce()).resolves.toMatchObject({ failed: 1 });
+    await w.runOnce();
+    await w.runOnce();
+    expect(systemError).toHaveBeenCalledTimes(2);
+  });
+
+  it('heartbeat: beats after a cycle; busy while one runs', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const engine: TranscriptionEngine = {
+      name: 'slow',
+      available: vi.fn(async () => {
+        await gate;
+        return false;
+      }),
+      transcribe: vi.fn(),
+    };
+    const w = new TranscriptionWorker({
+      records: new FakeGateway([]),
+      engine,
+      logger: silentLogger,
+    });
+    expect(w.heartbeat()).toMatchObject({ running: false, lastBeatAt: null });
+    const cycle = w.runOnce();
+    expect(w.heartbeat().busy).toBe(true);
+    release();
+    await cycle;
+    expect(w.heartbeat().busy).toBe(false);
+    expect(typeof w.heartbeat().lastBeatAt).toBe('number');
   });
 });

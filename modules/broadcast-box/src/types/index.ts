@@ -396,6 +396,49 @@ export interface SessionMetadata {
    * session, so each level is raised once even after the operator dismisses it.
    */
   unconfirmedAlert?: { level: 'warning' | 'critical'; at: string };
+
+  /**
+   * The device's `capture.alert` events for this session (P0 contract
+   * section 3), newest last, at most MAX_CAPTURE_ALERTS.
+   */
+  captureAlerts?: CaptureAlertEntry[];
+
+  /**
+   * Stop reconciliation (P0 contract section 7, cmd_dedupe devices only):
+   * how many times stop was re-sent because the device still reported the
+   * session as capturing, and when.
+   */
+  stopResend?: { count: number; lastSentAt: string; lastResult?: string };
+
+  /** The server marked this `failed` session `recording` again (contract 7). */
+  adoptedAt?: string;
+
+  /**
+   * Set once a `stopping` session has had no device report for the stale
+   * window and the operator was told (so a dismissed alert is not re-raised).
+   */
+  stuckStoppingAlert?: { at: string };
+
+  /** The operator gave up on this session (sets `failed`, keeps any file). */
+  abandoned?: { at: string; by: string; previousStatus: SessionStatus };
+}
+
+/** Kinds of `capture.alert` (P0 contract section 3). */
+export type CaptureAlertKind =
+  | 'process_exited'
+  | 'device_lost'
+  | 'disk_low'
+  | 'start_failed'
+  | 'recovered';
+
+export interface CaptureAlertEntry {
+  kind: CaptureAlertKind;
+  detail: string;
+  part: number | null;
+  /** The device's timestamp. */
+  at: string;
+  /** When CivicPress received it. */
+  receivedAt: string;
 }
 
 /** Outbox states a device reports for a recording (P0 contract section 2). */

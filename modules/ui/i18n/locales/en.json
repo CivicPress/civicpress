@@ -357,6 +357,19 @@
         "sessions": "Sessions",
         "permits": "Permits",
         "private": "Private"
+      },
+      "recordingHeldTitle": "Recording held for review",
+      "recordingHeldDesc": "Staff are checking which parts of this meeting can be made public (closed-session portions are never published). The recording will appear here once that review is done.",
+      "recordingProblemTitle": "Recording not available yet",
+      "recordingProblemDesc": "There was a problem preparing this recording for publication. Staff have been told and will publish it once it is fixed.",
+      "staff": {
+        "holdVisibility": "The device did not say which parts of the meeting were in camera, so nothing was published.",
+        "holdAttempts": "Preparing the public video kept failing, so nothing was published.",
+        "retry": "Retry",
+        "publish": "Publish",
+        "publishConfirm": "Publish the whole recording? Only if the whole meeting was public. Any part the device recorded as in camera is still blanked.",
+        "publishYes": "Yes, publish",
+        "failed": "The request did not go through."
       }
     },
     "linkedRecords": {
@@ -877,12 +890,32 @@
           "recording": "recording",
           "stopping": "finishing",
           "complete": "complete",
-          "failed": "failed"
+          "failed": "failed",
+          "encoding": "encoding",
+          "uploading": "uploading"
         },
         "redaction": {
           "pending": "pending",
           "awaiting_visibility": "waiting for review",
-          "complete": "complete"
+          "complete": "complete",
+          "needs_attention": "needs attention"
+        },
+        "delivery": {
+          "recorded": "on the device",
+          "uploading": "uploading",
+          "finalized": "received, confirming",
+          "confirmed": "received",
+          "needs_attention": "needs attention",
+          "gave_up": "device gave up",
+          "missing": "not arriving",
+          "waiting": "waiting for the device"
+        },
+        "captureAlert": {
+          "process_exited": "recording process stopped",
+          "device_lost": "camera or microphone disconnected",
+          "disk_low": "device storage low",
+          "start_failed": "recording could not start",
+          "recovered": "recovered after an interruption"
         }
       },
       "redaction": "redaction",
@@ -991,6 +1024,33 @@
         "mismatchTitle": "The device and this page disagree",
         "mismatchDevicePublic": "The device reports it is recording IN PUBLIC, but this page shows in camera. What is recorded follows the device. Use the button below to set the state again, and check that this warning goes away.",
         "mismatchDeviceInCamera": "The device reports it is in camera, but this page shows a public session. What is recorded follows the device. Use the button below to set the state again, and check that this warning goes away."
+      },
+      "redactionHold": {
+        "visibilityUnknown": "Held for review: the device did not say which parts of the meeting were in camera, so nothing was published.",
+        "attemptsExhausted": "Preparing the public video failed {attempts} time(s). Nothing was published.",
+        "retry": "Retry",
+        "publish": "Publish",
+        "publishTitle": "Publish the whole recording?",
+        "publishDescription": "Only do this if the whole meeting was public. Any part the device recorded as in camera is still blanked.",
+        "retried": "Redaction queued again.",
+        "published": "Queued for publication as a public recording."
+      },
+      "delivery": {
+        "title": "Recordings on their way",
+        "description": "Stopped recordings that have not reached CivicPress yet, and where each one stands.",
+        "stoppedAt": "stopped",
+        "attempts": "Upload attempts: {count}",
+        "nextAttempt": "next try",
+        "captureAlert": "Device reported:",
+        "stopResent": "Stop sent again {count} time(s): the device kept recording.",
+        "stuck": "No word from the device about this recording for hours.",
+        "retry": "Retry upload",
+        "retrySent": "The device is trying the upload again.",
+        "retryNothing": "The device had nothing to retry for this recording.",
+        "abandon": "Abandon",
+        "abandonTitle": "Abandon this recording?",
+        "abandonDescription": "The session is marked failed. Nothing is deleted: if the recording still arrives, it is kept and attached to its record.",
+        "abandoned": "Session marked failed."
       }
     },
     "title": "Settings",

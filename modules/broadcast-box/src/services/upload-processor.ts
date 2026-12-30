@@ -18,6 +18,7 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { UploadJobModel } from '../models/upload-job.js';
+import type { BroadcastBoxAlerts } from './operator-alerts.js';
 import type {
   UploadJob,
   UploadStatus,
@@ -50,7 +51,9 @@ export class UploadProcessor {
     private logger: Logger,
     // Optional: emits `broadcast-box:recording:complete` on finalize so the
     // recording is linked to its CivicPress session record (capture block).
-    private hookSystem?: HookSystem
+    private hookSystem?: HookSystem,
+    // Optional (P0-E): operator inbox alert when a finalize fails.
+    private alerts?: Pick<BroadcastBoxAlerts, 'finalizeFailed'>
   ) {
     this.uploadModel = new UploadJobModel(db, logger);
     this.uploadsDir = path.join(systemDataDir, 'tmp', 'uploads');
@@ -434,6 +437,8 @@ export class UploadProcessor {
             sessionId: upload.sessionId,
             storageFileId: storageResult.file.id,
             deviceId: upload.deviceId,
+            // Lets a link failure be reported against this upload (P0-E).
+            uploadId,
           });
         } catch (hookError) {
           this.logger.error('Failed to emit recording:complete hook', {
@@ -484,6 +489,20 @@ export class UploadProcessor {
             error: rollbackError,
           });
         }
+      }
+
+      // Tell the operator (P0-E). Deduped per upload; never throws.
+      if (this.alerts) {
+        await this.alerts
+          .finalizeFailed({
+            uploadId,
+            sessionId: upload.sessionId,
+            deviceId: upload.deviceId,
+            fileName: upload.fileName,
+            fileSize: upload.fileSize,
+            error,
+          })
+          .catch(() => null);
       }
 
       throw error;

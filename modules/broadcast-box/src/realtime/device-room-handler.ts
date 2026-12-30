@@ -597,6 +597,7 @@ export class DeviceRoomHandler implements RoomTypeHandler {
           {
             sessionId: reported.session_id ?? null,
             visibility: reported.visibility ?? null,
+            state: typeof reported.state === 'string' ? reported.state : null,
             uploadsPending: pendingUploads(
               (payload?.eventData ?? payload)?.upload
             ),

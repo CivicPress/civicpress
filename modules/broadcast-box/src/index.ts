@@ -27,3 +27,4 @@ export * from './realtime/index.js';
 // Explicitly export the registration function for dynamic imports
 export { registerBroadcastBoxServices } from './broadcast-box-services.js';
 export { registerBroadcastBoxRoutes } from './api/index.js';
+export * from './services/operator-alerts.js';

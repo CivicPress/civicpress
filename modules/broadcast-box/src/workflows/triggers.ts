@@ -9,6 +9,7 @@ import { coreInfo } from '@civicpress/core';
 import type { SessionController } from '../services/session-controller.js';
 import type { DeviceManager } from '../services/device-manager.js';
 import type { UploadProcessor } from '../services/upload-processor.js';
+import type { BroadcastBoxAlerts } from '../services/operator-alerts.js';
 
 export class BroadcastBoxWorkflowTriggers {
   constructor(
@@ -16,7 +17,10 @@ export class BroadcastBoxWorkflowTriggers {
     private sessionController: SessionController,
     private deviceManager: DeviceManager,
     private uploadProcessor: UploadProcessor,
-    private logger: Logger
+    private logger: Logger,
+    // Optional (P0-E): operator inbox alert when a stored recording cannot be
+    // linked to its session record.
+    private alerts?: Pick<BroadcastBoxAlerts, 'linkFailed'>
   ) {}
 
   /**
@@ -208,6 +212,7 @@ export class BroadcastBoxWorkflowTriggers {
     sessionId: string;
     storageFileId: string;
     deviceId: string;
+    uploadId?: string;
   }): Promise<void> {
     // Link file to session record
     try {
@@ -226,8 +231,21 @@ export class BroadcastBoxWorkflowTriggers {
         operation: 'broadcast-box:workflows:file-link-error',
         sessionId: data.sessionId,
         storageFileId: data.storageFileId,
+        uploadId: data.uploadId,
         error: error instanceof Error ? error.message : String(error),
       });
+      // The file is stored but nothing points at it: without the link it is
+      // never redacted, published or transcribed. Tell the operator (P0-E).
+      if (this.alerts) {
+        await this.alerts
+          .linkFailed({
+            uploadId: data.uploadId,
+            sessionId: data.sessionId,
+            storageFileId: data.storageFileId,
+            error,
+          })
+          .catch(() => null);
+      }
     }
 
     // The upload finalized → the recording session is now truthfully complete

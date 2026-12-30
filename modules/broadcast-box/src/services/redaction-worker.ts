@@ -34,6 +34,7 @@ import {
   type TimeRange,
 } from '@civicpress/transcription';
 import type { MediaProcessor, MediaProbe } from './redaction-ffmpeg.js';
+import type { BroadcastBoxAlerts } from './operator-alerts.js';
 
 /** Verification thresholds (design: black ≈ luma 16, silence ≈ -91 dB). */
 const MAX_BLACK_LUMA = 48;
@@ -203,11 +204,31 @@ export interface RedactionWorkerOptions {
   visibilityTimeoutMs?: number;
   /**
    * Bounded retry (Commit G): after this many failed redaction attempts the
-   * session escalates to `awaiting_visibility` instead of retrying forever
+   * session escalates to `needs_attention` instead of retrying forever
    * (no permanent 'failed' latch — a human decides). Default 5.
    */
   maxAttempts?: number;
+  /** Operator inbox (P0-E): told once per escalation. */
+  alerts?: Pick<BroadcastBoxAlerts, 'redactionEscalated'>;
 }
+
+/** Liveness of the worker loop, for /health/detailed (P0-E). */
+export interface WorkerHeartbeat {
+  /** The poll loop is running (start() called, stop() not). */
+  running: boolean;
+  /** A cycle is in progress (a long encode is not a hang). */
+  busy: boolean;
+  /** When the last cycle finished, or the loop started (ms epoch). */
+  lastBeatAt: number | null;
+  pollIntervalMs: number | null;
+}
+
+/**
+ * Why a session left the automatic path (written as
+ * `capture.redaction_hold_reason` so the UI can say why and offer the
+ * matching action).
+ */
+export type RedactionHoldReason = 'visibility_unknown' | 'attempts_exhausted';
 
 export interface RedactionRunSummary {
   published: number;
@@ -217,8 +238,24 @@ export interface RedactionRunSummary {
 
 const SYSTEM_USER = { id: 1, username: 'system', role: 'admin' };
 
-/** Capture states that can never become work for this worker again. */
-const TERMINAL_REDACTION_STATUS = new Set(['complete', 'awaiting_visibility']);
+/**
+ * Capture states that can never become work for this worker again.
+ * `awaiting_visibility` = held for review (the visibility of the meeting is
+ * unknown); `needs_attention` = redaction kept failing (D9: a processing
+ * problem, distinct from a review hold). Both leave only through the
+ * operator override (Retry / Publish), which sets `pending` again.
+ */
+const TERMINAL_REDACTION_STATUS = new Set([
+  'complete',
+  'awaiting_visibility',
+  'needs_attention',
+]);
+
+const MAX_ERROR_CHARS = 500;
+const clipError = (error: unknown) => {
+  const text = error instanceof Error ? error.message : String(error ?? '');
+  return text.length > MAX_ERROR_CHARS ? text.slice(0, MAX_ERROR_CHARS) : text;
+};
 
 /** Read a field that may live under `metadata` or be lifted top-level. */
 function field<T>(record: Record<string, any>, key: string): T | undefined {
@@ -250,11 +287,36 @@ export class RedactionWorker {
   private sleepTimer: NodeJS.Timeout | null = null;
   private wakeSleep: (() => void) | null = null;
   private warnedUnavailable = false;
+  private busy = false;
+  private lastBeatAt: number | null = null;
+  private pollIntervalMs: number | null = null;
+  /** Why the last processSession returned 'failed' (no throw). */
+  private failureReason: string | null = null;
 
   constructor(private readonly opts: RedactionWorkerOptions) {}
 
+  /** Loop liveness for the health check. */
+  heartbeat(): WorkerHeartbeat {
+    return {
+      running: this.running,
+      busy: this.busy,
+      lastBeatAt: this.lastBeatAt,
+      pollIntervalMs: this.pollIntervalMs,
+    };
+  }
+
   /** One poll cycle. Per-session failures are contained; never throws. */
   async runOnce(): Promise<RedactionRunSummary> {
+    this.busy = true;
+    try {
+      return await this.runCycle();
+    } finally {
+      this.busy = false;
+      this.lastBeatAt = Date.now();
+    }
+  }
+
+  private async runCycle(): Promise<RedactionRunSummary> {
     const { records, media, logger } = this.opts;
     const summary: RedactionRunSummary = { published: 0, held: 0, failed: 0 };
 
@@ -295,12 +357,17 @@ export class RedactionWorker {
       if (!capture?.av_file || capture.redaction_status !== 'pending') continue;
 
       try {
+        this.failureReason = null;
         const outcome = await this.processSession(id, capture);
         if (outcome === 'published') summary.published++;
         else if (outcome === 'held') summary.held++;
         else {
           summary.failed++;
-          await this.recordFailure(id, capture).catch(() => {});
+          await this.recordFailure(
+            id,
+            capture,
+            this.failureReason ?? 'redaction failed'
+          ).catch(() => {});
         }
       } catch (error) {
         summary.failed++;
@@ -309,7 +376,9 @@ export class RedactionWorker {
           recordId: id,
           error: error instanceof Error ? error.message : String(error),
         });
-        await this.recordFailure(id, capture).catch(() => {});
+        await this.recordFailure(id, capture, clipError(error)).catch(
+          () => {}
+        );
       }
     }
 
@@ -379,6 +448,7 @@ export class RedactionWorker {
         recordId,
         avFile: capture.av_file,
       });
+      this.failureReason = 'the raw recording is not in storage';
       return 'failed';
     }
     // Operate on the provider's local path — a multi-hour recording must
@@ -393,6 +463,7 @@ export class RedactionWorker {
         recordId,
         rawPath,
       });
+      this.failureReason = 'the raw recording file cannot be read';
       return 'failed';
     }
 
@@ -486,12 +557,21 @@ export class RedactionWorker {
     }
     const sinceMs = Date.parse(sinceIso);
     if (Number.isFinite(sinceMs) && Date.now() - sinceMs > timeoutMs) {
-      await records.mergeCapture(
+      const escalated = await records.mergeCapture(
         recordId,
-        { redaction_status: 'awaiting_visibility' },
+        {
+          redaction_status: 'awaiting_visibility',
+          redaction_hold_reason: 'visibility_unknown',
+          redaction_escalated_at: new Date().toISOString(),
+        },
         SYSTEM_USER,
         { precondition: stillPending }
       );
+      if (escalated) {
+        await this.opts.alerts
+          ?.redactionEscalated({ recordId, reason: 'visibility_unknown' })
+          .catch(() => null);
+      }
       logger.warn(
         'redaction: visibility unknown past timeout — awaiting manual review',
         {
@@ -505,12 +585,15 @@ export class RedactionWorker {
 
   /**
    * Commit G bounded retry: count failed attempts on the capture block; at
-   * the cap, escalate to `awaiting_visibility` (manual review) instead of
-   * retrying forever — and never latch a permanent 'failed'.
+   * the cap, escalate to `needs_attention` (D9; it used to reuse
+   * `awaiting_visibility`, which reads as a review hold) instead of retrying
+   * forever — and never latch a permanent 'failed'. The last error is kept
+   * (`redaction_last_error`) so the operator can see why.
    */
   private async recordFailure(
     recordId: string,
-    capture: SessionCapture
+    capture: SessionCapture,
+    lastError: string
   ): Promise<void> {
     const { records, logger } = this.opts;
     const maxAttempts = this.opts.maxAttempts ?? 5;
@@ -518,17 +601,30 @@ export class RedactionWorker {
       (Number((capture as Record<string, unknown>).redaction_attempts) || 0) +
       1;
     const escalate = attempts >= maxAttempts;
-    await records.mergeCapture(
+    const merged = await records.mergeCapture(
       recordId,
       escalate
         ? {
             redaction_attempts: attempts,
-            redaction_status: 'awaiting_visibility',
+            redaction_last_error: lastError,
+            redaction_status: 'needs_attention',
+            redaction_hold_reason: 'attempts_exhausted',
+            redaction_escalated_at: new Date().toISOString(),
           }
-        : { redaction_attempts: attempts },
+        : { redaction_attempts: attempts, redaction_last_error: lastError },
       SYSTEM_USER,
       { precondition: (c) => c.redaction_status === 'pending' }
     );
+    if (escalate && merged) {
+      await this.opts.alerts
+        ?.redactionEscalated({
+          recordId,
+          reason: 'attempts_exhausted',
+          attempts,
+          lastError,
+        })
+        .catch(() => null);
+    }
     if (escalate) {
       logger.warn(
         'redaction: attempt cap reached — awaiting manual review (still unpublished)',
@@ -660,6 +756,8 @@ export class RedactionWorker {
   async start(pollIntervalMs: number): Promise<void> {
     this.running = true;
     this.stopRequested = false;
+    this.pollIntervalMs = pollIntervalMs;
+    this.lastBeatAt = Date.now();
     while (this.running) {
       try {
         await this.runOnce();

@@ -1817,6 +1817,24 @@ export function createDefaultEventHandlers(
     });
   });
 
+  // capture.alert (P0 contract section 3): capture died, a source vanished,
+  // the device disk is low, a start failed, or capture recovered.
+  registry.registerHandler('capture.alert', async (event, context) => {
+    const payload = event.payload?.eventData ?? event.payload;
+    if (context.recordingStatus) {
+      await context.recordingStatus.handleCaptureAlert(
+        context.deviceId,
+        payload
+      );
+      return;
+    }
+    coreWarn('Device capture alert (no recording status service)', {
+      operation: 'broadcast-box:event:capture-alert',
+      deviceId: context.deviceId,
+      kind: typeof payload?.kind === 'string' ? payload.kind : undefined,
+    });
+  });
+
   // Register upload.progress handler
   registry.registerHandler('upload.progress', async (event, context) => {
     const { sessionId, progress } = event.payload;

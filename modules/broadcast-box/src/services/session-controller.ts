@@ -30,6 +30,11 @@ import type { DeviceConnectionTracker } from './device-connection-tracker.js';
 import type { RoomManager } from '@civicpress/realtime';
 import type { ProtocolHandler } from '../websocket/protocol.js';
 import type { DeviceCommandService } from './device-command-service.js';
+import { hasProtocolFlag } from './recording-status.js';
+import {
+  stuckStoppingKey,
+  type BroadcastBoxAlerts,
+} from './operator-alerts.js';
 
 /**
  * The device did not confirm a visibility change. The stored state was NOT
@@ -93,6 +98,45 @@ export function parseSourceFallbacks(ackPayload: unknown): SourceFallback[] {
  */
 export const UPLOAD_MISSING_GRACE_MS = 60_000;
 
+/**
+ * Stop reconciliation (P0 contract section 7). Only for devices that
+ * advertise `protocol.cmd_dedupe`: they dedupe command ids and ignore a stop
+ * naming another session, so a re-sent stop is safe. Legacy devices are
+ * driven exactly as before (never a second stop).
+ *
+ * While a `stopping` session's device still reports it as the session it is
+ * capturing, stop is re-sent after these delays (then every 5 min).
+ */
+export const STOP_RESEND_BACKOFF_MS = [30_000, 60_000, 120_000, 240_000];
+export const STOP_RESEND_MAX_MS = 5 * 60_000;
+/** A `failed` session the device reports capturing is adopted if younger. */
+export const ADOPT_MAX_AGE_MS = 6 * 60 * 60_000;
+/** A `stopping` session with no device report for this long is stuck. */
+export const STUCK_STOPPING_MS = 6 * 60 * 60_000;
+/** How often the stuck-stopping sweep runs. */
+export const STUCK_STOPPING_SWEEP_MS = 10 * 60_000;
+/** Statuses an operator may abandon: stopped, recording not arrived. */
+export const ABANDONABLE_STATUSES: SessionStatus[] = [
+  'stopping',
+  'encoding',
+  'uploading',
+];
+
+/** Delay before the (count+1)-th re-send of stop. */
+export function stopResendDelay(count: number): number {
+  return count < STOP_RESEND_BACKOFF_MS.length
+    ? STOP_RESEND_BACKOFF_MS[count]!
+    : STOP_RESEND_MAX_MS;
+}
+
+/**
+ * The device's session state says it is capturing. Older reports carry no
+ * state: then the session id alone means "active", as it always has.
+ */
+function reportsCapturing(state: string | null | undefined): boolean {
+  return state === undefined || state === null || state === 'capturing';
+}
+
 const INTERRUPTED_ON_DEVICE =
   'Recording interrupted: the device is no longer recording this session';
 
@@ -129,6 +173,16 @@ export class SessionController {
   private visibilityDisagreesSince = new Map<string, number>();
   /** sessionId → when the device first had nothing left to send for it. */
   private uploadAbsentSince = new Map<string, number>();
+  /** sessionId → stop re-send bookkeeping (contract section 7). */
+  private stopResends = new Map<
+    string,
+    { count: number; lastSentAt: number; inFlight?: Promise<void> }
+  >();
+  /** sessionId → when its device last reported it as its active session. */
+  private lastActiveReport = new Map<string, number>();
+  private stuckSweepTimer?: NodeJS.Timeout;
+  private stuckSweepBootTimer?: NodeJS.Timeout;
+  private stuckSweeping = false;
 
   constructor(
     private deviceManager: DeviceManager,
@@ -141,7 +195,9 @@ export class SessionController {
     // FA-BB-008: when present, start_session is delivered via the ack-gated
     // command service so the session only becomes 'recording' once the device
     // confirms it. Optional so existing constructors keep working.
-    private deviceCommandService?: DeviceCommandService
+    private deviceCommandService?: DeviceCommandService,
+    // P0-E: operator inbox (stuck `stopping` sessions). Optional.
+    private alerts?: Pick<BroadcastBoxAlerts, 'raise'>
   ) {
     this.sessionModel = new BroadcastSessionModel(db, logger);
     this.deviceEventModel = new DeviceEventModel(db, logger);
@@ -651,8 +707,21 @@ export class SessionController {
       throw new Error(`Session not found: ${sessionId}`);
     }
 
-    // Idempotent: if already stopping or complete, return current session (e.g. user clicked Stop again)
-    if (session.status === 'stopping' || session.status === 'complete') {
+    // A Stop press on a `stopping` session re-sends stop to a device that
+    // dedupes commands (contract section 7): the first stop may never have
+    // arrived. Legacy devices: idempotent, nothing is sent, as before.
+    if (session.status === 'stopping') {
+      if (
+        this.deviceCommandService &&
+        (await this.supportsCmdDedupe(session.deviceId))
+      ) {
+        await this.resendStop(session, 'operator');
+        return (await this.sessionModel.getById(sessionId)) ?? session;
+      }
+      return session;
+    }
+    // Idempotent: already complete (e.g. user clicked Stop again)
+    if (session.status === 'complete') {
       return session;
     }
     // Session was never recording or already failed: mark complete so UI can recover (no device command)
@@ -843,6 +912,8 @@ export class SessionController {
       visibility?: string | null;
       /** Recordings the device still has queued or is uploading. */
       uploadsPending?: number | null;
+      /** The device's session state (`capturing`, `idle`, …), when sent. */
+      state?: string | null;
     },
     now: number = Date.now()
   ): Promise<BroadcastSession[]> {
@@ -874,7 +945,414 @@ export class SessionController {
     }
 
     await this.reconcileStoppedSessions(device?.id ?? deviceId, report, now);
+
+    const devId = device?.id ?? deviceId;
+    if (report.sessionId) this.lastActiveReport.set(report.sessionId, now);
+    if (
+      report.sessionId &&
+      reportsCapturing(report.state) &&
+      this.deviceCommandService &&
+      (await this.supportsCmdDedupe(devId, device))
+    ) {
+      await this.reconcileActiveOnDevice(devId, report.sessionId, now);
+    }
     return interrupted;
+  }
+
+  // -- Stop reconciliation (P0 contract section 7) ----------------------------
+
+  /** The device advertises `protocol.cmd_dedupe` (live flags, else stored). */
+  private async supportsCmdDedupe(
+    deviceId: string,
+    known?: unknown
+  ): Promise<boolean> {
+    const live = this.connectionTracker.getProtocol?.(deviceId);
+    if (live !== undefined) return hasProtocolFlag(live, 'cmd_dedupe');
+    try {
+      const device =
+        (known as { capabilities?: unknown } | null | undefined) ??
+        (await this.deviceManager.getDevice(deviceId));
+      const stored = (
+        device?.capabilities as
+          | { protocol?: Record<string, number> }
+          | undefined
+      )?.protocol;
+      return hasProtocolFlag(stored, 'cmd_dedupe');
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * The device (cmd_dedupe) reports `sessionId` as the session it is
+   * capturing. A `stopping` one gets stop again on the backoff; a `failed`
+   * one is adopted back to `recording` when it started less than 6 h ago
+   * (a start acked after its timeout, a loss the device recovered from), and
+   * otherwise stopped.
+   */
+  private async reconcileActiveOnDevice(
+    deviceId: string,
+    sessionId: string,
+    now: number
+  ): Promise<void> {
+    const session = await this.sessionModel.getById(sessionId);
+    if (!session || session.deviceId !== deviceId) return;
+
+    if (session.status === 'stopping') {
+      this.maybeResendStop(session, now);
+      return;
+    }
+    if (session.status !== 'failed') {
+      this.stopResends.delete(session.id);
+      return;
+    }
+
+    const startedAt = (session.startedAt ?? session.createdAt)?.getTime?.();
+    const young =
+      typeof startedAt === 'number' &&
+      Number.isFinite(startedAt) &&
+      now - startedAt < ADOPT_MAX_AGE_MS;
+    // Two in-flight sessions on one record would overwrite each other's
+    // capture: then the device is told to stop instead.
+    const rivals = young
+      ? (
+          (await this.sessionModel.list({
+            civicpressSessionId: session.civicpressSessionId,
+          })) ?? []
+        ).filter(
+          (s) =>
+            s.id !== session.id && IN_FLIGHT_SESSION_STATUSES.includes(s.status)
+        )
+      : [];
+    if (young && !session.metadata?.abandoned && rivals.length === 0) {
+      await this.adoptSession(session, now);
+      return;
+    }
+    this.maybeResendStop(session, now);
+  }
+
+  /** A failed session the device is in fact recording: back to `recording`. */
+  private async adoptSession(
+    session: BroadcastSession,
+    now: number
+  ): Promise<void> {
+    this.stopResends.delete(session.id);
+    this.missingOnDeviceSince.delete(session.id);
+    const at = new Date(now).toISOString();
+    await this.sessionModel.update(session.id, {
+      status: 'recording',
+      error: '',
+      ...(session.startedAt ? {} : { startedAt: session.createdAt }),
+      metadata: { ...(session.metadata ?? {}), adoptedAt: at },
+    });
+    this.connectionTracker.updateDeviceState(session.deviceId, {
+      status: 'recording',
+      activeSessionId: session.id,
+    });
+    await this.deviceEventModel.create({
+      id: uuidv4(),
+      deviceId: session.deviceId,
+      eventType: 'session.adopted',
+      eventData: { sessionId: session.id, previousError: session.error },
+    });
+    coreWarn('Device is recording a session marked failed: adopted it back', {
+      operation: 'broadcast-box:session:adopted',
+      sessionId: session.id,
+      deviceId: session.deviceId,
+      previousError: session.error,
+    });
+  }
+
+  /** Re-send stop if the backoff since the last send has elapsed. */
+  private maybeResendStop(session: BroadcastSession, now: number): void {
+    let state = this.stopResends.get(session.id);
+    if (!state) {
+      const persisted = session.metadata?.stopResend;
+      const last =
+        (persisted?.lastSentAt ? Date.parse(persisted.lastSentAt) : NaN) ||
+        session.stoppedAt?.getTime() ||
+        // A failed session was never stopped by us: the first stop goes now.
+        now - STOP_RESEND_MAX_MS;
+      state = { count: persisted?.count ?? 0, lastSentAt: last };
+      this.stopResends.set(session.id, state);
+    }
+    if (state.inFlight) return;
+    if (now - state.lastSentAt < stopResendDelay(state.count)) return;
+    const entry = state;
+    entry.inFlight = this.resendStop(session, 'still-capturing', now).finally(
+      () => {
+        entry.inFlight = undefined;
+      }
+    );
+  }
+
+  /** Resolves when every stop re-send started by a report has finished. */
+  async settleStopResends(): Promise<void> {
+    await Promise.all(
+      [...this.stopResends.values()].map((s) => s.inFlight ?? undefined)
+    );
+  }
+
+  /**
+   * Send stop_session again for `session` and record it. Never throws: a
+   * re-send is best effort and the next report or press tries again.
+   */
+  private async resendStop(
+    session: BroadcastSession,
+    reason: 'operator' | 'still-capturing',
+    now: number = Date.now()
+  ): Promise<void> {
+    if (!this.deviceCommandService) return;
+    const state = this.stopResends.get(session.id) ?? {
+      count: session.metadata?.stopResend?.count ?? 0,
+      lastSentAt: now,
+    };
+    state.count += 1;
+    state.lastSentAt = now;
+    this.stopResends.set(session.id, state);
+
+    let lastResult = 'sent';
+    try {
+      const result = await this.deviceCommandService.executeCommand({
+        deviceId: session.deviceId,
+        action: 'stop_session',
+        payload: { sessionId: session.id },
+        source: { type: 'api' },
+      });
+      lastResult = result?.success
+        ? 'acknowledged'
+        : result?.errorCode || result?.error || 'not acknowledged';
+    } catch (error) {
+      lastResult = error instanceof Error ? error.message : String(error);
+    }
+    lastResult = lastResult.slice(0, 200);
+
+    try {
+      const fresh = (await this.sessionModel.getById(session.id)) ?? session;
+      await this.sessionModel.update(session.id, {
+        metadata: {
+          ...(fresh.metadata ?? {}),
+          stopResend: {
+            count: state.count,
+            lastSentAt: new Date(state.lastSentAt).toISOString(),
+            lastResult,
+          },
+        },
+      });
+      await this.deviceEventModel.create({
+        id: uuidv4(),
+        deviceId: session.deviceId,
+        eventType: 'session.stop_resent',
+        eventData: {
+          sessionId: session.id,
+          reason,
+          count: state.count,
+          result: lastResult,
+        },
+      });
+    } catch (error) {
+      coreWarn('Could not record a stop re-send', {
+        operation: 'broadcast-box:session:stop-resend-record-error',
+        sessionId: session.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    coreWarn('Stop re-sent: the device still reports the session active', {
+      operation: 'broadcast-box:session:stop-resent',
+      sessionId: session.id,
+      deviceId: session.deviceId,
+      reason,
+      count: state.count,
+      result: lastResult,
+    });
+  }
+
+  // -- Stuck `stopping` sweep + abandon (contract section 7) -------------------
+
+  /**
+   * Alert on `stopping` sessions of cmd_dedupe devices that have had no
+   * device report for STUCK_STOPPING_MS: the device does not hold the
+   * session, has not reported its recording, and nothing arrived. Raised once
+   * per session (`metadata.stuckStoppingAlert`); the operator may then
+   * abandon it. Returns the alerts raised.
+   */
+  async sweepStuckStopping(now: number = Date.now()): Promise<number> {
+    if (this.stuckSweeping) return 0;
+    this.stuckSweeping = true;
+    let raised = 0;
+    const dedupeCache = new Map<string, boolean>();
+    try {
+      let stopping: BroadcastSession[] = [];
+      try {
+        stopping = await this.sessionModel.list({ status: 'stopping' });
+      } catch (error) {
+        coreWarn('Stuck-stopping sweep could not list sessions', {
+          operation: 'broadcast-box:session:stuck-sweep-list-error',
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return 0;
+      }
+      for (const session of stopping) {
+        try {
+          if (session.metadata?.stuckStoppingAlert) continue;
+          let dedupe = dedupeCache.get(session.deviceId);
+          if (dedupe === undefined) {
+            dedupe = await this.supportsCmdDedupe(session.deviceId);
+            dedupeCache.set(session.deviceId, dedupe);
+          }
+          if (!dedupe) continue;
+          const last = this.lastDeviceReportAt(session);
+          if (last === null || now - last <= STUCK_STOPPING_MS) continue;
+          if (await this.alertStuckStopping(session, now, last)) raised++;
+        } catch (error) {
+          coreWarn('Stuck-stopping sweep failed for a session', {
+            operation: 'broadcast-box:session:stuck-sweep-session-error',
+            sessionId: session.id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    } finally {
+      this.stuckSweeping = false;
+    }
+    return raised;
+  }
+
+  /** The latest time the device said anything about this session. */
+  private lastDeviceReportAt(session: BroadcastSession): number | null {
+    const times = [
+      session.stoppedAt?.getTime(),
+      this.lastActiveReport.get(session.id),
+      session.metadata?.deviceRecording?.receivedAt
+        ? Date.parse(session.metadata.deviceRecording.receivedAt)
+        : undefined,
+    ].filter((t): t is number => typeof t === 'number' && Number.isFinite(t));
+    return times.length ? Math.max(...times) : null;
+  }
+
+  private async alertStuckStopping(
+    session: BroadcastSession,
+    now: number,
+    last: number
+  ): Promise<boolean> {
+    if (!this.alerts) return false;
+    const hours = Math.floor((now - last) / 3_600_000);
+    const title = session.metadata?.title
+      ? `"${session.metadata.title}"`
+      : `session ${session.civicpressSessionId || session.id}`;
+    const id = await this.alerts.raise({
+      title: `Stopped recording has not arrived: ${title}`,
+      body:
+        `This recording was stopped, but for ${hours} h the device has not ` +
+        `reported it and nothing has been uploaded. If the device is gone or ` +
+        `the recording is lost, abandon the session from the Broadcast Box ` +
+        `page (any file that still arrives is kept).`,
+      data: {
+        sessionId: session.id,
+        civicpressSessionId: session.civicpressSessionId,
+        deviceId: session.deviceId,
+        lastReportAt: new Date(last).toISOString(),
+        hours,
+      },
+      dedupeKey: stuckStoppingKey(session.id),
+      severity: 'warning',
+    });
+    if (id === null) return false; // retried next sweep
+    const fresh = (await this.sessionModel.getById(session.id)) ?? session;
+    await this.sessionModel.update(session.id, {
+      metadata: {
+        ...(fresh.metadata ?? {}),
+        stuckStoppingAlert: { at: new Date(now).toISOString() },
+      },
+    });
+    coreWarn('Stopping session has had no device report', {
+      operation: 'broadcast-box:session:stuck-stopping',
+      sessionId: session.id,
+      deviceId: session.deviceId,
+      hours,
+    });
+    return true;
+  }
+
+  /** Run the stuck-stopping sweep on a timer (unref'd). */
+  startStuckStoppingSweep(
+    intervalMs: number = STUCK_STOPPING_SWEEP_MS,
+    bootDelayMs = 60_000
+  ): void {
+    this.stopStuckStoppingSweep();
+    const run = () => {
+      this.sweepStuckStopping().catch((error) => {
+        coreWarn('Stuck-stopping sweep failed', {
+          operation: 'broadcast-box:session:stuck-sweep-error',
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    };
+    this.stuckSweepBootTimer = setTimeout(run, bootDelayMs);
+    this.stuckSweepBootTimer.unref?.();
+    this.stuckSweepTimer = setInterval(run, intervalMs);
+    this.stuckSweepTimer.unref?.();
+  }
+
+  stopStuckStoppingSweep(): void {
+    if (this.stuckSweepBootTimer) clearTimeout(this.stuckSweepBootTimer);
+    if (this.stuckSweepTimer) clearInterval(this.stuckSweepTimer);
+    this.stuckSweepBootTimer = undefined;
+    this.stuckSweepTimer = undefined;
+  }
+
+  /**
+   * The operator gives up on a stopped session whose recording never
+   * arrived: it becomes `failed`. Nothing is deleted — a recording that still
+   * arrives is linked as usual (finalize does not look at the status). Only
+   * from a stopped-not-arrived status; no device command is sent.
+   */
+  async abandonSession(
+    sessionId: string,
+    actor: string
+  ): Promise<BroadcastSession> {
+    const session = await this.sessionModel.getById(sessionId);
+    if (!session) {
+      throw new Error(`Session not found: ${sessionId}`);
+    }
+    if (!ABANDONABLE_STATUSES.includes(session.status)) {
+      throw new Error(
+        `Session ${sessionId} cannot be abandoned: its status is ${session.status}`
+      );
+    }
+    const at = new Date().toISOString();
+    const updated = await this.sessionModel.update(sessionId, {
+      status: 'failed',
+      error: 'Abandoned by an operator: the recording did not arrive',
+      metadata: {
+        ...(session.metadata ?? {}),
+        abandoned: { at, by: actor, previousStatus: session.status },
+      },
+    });
+    this.stopResends.delete(sessionId);
+    this.uploadAbsentSince.delete(sessionId);
+    this.lastActiveReport.delete(sessionId);
+    const cs = this.connectionTracker.getConnectionState(session.deviceId);
+    if (cs?.state?.activeSessionId === sessionId) {
+      this.connectionTracker.updateDeviceState(session.deviceId, {
+        status: 'idle',
+        activeSessionId: undefined,
+      });
+    }
+    await this.deviceEventModel.create({
+      id: uuidv4(),
+      deviceId: session.deviceId,
+      eventType: 'session.abandoned',
+      eventData: { sessionId, by: actor, previousStatus: session.status },
+    });
+    coreWarn('Session abandoned by an operator', {
+      operation: 'broadcast-box:session:abandoned',
+      sessionId,
+      deviceId: session.deviceId,
+      by: actor,
+      previousStatus: session.status,
+    });
+    return updated;
   }
 
   /**
@@ -1270,6 +1748,10 @@ export class SessionController {
       redaction_status: 'pending',
       redaction_attempts: 0,
       redaction_pending_since: new Date().toISOString(),
+      // Back on the automatic path: the hold and its reason no longer apply.
+      redaction_hold_reason: null,
+      redaction_last_error: null,
+      redaction_escalated_at: null,
     };
     if (action === 'publish_public') {
       patch.all_public = true;

@@ -30,6 +30,7 @@ import {
   type BlobStore,
   type RecordStore,
   type TranscriptionEngine,
+  type TranscriptionAlertNotifier,
 } from '@civicpress/transcription';
 
 /** Outcome of attempting to start the in-process transcription worker. */
@@ -120,6 +121,8 @@ export async function startInProcessTranscription(
     language: config.language,
     leadPadS: config.leadPadS,
     trailPadS: config.trailPadS,
+    // P0-E: a session that keeps failing is raised in the operator inbox.
+    notifier: resolveOperatorNotifier(civicPress, logger),
   });
 
   // Fire-and-forget the poll loop; a loop error must not reject start().
@@ -130,4 +133,21 @@ export async function startInProcessTranscription(
     `In-process transcription worker started (engine=${engine.name}, language=${config.language}, poll=${config.pollIntervalMs}ms)`
   );
   return { worker, started: true };
+}
+
+/** The operator inbox, or null (alerts off) when core has none. */
+function resolveOperatorNotifier(
+  civicPress: CivicPress,
+  logger: Logger
+): TranscriptionAlertNotifier | null {
+  try {
+    const notifier = civicPress.getOperatorNotifier?.();
+    return notifier ?? null;
+  } catch (error) {
+    logger.warn(
+      'Transcription: operator notifier unavailable; failure alerts are off:',
+      error
+    );
+    return null;
+  }
 }

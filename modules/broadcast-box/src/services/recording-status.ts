@@ -23,12 +23,26 @@ import type { Logger } from '@civicpress/core';
 import { v4 as uuidv4 } from 'uuid';
 import type {
   BroadcastSession,
+  CaptureAlertEntry,
+  CaptureAlertKind,
   DeviceRecordingState,
   DeviceRecordingStatus,
   SessionMetadata,
   SessionStatus,
 } from '../types/index.js';
 import type { DeviceProtocolFlags } from './device-connection-tracker.js';
+import { captureAlertKey } from './operator-alerts.js';
+
+/** `capture.alert` kinds (P0 contract section 3); anything else is ignored. */
+export const CAPTURE_ALERT_KINDS: readonly CaptureAlertKind[] = [
+  'process_exited',
+  'device_lost',
+  'disk_low',
+  'start_failed',
+  'recovered',
+];
+/** Capture alerts kept on a session (newest last). */
+export const MAX_CAPTURE_ALERTS = 20;
 
 /** Outbox states from the contract; anything else is ignored. */
 export const DEVICE_RECORDING_STATES: readonly DeviceRecordingState[] = [
@@ -640,6 +654,173 @@ export class RecordingStatusService {
     return true;
   }
 
+  // -- capture.alert -----------------------------------------------------------
+
+  /**
+   * The device's `capture.alert` (P0 contract section 3): capture died, a
+   * source vanished, the device disk is low, a start failed, or capture
+   * recovered into a new part. Stored on the session it names (when the
+   * device owns it) and raised in the operator inbox under
+   * `bb:capture-alert:<sessionId>:<kind>`, so a crash loop is one open row.
+   * An alert outside any session (or for a session this device does not
+   * own) is keyed by the device instead. Returns false for a malformed
+   * payload. Never changes the session status.
+   */
+  async handleCaptureAlert(
+    deviceId: string,
+    payload: unknown,
+    now: Date = new Date()
+  ): Promise<boolean> {
+    if (!payload || typeof payload !== 'object') return false;
+    const p0 = payload as Record<string, unknown>;
+    const p =
+      p0.eventData && typeof p0.eventData === 'object'
+        ? (p0.eventData as Record<string, unknown>)
+        : p0;
+    const kind = p.kind;
+    if (
+      typeof kind !== 'string' ||
+      !CAPTURE_ALERT_KINDS.includes(kind as CaptureAlertKind)
+    ) {
+      return false;
+    }
+    const entry: CaptureAlertEntry = {
+      kind: kind as CaptureAlertKind,
+      detail: shortString(p.detail, MAX_ERROR_CHARS),
+      part:
+        typeof p.part === 'number' && Number.isInteger(p.part) && p.part >= 0
+          ? p.part
+          : null,
+      at: shortString(p.at, 64) || now.toISOString(),
+      receivedAt: now.toISOString(),
+    };
+
+    // Which session, if any: the device session id (= our session id), else
+    // the record, and only a session this device owns.
+    let session: BroadcastSession | null = null;
+    const sid = shortString(p.session_id, MAX_ID_CHARS);
+    const rid = shortString(p.civicpress_session_id, 256);
+    try {
+      if (sid) session = await this.deps.sessions.getById(sid);
+      if (!session && rid) {
+        session = await this.deps.sessions.getByCivicPressSessionId(rid);
+      }
+    } catch (error) {
+      coreWarn('capture.alert: session lookup failed', {
+        operation: 'broadcast-box:recording-status:capture-alert-lookup',
+        deviceId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      session = null;
+    }
+    if (session && session.deviceId !== deviceId) {
+      coreWarn("capture.alert names another device's session — not stored", {
+        operation: 'broadcast-box:recording-status:capture-alert-forbidden',
+        deviceId,
+        sessionId: session.id,
+      });
+      session = null;
+    }
+
+    if (session) {
+      try {
+        await this.withLock(session.id, async () => {
+          const fresh =
+            (await this.deps.sessions.getById(session!.id)) ?? session!;
+          const list = [...(fresh.metadata?.captureAlerts ?? []), entry].slice(
+            -MAX_CAPTURE_ALERTS
+          );
+          await this.deps.sessions.update(fresh.id, {
+            metadata: { ...(fresh.metadata ?? {}), captureAlerts: list },
+          });
+        });
+      } catch (error) {
+        // The inbox below matters more than the copy on the session.
+        coreWarn('capture.alert could not be stored on the session', {
+          operation: 'broadcast-box:recording-status:capture-alert-store',
+          deviceId,
+          sessionId: session.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    if (this.deps.notifier) {
+      const device = await this.safeDevice(deviceId);
+      const name = device?.name ?? 'the device';
+      const label = session ? sessionLabel(session) : name;
+      const what: Record<CaptureAlertKind, string> = {
+        process_exited: 'Recording process stopped',
+        device_lost: 'Camera or microphone disconnected',
+        disk_low: 'Device storage is low',
+        start_failed: 'Recording could not start',
+        recovered: 'Recording recovered after an interruption',
+      };
+      const hint: Record<CaptureAlertKind, string> = {
+        process_exited:
+          'The device restarts capture into a new part; check the recording ' +
+          'once it arrives for a gap.',
+        device_lost: 'Check the cable and the input selected for this device.',
+        disk_low:
+          'Free space on the device (confirmed recordings can be removed) ' +
+          'before the next meeting.',
+        start_failed:
+          'Check the device, its camera and microphone, then start again.',
+        recovered:
+          'Capture continues in a new part. The recording may have a short gap.',
+      };
+      try {
+        await this.deps.notifier.systemError({
+          title: `${what[entry.kind]}: ${label}`,
+          body:
+            `${name} reported "${entry.kind}"` +
+            (entry.part !== null ? ` (part ${entry.part})` : '') +
+            (entry.detail ? `: ${entry.detail}` : '.') +
+            ` ${hint[entry.kind]}`,
+          data: {
+            deviceId,
+            sessionId: session?.id ?? null,
+            civicpressSessionId: session?.civicpressSessionId ?? (rid || null),
+            kind: entry.kind,
+            part: entry.part,
+            detail: entry.detail,
+            at: entry.at,
+          },
+          dedupeKey: captureAlertKey(
+            session?.id ?? `device-${deviceId}`,
+            entry.kind
+          ),
+          severity:
+            entry.kind === 'disk_low' || entry.kind === 'recovered'
+              ? 'warning'
+              : 'critical',
+        });
+      } catch (error) {
+        coreWarn('capture.alert could not be raised in the inbox', {
+          operation: 'broadcast-box:recording-status:capture-alert-notify',
+          deviceId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    await this.logEvent(deviceId, 'capture.alert', {
+      sessionId: session?.id ?? null,
+      kind: entry.kind,
+      part: entry.part,
+      detail: entry.detail,
+    });
+    coreWarn('Device capture alert', {
+      operation: 'broadcast-box:recording-status:capture-alert',
+      deviceId,
+      sessionId: session?.id,
+      kind: entry.kind,
+      part: entry.part,
+      detail: entry.detail || undefined,
+    });
+    return true;
+  }
+
   // -- Unconfirmed sweep -------------------------------------------------------
 
   /**
@@ -693,6 +874,8 @@ export class RecordingStatusService {
   ): Promise<boolean> {
     const rec = candidate.metadata?.deviceRecording;
     if (rec?.state === 'confirmed') return false;
+    // The operator gave up on it (abandon): no more reminders.
+    if (candidate.metadata?.abandoned) return false;
 
     // Legacy devices never send `confirmed`: leave their sessions alone
     // unless the device has reported an outbox row for this one.

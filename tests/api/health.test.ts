@@ -44,6 +44,12 @@ describe('Health API', () => {
     expect(response.body.data.platform).toBeDefined();
     expect(response.body.data.arch).toBeDefined();
     expect(response.body.data.pid).toBeDefined();
+    // P0-E: dependency checks — a real database write and the instance's disk.
+    expect(response.body.data.checks.database.status).toBe('ok');
+    expect(
+      response.body.data.checks.disk.map((d: { label: string }) => d.label)
+    ).toEqual(expect.arrayContaining(['data']));
+    expect(response.body.data.problems).toEqual([]);
   });
 
   it('should test validation error logging', async () => {

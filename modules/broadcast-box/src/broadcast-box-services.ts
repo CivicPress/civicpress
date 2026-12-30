@@ -40,6 +40,10 @@ import {
   type RecordingStatusNotifier,
 } from './services/recording-status.js';
 import { ProtocolHandler } from './websocket/protocol.js';
+import {
+  BroadcastBoxAlerts,
+  type AlertNotifier,
+} from './services/operator-alerts.js';
 import { BroadcastBoxWorkflowTriggers } from './workflows/triggers.js';
 import { BroadcastBoxWorkflowActions } from './workflows/actions.js';
 
@@ -377,6 +381,26 @@ export async function registerBroadcastBoxServices(
     }
   );
 
+  // Operator inbox alerts for the recording path (P0-E). The notifier is
+  // resolved on each alert, so registration order cannot switch alerts off.
+  container.singleton('broadcastBoxAlerts', (c: ServiceContainer) => {
+    let warned = false;
+    return new BroadcastBoxAlerts(() => {
+      try {
+        return c.resolve<AlertNotifier>('operatorNotifier');
+      } catch {
+        if (!warned) {
+          warned = true;
+          c.resolve<Logger>('logger').warn(
+            'Operator notifier unavailable: broadcast-box alerts are off',
+            { operation: 'broadcast-box:alerts:no-notifier' }
+          );
+        }
+        return null;
+      }
+    });
+  });
+
   // Register SessionController as singleton
   container.singleton(
     'broadcastBoxSessionController',
@@ -414,7 +438,8 @@ export async function registerBroadcastBoxServices(
         recordManager,
         db,
         logger,
-        deviceCommandService
+        deviceCommandService,
+        c.resolve<BroadcastBoxAlerts>('broadcastBoxAlerts')
       );
     }
   );
@@ -477,7 +502,8 @@ export async function registerBroadcastBoxServices(
       storageService,
       systemDataDir,
       logger,
-      hookSystem
+      hookSystem,
+      c.resolve<BroadcastBoxAlerts>('broadcastBoxAlerts')
     );
 
     // Initialize uploads directory
@@ -534,6 +560,26 @@ export async function registerBroadcastBoxServices(
     }
   }
 
+  // Sweep for `stopping` sessions of cmd_dedupe devices with no device report
+  // for 6 h (P0 contract section 7): one operator alert each, then the
+  // operator may abandon them. Unref'd timers.
+  if (process.env.BROADCAST_BOX_STOPPING_SWEEP_ENABLED !== 'false') {
+    try {
+      const controller = container.resolve<SessionController>(
+        'broadcastBoxSessionController'
+      );
+      controller.startStuckStoppingSweep();
+      container.registerInstance('broadcastBoxStoppingSweep', {
+        stop: () => controller.stopStuckStoppingSweep(),
+      });
+    } catch (error) {
+      logger.warn('Failed to start the stuck-stopping sweep', {
+        operation: 'broadcast-box:session:stuck-sweep-start-failed',
+        error,
+      });
+    }
+  }
+
   // Register + start the FA-BB-002 redaction worker: the only path that makes
   // a recording publicly visible (verified blanked variant → public_file).
   // Gated by env (default on wherever broadcast-box mounts); ffmpeg-missing
@@ -552,6 +598,7 @@ export async function registerBroadcastBoxServices(
         storage: storageService as any,
         media: new FfmpegMediaProcessor({ logger }),
         logger,
+        alerts: container.resolve<BroadcastBoxAlerts>('broadcastBoxAlerts'),
       });
       void redactionWorker.start(pollIntervalMs).catch((error) => {
         logger.error('Redaction worker loop terminated unexpectedly', {
@@ -647,7 +694,8 @@ export async function registerBroadcastBoxServices(
       sessionController,
       deviceManager,
       uploadProcessor,
-      logger
+      logger,
+      container.resolve<BroadcastBoxAlerts>('broadcastBoxAlerts')
     );
     triggers.registerTriggers();
   } catch (e: any) {
