@@ -177,6 +177,7 @@ describe('P1-A resumable upload + async finalize (platform)', () => {
     await db.initialize();
     await applyMigration(db, '001_initial_schema.sql');
     await applyMigration(db, '007_upload_resume.sql');
+    await applyMigration(db, '009_chunk_layout.sql');
     for (const id of [DEVICE, OTHER]) {
       await db
         .getAdapter()

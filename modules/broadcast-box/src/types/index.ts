@@ -571,6 +571,21 @@ export interface UploadJob {
   /** When the link reconciler may try again. */
   linkNextAt?: Date;
   linkError?: string;
+  /**
+   * P2 contract section 2: chunk layout declared at create (both or
+   * neither). When stored, every chunk must be `chunkSize` bytes (the last
+   * one the exact remainder) and `chunkNumber < declaredTotalChunks`.
+   */
+  chunkSize?: number;
+  declaredTotalChunks?: number;
+  /**
+   * Running byte total of the stored chunks (migration 009): a cache of the
+   * chunk files on disk, which stay the source of truth. Null / undefined =
+   * unknown (a pre-009 row, or a chunk write interrupted between its file
+   * write and its DB update): the next chunk rescans the directory once.
+   * Internal — never on the wire.
+   */
+  receivedBytes?: number | null;
 }
 
 export type LinkStatus = 'pending' | 'linked' | 'failed';
@@ -722,4 +737,7 @@ export interface CreateUploadRequest {
   mimeType: string;
   /** The recording was recovered after a device crash (P1-F). */
   recovered?: boolean;
+  /** P2 contract section 2: declared chunk layout (both or neither). */
+  chunkSize?: number;
+  totalChunks?: number;
 }

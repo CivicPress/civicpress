@@ -295,6 +295,12 @@ export async function registerBroadcastBoxServices(
         '008_media_jobs'
       );
 
+      // Migration 009: declared chunk layout + running byte total (P2)
+      await executeMigration(
+        path.join(migrationsDir, '009_chunk_layout.sql'),
+        '009_chunk_layout'
+      );
+
       logger.info('Broadcast Box database migrations completed');
     }
   } catch (migrationError: any) {

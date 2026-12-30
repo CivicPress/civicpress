@@ -15,7 +15,10 @@ import { Router, Response } from 'express';
 import { body, param, query, validationResult } from 'express-validator';
 import type { Logger } from '@civicpress/core';
 import multer from 'multer';
-import type { UploadProcessor } from '../services/upload-processor.js';
+import {
+  parseChunkSha256Header,
+  type UploadProcessor,
+} from '../services/upload-processor.js';
 import type { CreateUploadRequest, UploadStatus } from '../types/index.js';
 import type { DeviceAuthenticatedRequest } from '../middleware/device-auth.js';
 import {
@@ -144,6 +147,14 @@ export function createUploadsRouter(
           fileHash: req.body.fileHash,
           mimeType: req.body.mimeType,
           ...(req.body.recovered === true ? { recovered: true } : {}),
+          // P2 contract section 2: optional declared layout, validated
+          // (400 ERR_CHUNK_LAYOUT) by the processor.
+          ...(req.body.chunkSize !== undefined
+            ? { chunkSize: req.body.chunkSize }
+            : {}),
+          ...(req.body.totalChunks !== undefined
+            ? { totalChunks: req.body.totalChunks }
+            : {}),
         };
 
         // Authorization: the device may only create an upload for a session it
@@ -210,12 +221,18 @@ export function createUploadsRouter(
         const chunkNumber = parseInt(req.body.chunkNumber);
         const chunk = req.file.buffer;
 
+        // P2 contract section 1: optional per-chunk digest. Malformed -> 400
+        // ERR_CHUNK_HASH_INVALID here; a mismatch is 422
+        // ERR_CHUNK_HASH_MISMATCH from the processor, before any write.
+        const sha256 = parseChunkSha256Header(req.headers['x-chunk-sha256']);
+
         // Authorization: the device may only upload to its own upload job.
         const result = await uploadProcessor.processChunk(
           req.params.id,
           chunk,
           chunkNumber,
-          req.device!.deviceId
+          req.device!.deviceId,
+          sha256 !== undefined ? { sha256 } : {}
         );
 
         res.json({

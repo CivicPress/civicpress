@@ -26,12 +26,17 @@ export class UploadJobModel {
     // `metadata` (migration 007) only when there is some, so an instance
     // whose 007 has not run yet still accepts plain creates.
     const withMeta = upload.metadata !== undefined;
+    // Likewise the declared chunk layout (migration 009): legacy creates
+    // never name the columns.
+    const withLayout =
+      upload.chunkSize !== undefined &&
+      upload.declaredTotalChunks !== undefined;
     await this.db.getAdapter().execute(
       `INSERT INTO broadcast_uploads (
         id, session_id, device_id, file_path, file_name, file_size,
         file_hash, mime_type, status, progress_percent, storage_location,
-        error, started_at, completed_at, created_at, updated_at${withMeta ? ', metadata' : ''}
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${withMeta ? ', ?' : ''})`,
+        error, started_at, completed_at, created_at, updated_at${withMeta ? ', metadata' : ''}${withLayout ? ', chunk_size, total_chunks, received_bytes' : ''}
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${withMeta ? ', ?' : ''}${withLayout ? ', ?, ?, 0' : ''})`,
       [
         upload.id,
         upload.sessionId,
@@ -50,11 +55,13 @@ export class UploadJobModel {
         createdAt.toISOString(),
         updatedAt.toISOString(),
         ...(withMeta ? [JSON.stringify(upload.metadata)] : []),
+        ...(withLayout ? [upload.chunkSize, upload.declaredTotalChunks] : []),
       ]
     );
 
     return {
       ...upload,
+      ...(withLayout ? { receivedBytes: 0 } : {}),
       createdAt,
       updatedAt,
     };
@@ -249,6 +256,33 @@ export class UploadJobModel {
       [deviceId, sessionId, fileHash]
     );
     return rows.length > 0 ? this.mapRowToUpload(rows[0]) : null;
+  }
+
+  /**
+   * P2: set the running byte total (and progress) of the stored chunks.
+   * `null` marks it unknown — written BEFORE a chunk file is replaced, so a
+   * crash between the file rename and the following update leaves NULL and
+   * the next chunk re-derives the total from disk instead of trusting a
+   * stale number.
+   */
+  async setReceivedBytes(
+    id: string,
+    receivedBytes: number | null,
+    progressPercent?: number
+  ): Promise<void> {
+    const sets = ['received_bytes = ?', 'updated_at = ?'];
+    const params: any[] = [receivedBytes, new Date().toISOString()];
+    if (progressPercent !== undefined) {
+      sets.push('progress_percent = ?');
+      params.push(progressPercent);
+    }
+    params.push(id);
+    await this.db
+      .getAdapter()
+      .execute(
+        `UPDATE broadcast_uploads SET ${sets.join(', ')} WHERE id = ?`,
+        params
+      );
   }
 
   /** `pending -> uploading` on the first chunk. False when it was not pending. */
@@ -522,6 +556,14 @@ export class UploadJobModel {
         typeof row.link_attempts === 'number' ? row.link_attempts : undefined,
       linkNextAt: row.link_next_at ? new Date(row.link_next_at) : undefined,
       linkError: row.link_error || undefined,
+      chunkSize: positiveInt(row.chunk_size),
+      declaredTotalChunks: positiveInt(row.total_chunks),
+      receivedBytes:
+        typeof row.received_bytes === 'number' && row.received_bytes >= 0
+          ? row.received_bytes
+          : row.received_bytes === null
+            ? null
+            : undefined,
     };
   }
 }
@@ -534,4 +576,10 @@ function parseMetadata(raw: unknown): Record<string, unknown> | undefined {
   } catch {
     return undefined;
   }
+}
+
+function positiveInt(raw: unknown): number | undefined {
+  return typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0
+    ? raw
+    : undefined;
 }
