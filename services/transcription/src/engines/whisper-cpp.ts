@@ -16,7 +16,7 @@
  */
 
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm, access } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, access, stat } from 'node:fs/promises';
 import { constants as FS } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -44,6 +44,11 @@ export interface WhisperCppEngineOptions {
 }
 
 /** The subset of whisper.cpp `-oj` output this adapter consumes. */
+/** Public ranges shorter than this are not transcribed (see transcribe()). */
+export const MIN_RANGE_S = 1.0;
+/** A 16 kHz mono s16 WAV header; +3200 bytes = 0.1 s of audio. */
+const WAV_HEADER_BYTES = 44;
+
 export interface WhisperJson {
   result?: { language?: string };
   transcription?: Array<{
@@ -119,8 +124,15 @@ export class WhisperCppEngine implements TranscriptionEngine {
       //         starts at 0, so we shift its timestamps back to absolute here.
       //         An empty list never reaches here — the worker skips a
       //         fully-in-camera session.
+      // A public range under MIN_RANGE_S (the sliver left between two
+      // padded in-camera windows, or past the end of the audio) holds no
+      // speech whisper can use, and whisper-cli cannot read a near-empty
+      // WAV: it exits 0 without writing its JSON, which failed the whole
+      // transcript on every poll cycle, for ever. Skip those ranges.
       const ranges: Array<TimeRange | null> =
-        input.publicRanges === null ? [null] : input.publicRanges;
+        input.publicRanges === null
+          ? [null]
+          : input.publicRanges.filter((r) => r.end - r.start >= MIN_RANGE_S);
 
       const all: TranscriptSegment[] = [];
       let detectedLanguage = lang;
@@ -200,6 +212,10 @@ export class WhisperCppEngine implements TranscriptionEngine {
         slice,
       ]);
       inputWav = slice;
+      // A range past the end of the audio slices to a header-only WAV.
+      if ((await stat(slice)).size <= WAV_HEADER_BYTES + 3200) {
+        return { transcription: [] };
+      }
     }
 
     const prefix = join(workDir, `out-${index}`);

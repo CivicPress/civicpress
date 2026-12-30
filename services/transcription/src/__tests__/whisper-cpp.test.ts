@@ -7,6 +7,10 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync, chmodSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   WhisperCppEngine,
   toWhisperLanguage,
@@ -52,7 +56,9 @@ describe('mapWhisperJson', () => {
   });
   it('uses whisper result.language, else the fallback', () => {
     expect(mapWhisperJson(json, 'fr-CA').language).toBe('fr');
-    expect(mapWhisperJson({ transcription: [] }, 'fr-CA').language).toBe('fr-CA');
+    expect(mapWhisperJson({ transcription: [] }, 'fr-CA').language).toBe(
+      'fr-CA'
+    );
   });
 });
 
@@ -116,5 +122,76 @@ describe('WhisperCppEngine integration (real binary)', () => {
       }
     },
     60_000
+  );
+});
+
+function haveFfmpeg(): boolean {
+  try {
+    execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe('WhisperCppEngine: public ranges whisper cannot read', () => {
+  // A fake whisper-cli that records each call and, like the real one on a
+  // near-empty WAV, exits 0 WITHOUT writing its JSON.
+  function setup() {
+    const dir = mkdtempSync(join(tmpdir(), 'whisper-short-'));
+    const calls = join(dir, 'calls.log');
+    const bin = join(dir, 'fake-whisper');
+    writeFileSync(bin, `#!/bin/sh\necho call >> "${calls}"\nexit 0\n`);
+    chmodSync(bin, 0o755);
+    const model = join(dir, 'model.bin');
+    writeFileSync(model, 'x');
+    const audio = join(dir, 'clip.wav');
+    execFileSync('ffmpeg', [
+      '-nostdin',
+      '-loglevel',
+      'error',
+      '-y',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=440:duration=3',
+      '-ar',
+      '16000',
+      '-ac',
+      '1',
+      audio,
+    ]);
+    return { bin, model, audio, calls };
+  }
+
+  it.skipIf(!haveFfmpeg())(
+    'a sub-second range is skipped, so the transcript does not fail for ever',
+    async () => {
+      const { bin, model, audio, calls } = setup();
+      const engine = new WhisperCppEngine({ binary: bin, model });
+      const result = await engine.transcribe({
+        audio: { path: audio },
+        language: 'fr',
+        // the sliver left after padded in-camera windows (record-1797132372133)
+        publicRanges: [{ start: 2.64, end: 3.0 }],
+      });
+      expect(result.segments).toEqual([]);
+      expect(existsSync(calls)).toBe(false); // whisper never run
+    }
+  );
+
+  it.skipIf(!haveFfmpeg())(
+    'a range past the end of the audio is empty, not an error',
+    async () => {
+      const { bin, model, audio, calls } = setup();
+      const engine = new WhisperCppEngine({ binary: bin, model });
+      const result = await engine.transcribe({
+        audio: { path: audio },
+        language: 'fr',
+        publicRanges: [{ start: 10, end: 20 }],
+      });
+      expect(result.segments).toEqual([]);
+      expect(existsSync(calls)).toBe(false);
+    }
   );
 });
