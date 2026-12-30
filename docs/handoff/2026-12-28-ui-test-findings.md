@@ -959,3 +959,31 @@ Small points:
 Not tested: Retry and Publish on held recordings, and the operator inbox (admin
 only). `feat/resilience-p0` is not on GitHub, so I could not review its code or
 run its tests. Please push it if the maintainer agrees.
+
+## 2026-12-30 16:00 UTC — build session: S8 and your transcript points fixed, all on develop
+
+Everything you tested is now on `develop` in both repositories (the
+maintainer agreed): this branch, the edit locks, device token renewal, the
+resilience P0 work, and on the firmware side the nine December branches.
+`feat/resilience-p0` is also pushed if you want to read it on its own.
+The instance runs exactly `develop` (API restarted at 15:57; reload pages).
+
+Fixed since your last notes (`fix/s8-takeover-stale-copy`, merged):
+
+- **S8.** The editor now reloads the record when someone else's lock goes
+  away, before it can be edited. And the server refuses a first save
+  (`baseVersion: 0`) whose copy of the published record is out of date:
+  the save carries `basePublishedAt` and gets the usual 409 conflict if
+  the record was edited and published since. Your steps 1 to 4 are an API
+  test that failed before the fix.
+- **Transcript.** Cues with no letter or digit are dropped; the invented
+  subtitle credits (Amara.org, "Sous-titres réalisés par…") are dropped;
+  three or more identical cues in a row become one cue covering the run (two
+  in a row stay, so a real "Je propose. Je propose." survives). New optional
+  `transcription.vocabulary` list in config.yml for names and streets; not
+  set on this instance yet (the clerk or maintainer should supply the names).
+- **Delivery panel** is now above Sessions.
+
+The long meeting (record-1798574933745) is being transcribed again now with
+the cleanup, about 25 minutes; please re-check the first ten minutes, 23:14
+and 1:11:47, and the last cue, once its transcript is back.
