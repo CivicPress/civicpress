@@ -257,6 +257,26 @@ const clipError = (error: unknown) => {
   return text.length > MAX_ERROR_CHARS ? text.slice(0, MAX_ERROR_CHARS) : text;
 };
 
+/**
+ * The text stored as `capture.redaction_last_error`. The capture block is
+ * part of the record, which anonymous readers get once it is published, so
+ * it must never carry a raw exception message (absolute storage paths,
+ * ffmpeg stderr, provider errors). Only our own verification messages pass
+ * through; anything else becomes a generic line plus its errno code. The
+ * full text goes to the log and the staff-only operator inbox.
+ */
+export function publicRedactionError(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error ?? '');
+  if (/^verification failed: [^/\\]*$/.test(text)) return clipError(text);
+  const code =
+    error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : '';
+  return /^[A-Z][A-Z0-9_]{1,31}$/.test(code)
+    ? `processing error (${code})`
+    : 'processing error';
+}
+
 /** Read a field that may live under `metadata` or be lifted top-level. */
 function field<T>(record: Record<string, any>, key: string): T | undefined {
   return (record.metadata?.[key] ?? record[key]) as T | undefined;
@@ -376,9 +396,12 @@ export class RedactionWorker {
           recordId: id,
           error: error instanceof Error ? error.message : String(error),
         });
-        await this.recordFailure(id, capture, clipError(error)).catch(
-          () => {}
-        );
+        await this.recordFailure(
+          id,
+          capture,
+          publicRedactionError(error),
+          clipError(error)
+        ).catch(() => {});
       }
     }
 
@@ -587,13 +610,15 @@ export class RedactionWorker {
    * Commit G bounded retry: count failed attempts on the capture block; at
    * the cap, escalate to `needs_attention` (D9; it used to reuse
    * `awaiting_visibility`, which reads as a review hold) instead of retrying
-   * forever — and never latch a permanent 'failed'. The last error is kept
-   * (`redaction_last_error`) so the operator can see why.
+   * forever — and never latch a permanent 'failed'. A public-safe form of
+   * the last error is kept (`redaction_last_error`) so the operator can see
+   * why; `detail` (the raw text) goes only to the staff inbox.
    */
   private async recordFailure(
     recordId: string,
     capture: SessionCapture,
-    lastError: string
+    lastError: string,
+    detail: string = lastError
   ): Promise<void> {
     const { records, logger } = this.opts;
     const maxAttempts = this.opts.maxAttempts ?? 5;
@@ -621,7 +646,7 @@ export class RedactionWorker {
           recordId,
           reason: 'attempts_exhausted',
           attempts,
-          lastError,
+          lastError: detail,
         })
         .catch(() => null);
     }

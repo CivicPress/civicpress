@@ -14,6 +14,7 @@ import * as path from 'node:path';
 import {
   RedactionWorker,
   hiddenWindowProbes,
+  publicRedactionError,
 } from '../services/redaction-worker.js';
 import type { MediaProcessor, MediaProbe } from '../services/redaction-ffmpeg.js';
 
@@ -670,6 +671,68 @@ describe('RedactionWorker', () => {
     await worker.runOnce();
     expect(rec.metadata.capture.redaction_last_error).toBe(
       'the raw recording is not in storage'
+    );
+  });
+
+  it('P0-E: a raw exception never reaches the public capture block (paths, stderr)', async () => {
+    // capture is part of the record; anonymous readers get it once published.
+    const rec = sessionRecord({
+      redaction_status: 'pending',
+      duration_s: 60,
+      segments: PARTIAL_SEGMENTS,
+    });
+    const records = fakeRecords([rec]);
+    const secretPath =
+      '/srv/civicpress-instance/storage/recordings_raw/0b6f7c1e.mp4';
+    const alerts = { redactionEscalated: vi.fn(async () => 1) };
+    const worker = new RedactionWorker({
+      records,
+      storage: fakeStorage(rawPath),
+      media: fakeMedia({
+        blank: vi.fn(async () => {
+          throw Object.assign(
+            new Error(`ENOENT: no such file or directory, open '${secretPath}'`),
+            { code: 'ENOENT' }
+          );
+        }),
+        copy: vi.fn(async () => {
+          throw Object.assign(
+            new Error(`ENOENT: no such file or directory, open '${secretPath}'`),
+            { code: 'ENOENT' }
+          );
+        }),
+      }),
+      logger: silentLogger,
+      maxAttempts: 1,
+      alerts,
+    });
+    await worker.runOnce();
+    const c = rec.metadata.capture;
+    expect(c.redaction_status).toBe('needs_attention');
+    expect(c.redaction_last_error).toBe('processing error (ENOENT)');
+    expect(JSON.stringify(c)).not.toContain('/srv/');
+    // Staff still get the full cause in the inbox.
+    expect(alerts.redactionEscalated).toHaveBeenCalledTimes(1);
+    expect(alerts.redactionEscalated.mock.calls[0][0].lastError).toContain(
+      secretPath
+    );
+  });
+
+  it('publicRedactionError keeps only our own verification text', () => {
+    expect(
+      publicRedactionError(new Error('verification failed: audio stream lost in redaction'))
+    ).toBe('verification failed: audio stream lost in redaction');
+    expect(publicRedactionError(new Error('verification failed: /etc/x'))).toBe(
+      'processing error'
+    );
+    expect(
+      publicRedactionError(Object.assign(new Error('ffmpeg: x'), { code: 'ENOSPC' }))
+    ).toBe('processing error (ENOSPC)');
+    expect(
+      publicRedactionError(Object.assign(new Error('x'), { code: 'bad code; /etc' }))
+    ).toBe('processing error');
+    expect(publicRedactionError('Invalid data found when processing input')).toBe(
+      'processing error'
     );
   });
 
