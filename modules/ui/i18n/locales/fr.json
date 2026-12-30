@@ -353,7 +353,14 @@
         "publish": "Publier",
         "publishConfirm": "Publier tout l'enregistrement ? Seulement si toute la séance était publique. Toute partie que l'appareil a enregistrée à huis clos reste masquée.",
         "publishYes": "Oui, publier",
-        "failed": "La demande n'a pas abouti."
+        "failed": "La demande n'a pas abouti.",
+        "manifestChanged": "L'appareil a envoyé une nouvelle description des parties publiques de la séance après la préparation de cette version publique. Elle n'a pas été modifiée.",
+        "reproduce": "Refaire la version publique",
+        "reproduceConfirm": "Refaire la version publique à partir de la nouvelle description ? Elle remplace la version publiée.",
+        "reproduceYes": "Oui, la refaire",
+        "transcriptProblem": "La transcription de cet enregistrement échouait sans cesse et n'est plus relancée automatiquement.",
+        "retryTranscript": "Relancer la transcription",
+        "transcriptRequeued": "La transcription sera refaite sous peu."
       }
     },
     "linkedRecords": {

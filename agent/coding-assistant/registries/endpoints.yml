@@ -670,3 +670,34 @@ endpoints:
     file: modules/broadcast-box/src/api/device-token.ts
     desc: Device token renewal (device token + Ed25519 proof of a challenge)
     status: stable
+
+  - id: broadcast-box:sessions:manifest
+    method: POST
+    path: /api/v1/broadcast-box/sessions/:sessionId/manifest
+    file: modules/broadcast-box/src/api/session-manifest.ts
+    desc: >-
+      Device manifest HTTP fallback (resilience P1-D). Device token; body = the
+      WS session.manifest payload. 200 applied|duplicate; 409
+      ERR_SESSION_UNKNOWN, 403 ERR_NOT_OWNER, 422 ERR_SIGNATURE_STALE /
+      ERR_SIGNATURE_INVALID, 503 ERR_TRANSIENT (Retry-After). Every nack body
+      carries error.server_time. Device auth: 401 TOKEN_EXPIRED /
+      TOKEN_REVOKED / TOKEN_INVALID / UNAUTHENTICATED, 503 AUTH_UNAVAILABLE.
+    status: stable
+
+  - id: broadcast-box:sessions:media-jobs
+    method: GET
+    path: /api/v1/broadcast-box/sessions/records/:recordId/media-jobs
+    file: modules/broadcast-box/src/api/sessions.ts
+    desc: >-
+      A session record's media jobs (redaction, transcription): state and
+      attempts only (resilience P1-C). storage:manage; 503 without the queue.
+    status: stable
+
+  - id: broadcast-box:sessions:transcription-retry
+    method: POST
+    path: /api/v1/broadcast-box/sessions/records/:recordId/transcription
+    file: modules/broadcast-box/src/api/sessions.ts
+    desc: >-
+      Staff Retry for a transcription job in needs_attention ({action:'retry'},
+      fresh attempt budget). storage:manage; 409 when not in needs_attention.
+    status: stable

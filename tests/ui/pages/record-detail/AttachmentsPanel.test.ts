@@ -253,3 +253,170 @@ describe('AttachmentsPanel recording notices (P0-E)', () => {
     expect(w.find('[data-testid="redaction-override"]').exists()).toBe(false);
   });
 });
+
+describe('AttachmentsPanel staff media recovery (P1-C / P1-D)', () => {
+  const withApi = async (
+    civicApi: ReturnType<typeof vi.fn>,
+    fn: () => Promise<void>
+  ) => {
+    const original = (global as any).useNuxtApp;
+    (global as any).useNuxtApp = vi.fn(() => ({ $civicApi: civicApi }));
+    try {
+      await fn();
+    } finally {
+      (global as any).useNuxtApp = original;
+    }
+  };
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const published = {
+    av_file: 'raw.mkv',
+    public_file: 'public.mp4',
+    redaction_status: 'complete',
+  };
+
+  it('a manifest changed after publishing: staff confirm, then Retry posts and the notice goes', async () => {
+    const civicApi = vi.fn(async () => ({ success: true, data: { jobs: [] } }));
+    await withApi(civicApi, async () => {
+      const w = mountPanel({
+        attachedFiles: [],
+        capture: {
+          ...published,
+          manifest_changed_after_redaction_at: '2026-12-30T10:00:00.000Z',
+        },
+        recordId: 'rec-1',
+        transcriptStatus: 'automated',
+      });
+      const box = w.find('[data-testid="manifest-changed"]');
+      expect(box.text()).toContain('records.attachments.staff.manifestChanged');
+      await w.find('[data-testid="manifest-reproduce"]').trigger('click');
+      expect(civicApi).not.toHaveBeenCalled();
+      await w.find('[data-testid="manifest-reproduce-yes"]').trigger('click');
+      await flush();
+      expect(civicApi).toHaveBeenCalledWith(
+        '/api/v1/broadcast-box/sessions/records/rec-1/redaction',
+        { method: 'POST', body: { action: 'retry' } }
+      );
+      expect(w.find('[data-testid="manifest-changed"]').exists()).toBe(false);
+    });
+  });
+
+  it('no manifest notice without the marker, or for visitors', () => {
+    expect(
+      mountPanel({ attachedFiles: [], capture: published, recordId: 'rec-1' })
+        .find('[data-testid="manifest-changed"]')
+        .exists()
+    ).toBe(false);
+    const original = (global as any).useAuthStore;
+    (global as any).useAuthStore = vi.fn(() => ({
+      hasPermission: () => false,
+    }));
+    try {
+      const w = mountPanel({
+        attachedFiles: [],
+        capture: {
+          ...published,
+          manifest_changed_after_redaction_at: '2026-12-30T10:00:00.000Z',
+        },
+        recordId: 'rec-1',
+      });
+      expect(w.find('[data-testid="manifest-changed"]').exists()).toBe(false);
+    } finally {
+      (global as any).useAuthStore = original;
+    }
+  });
+
+  it('a transcription that needs attention: staff see it and Retry transcript posts', async () => {
+    const civicApi = vi.fn(async (url: string) =>
+      url.endsWith('/media-jobs')
+        ? {
+            success: true,
+            data: {
+              jobs: [
+                { kind: 'redaction', state: 'done', attempts: 1 },
+                {
+                  kind: 'transcription',
+                  state: 'needs_attention',
+                  attempts: 5,
+                },
+              ],
+            },
+          }
+        : { success: true, data: { rearmed: 1 } }
+    );
+    await withApi(civicApi, async () => {
+      const w = mountPanel({
+        attachedFiles: [],
+        capture: published,
+        recordId: 'rec-1',
+      });
+      await flush();
+      expect(civicApi).toHaveBeenCalledWith(
+        '/api/v1/broadcast-box/sessions/records/rec-1/media-jobs'
+      );
+      expect(w.find('[data-testid="transcript-problem"]').text()).toContain(
+        'records.attachments.staff.transcriptProblem'
+      );
+      await w.find('[data-testid="transcript-retry"]').trigger('click');
+      await flush();
+      expect(civicApi).toHaveBeenCalledWith(
+        '/api/v1/broadcast-box/sessions/records/rec-1/transcription',
+        { method: 'POST', body: { action: 'retry' } }
+      );
+      expect(w.find('[data-testid="transcript-problem"]').text()).toContain(
+        'records.attachments.staff.transcriptRequeued'
+      );
+    });
+  });
+
+  it('does not ask for job state when there is a transcript, the redaction is not done, or for visitors', async () => {
+    const civicApi = vi.fn(async () => ({ success: true, data: { jobs: [] } }));
+    await withApi(civicApi, async () => {
+      mountPanel({
+        attachedFiles: [],
+        capture: published,
+        recordId: 'rec-1',
+        transcriptStatus: 'automated',
+      });
+      mountPanel({
+        attachedFiles: [],
+        capture: { av_file: 'raw.mkv', redaction_status: 'pending' },
+        recordId: 'rec-1',
+      });
+      await flush();
+      expect(civicApi).not.toHaveBeenCalled();
+    });
+    const original = (global as any).useAuthStore;
+    (global as any).useAuthStore = vi.fn(() => ({
+      hasPermission: () => false,
+    }));
+    try {
+      await withApi(civicApi, async () => {
+        mountPanel({
+          attachedFiles: [],
+          capture: published,
+          recordId: 'rec-1',
+        });
+        await flush();
+        expect(civicApi).not.toHaveBeenCalled();
+      });
+    } finally {
+      (global as any).useAuthStore = original;
+    }
+  });
+
+  it('no transcript notice when the job is fine', async () => {
+    const civicApi = vi.fn(async () => ({
+      success: true,
+      data: { jobs: [{ kind: 'transcription', state: 'queued', attempts: 1 }] },
+    }));
+    await withApi(civicApi, async () => {
+      const w = mountPanel({
+        attachedFiles: [],
+        capture: published,
+        recordId: 'rec-1',
+      });
+      await flush();
+      expect(w.find('[data-testid="transcript-problem"]').exists()).toBe(false);
+    });
+  });
+});
