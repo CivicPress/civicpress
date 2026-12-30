@@ -68,6 +68,10 @@ export class DeviceConnectionTracker {
   // clientId -> its socket, when the caller supplied one. Used to close the
   // older socket when a device reconnects (MQTT-style client takeover).
   private sockets: Map<string, TrackedSocket> = new Map();
+  // deviceId -> sequence of the latest registerConnection CALL. Taken before
+  // the first await, so registrations are ordered by when their sockets
+  // connected, not by which getDevice() lookup happened to finish first.
+  private registerSeq: Map<string, number> = new Map();
 
   constructor(
     private deviceManager: DeviceManager,
@@ -85,10 +89,31 @@ export class DeviceConnectionTracker {
     socket?: TrackedSocket
   ): Promise<void> {
     const now = new Date();
+    const seq = (this.registerSeq.get(deviceId) ?? 0) + 1;
+    this.registerSeq.set(deviceId, seq);
 
     // Check if this is the first connection (device is enrolled but not active)
     const device = await this.deviceManager.getDevice(deviceId);
     const isFirstConnection = device && device.status === 'enrolled';
+
+    // A newer socket of this device started registering while we awaited:
+    // THIS socket is the older one. Installing it now would supersede (close)
+    // the newer, live socket and leave the entry on a dead one.
+    if (this.registerSeq.get(deviceId) !== seq) {
+      coreInfo('Device registration overtaken by a newer connection', {
+        operation: 'broadcast-box:connection:register-overtaken',
+        deviceId,
+        clientId,
+      });
+      if (socket) {
+        try {
+          socket.close(SUPERSEDED_CLOSE_CODE, 'superseded');
+        } catch {
+          // already closing
+        }
+      }
+      return;
+    }
 
     const connectionState: DeviceConnectionState = {
       deviceId,

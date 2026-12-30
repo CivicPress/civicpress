@@ -76,6 +76,37 @@ describe('DeviceConnectionTracker takeover', () => {
     expect(newWs.close).not.toHaveBeenCalled();
   });
 
+  it('race: an older registration that finishes LAST never closes the newer live socket', async () => {
+    // A's onConnect is still awaiting getDevice when the device (after a
+    // tunnel blip) opens B, whose lookup returns first.
+    const deviceManager = {
+      updateLastSeen: vi.fn().mockResolvedValue(undefined),
+      getDevice: vi.fn(),
+    };
+    let releaseA!: (v: null) => void;
+    deviceManager.getDevice
+      .mockImplementationOnce(() => new Promise((r) => (releaseA = r)))
+      .mockResolvedValueOnce(null);
+    const tracker = new DeviceConnectionTracker(
+      deviceManager as any,
+      { create: vi.fn().mockResolvedValue(undefined) } as any,
+      logger
+    );
+    const wsA = socket();
+    const wsB = socket();
+
+    const regA = tracker.registerConnection('dev-1', 'client-A', 'cloud', wsA);
+    await tracker.registerConnection('dev-1', 'client-B', 'cloud', wsB);
+    releaseA(null);
+    await regA;
+
+    expect(wsB.close).not.toHaveBeenCalled();
+    expect(wsA.close).toHaveBeenCalledWith(SUPERSEDED_CLOSE_CODE, 'superseded');
+    expect(tracker.getConnectionState('dev-1')?.clientId).toBe('client-B');
+    expect(tracker.getDeviceIdFromClient('client-A')).toBeNull();
+    expect(tracker.getDeviceIdFromClient('client-B')).toBe('dev-1');
+  });
+
   it('the close of the current socket still unregisters it', async () => {
     const { tracker } = makeTracker();
     await tracker.registerConnection('dev-1', 'client-A', 'cloud', socket());
