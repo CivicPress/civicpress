@@ -428,6 +428,8 @@ export type CaptureAlertKind =
   | 'process_exited'
   | 'device_lost'
   | 'disk_low'
+  /** P2: at start, the free disk may not last the meeting (a warning). */
+  | 'disk_forecast_low'
   | 'start_failed'
   | 'recovered'
   | 'join_failed'

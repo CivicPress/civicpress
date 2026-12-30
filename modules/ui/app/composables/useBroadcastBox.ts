@@ -129,6 +129,7 @@ export interface CaptureAlertEntry {
     | 'process_exited'
     | 'device_lost'
     | 'disk_low'
+    | 'disk_forecast_low'
     | 'start_failed'
     | 'recovered'
     | 'join_failed'

@@ -287,9 +287,44 @@ describe('real inbox', () => {
       ]);
     });
 
+    it('P2 kind disk_forecast_low is kept, a warning, under its own key (distinct from disk_low)', async () => {
+      await send(
+        alert({
+          kind: 'disk_forecast_low',
+          detail: '12 GB free, about 18 GB needed for 3 h',
+          part: null,
+        })
+      );
+      await send(alert({ kind: 'disk_low', part: null }));
+      const rows = await inbox();
+      expect(rows).toHaveLength(2);
+      expect(rows.map((r) => r.severity)).toEqual(['warning', 'warning']);
+      const forecast = rows.find((r) => /may not last/.test(r.title))!;
+      expect(forecast.title).toMatch(/Device storage may not last the meeting/);
+      expect(forecast.body).toMatch(/18 GB needed/);
+      const keys = await Promise.all(rows.map((r) => dedupeKeyOf(r.id)));
+      expect(keys.sort()).toEqual([
+        'bb:capture-alert:s-1:disk_forecast_low',
+        'bb:capture-alert:s-1:disk_low',
+      ]);
+      const s = (await sessions.getById('s-1'))!;
+      expect(s.metadata.captureAlerts?.map((a) => a.kind)).toEqual([
+        'disk_forecast_low',
+        'disk_low',
+      ]);
+    });
+
     it('P1 kinds join_failed and manifest_rejected are kept and critical', async () => {
-      await send(alert({ kind: 'join_failed', detail: 'concat failed', part: 2 }));
-      await send(alert({ kind: 'manifest_rejected', detail: 'ERR_NOT_OWNER', part: null }));
+      await send(
+        alert({ kind: 'join_failed', detail: 'concat failed', part: 2 })
+      );
+      await send(
+        alert({
+          kind: 'manifest_rejected',
+          detail: 'ERR_NOT_OWNER',
+          part: null,
+        })
+      );
       const rows = await inbox();
       expect(rows).toHaveLength(2);
       expect(rows.map((r) => r.severity)).toEqual(['critical', 'critical']);

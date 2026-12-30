@@ -11,7 +11,20 @@
  *    after the teardown (so a frame still in flight is not handled).
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+
+// Capture the server's warn lines (the drop / control-drop logs) while
+// keeping the rest of core real.
+const warns = vi.hoisted(() => [] as Array<{ msg: string; ctx: any }>);
+vi.mock('@civicpress/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@civicpress/core')>();
+  return {
+    ...actual,
+    coreWarn: (msg: string, ctx?: unknown) => {
+      warns.push({ msg, ctx });
+    },
+  };
+});
 import { WebSocket } from 'ws';
 import { createTestServer, type TestServerCtx } from './test-utils.js';
 import type {
@@ -165,18 +178,59 @@ describe('RealtimeServer: rate-limit policy + device revocation (P2)', () => {
     dev.ws.close();
   });
 
-  it('control frames over the limit are processed only up to the hard ceiling, never closed', async () => {
+  it('control frames over the limit are processed exactly up to the hard ceiling in one window, never closed; the control drop is logged once', async () => {
     const dev = await open(ctx, 'dev-3');
-    const total = LIMIT * RATE_LIMIT_PROCESS_CEILING + LIMIT + 40;
+    const clientId = dev.frames.find((f) => f.event === 'connection.ack')
+      ?.clientId as string;
+    expect(clientId).toBeTruthy();
+    // Pin ONE long window that is already at the limit, so every frame
+    // below is "over the limit" and the count is deterministic.
+    (ctx.server as any).messageRateLimits.set(clientId, {
+      count: LIMIT,
+      resetTime: Date.now() + 60_000,
+      warned: false,
+      over: 0,
+      ceilingWarned: false,
+    });
+    warns.length = 0;
+    const ceiling = LIMIT * RATE_LIMIT_PROCESS_CEILING;
+    const total = ceiling + 40;
     for (let i = 0; i < total; i++) {
       dev.ws.send(JSON.stringify({ type: 'control-frame', n: i }));
     }
-    await settle(500);
+    const deadline = Date.now() + 3000;
+    while (
+      handled.filter((m) => m.type === 'control-frame').length < ceiling &&
+      Date.now() < deadline
+    ) {
+      await settle(25);
+    }
+    await settle(200);
     expect(dev.ws.readyState).toBe(WebSocket.OPEN);
-    const got = handled.filter((m) => m.type === 'control-frame').length;
-    // all of them when the sends spread over several windows; never more
-    expect(got).toBeLessThanOrEqual(total);
-    expect(got).toBeGreaterThan(LIMIT);
+    const got = handled.filter((m) => m.type === 'control-frame');
+    expect(got).toHaveLength(ceiling);
+    // the first `ceiling` frames went through, the rest were dropped
+    expect(got.map((m) => m.n)).toEqual([...Array(ceiling).keys()]);
+    const controlDrops = warns.filter(
+      (w) => w.ctx?.operation === 'realtime:server:rate_limit:control-drop'
+    );
+    expect(controlDrops).toHaveLength(1);
+    expect(controlDrops[0].ctx).toMatchObject({
+      clientId,
+      messageType: 'control-frame',
+      ceiling,
+    });
+    // ... distinct from the ordinary (preview) drop line
+    expect(
+      warns.some((w) => w.ctx?.operation === 'realtime:server:rate_limit:drop')
+    ).toBe(false);
+    dev.ws.send(JSON.stringify({ type: 'preview.offer' }));
+    await settle(150);
+    expect(
+      warns.filter(
+        (w) => w.ctx?.operation === 'realtime:server:rate_limit:drop'
+      )
+    ).toHaveLength(1);
     dev.ws.close();
   });
 

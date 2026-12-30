@@ -220,6 +220,8 @@ export class RealtimeServer {
       warned: boolean;
       /** Frames let through over the limit in this window ('process'). */
       over?: number;
+      /** A frame the handler wanted processed was dropped at the ceiling. */
+      ceilingWarned?: boolean;
     }
   > = new Map();
   // Handler registry for room type handlers
@@ -1401,6 +1403,7 @@ export class RealtimeServer {
         resetTime: now + 1000, // 1 second window
         warned: false,
         over: 0,
+        ceilingWarned: false,
       };
       this.messageRateLimits.set(clientId, rateLimit);
     }
@@ -1446,6 +1449,24 @@ export class RealtimeServer {
         entry.over = (entry.over ?? 0) + 1;
         if (entry.over > limit * RATE_LIMIT_PROCESS_CEILING) {
           decision = 'drop';
+          // Distinct from the ordinary drops below: what is lost here is a
+          // frame the room type called essential (e.g. a device ack), so it
+          // must be visible. Once per window per client.
+          if (!entry.ceilingWarned) {
+            entry.ceilingWarned = true;
+            coreWarn('Message rate ceiling exceeded; dropping CONTROL frames', {
+              operation: 'realtime:server:rate_limit:control-drop',
+              clientId,
+              roomType,
+              limit,
+              ceiling: limit * RATE_LIMIT_PROCESS_CEILING,
+              messageType:
+                message && typeof message === 'object'
+                  ? (message as { type?: unknown }).type
+                  : undefined,
+            });
+          }
+          return decision;
         }
       }
       if (decision === 'drop' && !entry.warned) {

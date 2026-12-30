@@ -5,17 +5,18 @@
  * O(n^2) per-chunk directory re-scan of the FA-BB-007 size budget.
  *
  * Source of truth for the byte total: the chunk FILES on disk.
- * `broadcast_uploads.received_bytes` is a cache. The writer clears it to NULL
- * before it replaces a chunk file and sets it after, so a crash between the
- * file rename and the DB update leaves NULL and the next chunk re-derives the
- * total from disk once. A cached total that would reject a chunk is
- * re-checked against disk before the upload is failed.
+ * `broadcast_uploads.received_bytes` is a cache that may run HIGH, never
+ * LOW: a chunk's bytes are reserved by one atomic `+ delta` (that also
+ * checks the budget) before its file is written, given back if the write
+ * fails, and left counted after a crash. A refused reservation (unknown
+ * total or over budget) is decided on the directory scan, and finalize
+ * re-checks the bytes on disk.
  *
  * Real SQLite (migrations 001 + 007 + 009) and real upload directories, all
  * under os.tmpdir().
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync, readFileSync } from 'fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'fs';
 import * as fs from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -30,6 +31,7 @@ import {
 } from '../services/upload-processor.js';
 import { UploadHttpError } from '../services/upload-errors.js';
 import { createUploadsRouter } from '../api/uploads.js';
+import { runMigrationFile } from '../storage/migration-runner.js';
 
 const faults = vi.hoisted(() => ({
   /** Error for a processor-side rename. */
@@ -385,6 +387,40 @@ describe('P2 chunk integrity + declared layout (platform)', () => {
       expect(done.upload.totalChunks).toBe(parts.length);
     });
 
+    it('resume with a different declared layout: create-200 carries the STORED chunkSize/totalChunks, and chunks of that layout are accepted', async () => {
+      const first = await (await create(layoutReq())).json();
+      await chunk(first.upload.id, 0, parts[0]);
+      // the device comes back declaring another (consistent) layout
+      const other = {
+        chunkSize: CHUNK * 2,
+        totalChunks: Math.ceil(data.length / (CHUNK * 2)),
+      };
+      const r = await create(layoutReq(other));
+      expect(r.status).toBe(200);
+      const b = await r.json();
+      expect(b.upload.id).toBe(first.upload.id);
+      expect(b.upload.chunkSize).toBe(CHUNK);
+      expect(b.upload.totalChunks).toBe(parts.length);
+      // the declared layout's chunks are refused, the stored one's accepted
+      const big = data.subarray(CHUNK * 2, CHUNK * 4);
+      const refused = await chunk(first.upload.id, 1, big);
+      expect((await refused.json()).error.code).toBe('ERR_CHUNK_SIZE');
+      for (let i = 1; i < parts.length; i++) {
+        expect((await chunk(first.upload.id, i, parts[i])).status).toBe(200);
+      }
+      expect((await finalize(first.upload.id)).status).toBe(200);
+      // a legacy row has no chunkSize to adopt: the field is simply absent
+      const legacy = await (
+        await create({
+          ...legacyReq(),
+          sessionId: SESSION,
+          fileHash: sha(Buffer.from('x')),
+          fileSize: 1,
+        })
+      ).json();
+      expect(legacy.upload).not.toHaveProperty('chunkSize');
+    });
+
     it('an inconsistent or partial layout is 400 ERR_CHUNK_LAYOUT and creates nothing', async () => {
       const bad = [
         { totalChunks: parts.length + 1 },
@@ -502,37 +538,119 @@ describe('P2 chunk integrity + declared layout (platform)', () => {
       expect((await row(upload.id)).received_bytes).toBe(2 * CHUNK);
     });
 
-    it('a crash between the chunk write and the DB update: NULL, then re-derived from disk', async () => {
+    it('a crash between the reservation and the file rename leaves the total HIGH (never low); the upload still completes', async () => {
       const { upload } = await (await create(layoutReq())).json();
       await chunk(upload.id, 0, parts[0]);
       const model = (processor as any).uploadModel;
-      const real = model.setReceivedBytes.bind(model);
-      // the update after the rename "crashes" once
-      const spy = vi
-        .spyOn(model, 'setReceivedBytes')
-        .mockImplementationOnce(real) // the NULL marker before the write
-        .mockImplementationOnce(async () => {
-          throw new Error('process died');
-        });
-      const r = await chunk(upload.id, 1, parts[1]);
-      expect(r.status).toBe(500);
-      spy.mockRestore();
-      // the file landed, the cache is marked unknown (not stale)
-      expect(await filesIn(upload.id)).toEqual(['chunk-0', 'chunk-1']);
+      // "crash": the rename never happens and the give-back never runs
+      faults.rename = (_from, to) =>
+        to.endsWith('chunk-1')
+          ? Object.assign(new Error('EIO: i/o error'), { code: 'EIO' })
+          : null;
+      const release = vi
+        .spyOn(model, 'releaseReceivedBytes')
+        .mockRejectedValueOnce(new Error('process died'));
+      expect((await chunk(upload.id, 1, parts[1])).status).toBe(503);
+      faults.rename = null;
+      release.mockRestore();
+      expect(await filesIn(upload.id)).toEqual(['chunk-0']);
+      expect((await row(upload.id)).received_bytes).toBe(2 * CHUNK); // high
+      // the device re-sends it, and the rest
+      for (let i = 1; i < parts.length; i++) {
+        expect((await chunk(upload.id, i, parts[i])).status).toBe(200);
+      }
+      // high by exactly the lost chunk; the budget decision near the end
+      // was taken on the disk, so nothing was refused
+      const r = await row(upload.id);
+      expect(r.received_bytes).toBeGreaterThanOrEqual(data.length);
+      expect(r.status).toBe('uploading');
+      expect((await finalize(upload.id)).status).toBe(200);
+      expect([...storage.files.values()][0].equals(data)).toBe(true);
+    });
+
+    it('two API processes on one DB writing chunks at once: their reservations add up (no lost update)', async () => {
+      const { upload } = await (await create(layoutReq())).json();
+      const other = make(); // a second process: own lock map, same DB
+      await other.initialize();
+      // Interleave: both reach the reservation before either runs it (the
+      // old read-modify-write lost one of the two here).
+      const gate = (() => {
+        let arrived = 0;
+        let open!: () => void;
+        const opened = new Promise<void>((r) => (open = r));
+        return async () => {
+          if (++arrived === 2) open();
+          await opened;
+        };
+      })();
+      for (const p of [processor, other]) {
+        const m = (p as any).uploadModel;
+        const real = m.reserveReceivedBytes.bind(m);
+        vi.spyOn(m, 'reserveReceivedBytes').mockImplementation(
+          async (id: any, d: any) => {
+            await gate();
+            return real(id, d);
+          }
+        );
+      }
+      await Promise.all([
+        processor.processChunk(upload.id, parts[3], 3, DEVICE),
+        other.processChunk(upload.id, parts[4], 4, DEVICE),
+      ]);
+      expect((await row(upload.id)).received_bytes).toBe(2 * CHUNK);
+      other.stop();
+    });
+
+    it('two processes rescanning an unknown (NULL) total at once keep both chunks (MAX + delta)', async () => {
+      const { upload } = await (await create(legacyReq())).json();
       expect((await row(upload.id)).received_bytes).toBeNull();
-      const scan = vi.spyOn(processor as any, 'bytesOnDisk');
-      // the device re-sends the chunk: already there, unchanged
-      expect((await chunk(upload.id, 1, parts[1])).status).toBe(200);
-      // the next new chunk re-derives the total once
-      await chunk(upload.id, 2, parts[2]);
-      expect(scan).toHaveBeenCalledTimes(1);
-      expect((await row(upload.id)).received_bytes).toBe(3 * CHUNK);
-      for (let i = 3; i < parts.length; i++) {
+      const other = make();
+      await other.initialize();
+      const gate = (() => {
+        let arrived = 0;
+        let open!: () => void;
+        const opened = new Promise<void>((r) => (open = r));
+        return async () => {
+          if (++arrived === 2) open();
+          await opened;
+        };
+      })();
+      for (const p of [processor, other]) {
+        const real = (p as any).bytesOnDisk.bind(p);
+        vi.spyOn(p as any, 'bytesOnDisk').mockImplementation(async (d: any) => {
+          const v = await real(d); // both scan an empty directory ...
+          await gate(); // ... before either stores its result
+          return v;
+        });
+      }
+      await Promise.all([
+        processor.processChunk(upload.id, parts[0], 0, DEVICE),
+        other.processChunk(upload.id, parts[1], 1, DEVICE),
+      ]);
+      expect((await row(upload.id)).received_bytes).toBe(2 * CHUNK);
+      other.stop();
+    });
+
+    it('finalize re-checks the disk: a cache drifted LOW cannot let an over-budget upload through', async () => {
+      const { upload } = await (await create(legacyReq())).json();
+      for (let i = 0; i < parts.length; i++) {
         await chunk(upload.id, i, parts[i]);
       }
-      expect(scan).toHaveBeenCalledTimes(1);
-      expect((await row(upload.id)).received_bytes).toBe(data.length);
-      expect((await finalize(upload.id)).status).toBe(200);
+      // force a drifted-low cache, then sneak in an extra chunk
+      await db
+        .getAdapter()
+        .execute(
+          'UPDATE broadcast_uploads SET received_bytes = 0 WHERE id = ?',
+          [upload.id]
+        );
+      expect((await chunk(upload.id, 50, Buffer.alloc(100, 1))).status).toBe(
+        200
+      );
+      const f = await finalize(upload.id);
+      expect(f.status).toBe(422);
+      expect((await f.json()).error.code).toBe('ERR_SIZE_MISMATCH');
+      expect(storage.files.size).toBe(0);
+      expect((await row(upload.id)).status).toBe('failed');
     });
 
     it('a process restart after the crash (fresh processor) also re-derives it', async () => {
@@ -564,10 +682,13 @@ describe('P2 chunk integrity + declared layout (platform)', () => {
           'UPDATE broadcast_uploads SET received_bytes = ? WHERE id = ?',
           [data.length, upload.id]
         );
+      const scan = vi.spyOn(processor as any, 'bytesOnDisk');
       expect((await chunk(upload.id, 1, parts[1])).status).toBe(200);
+      expect(scan).toHaveBeenCalledTimes(1); // the refusal was re-checked
       const r = await row(upload.id);
       expect(r.status).toBe('uploading');
-      expect(r.received_bytes).toBe(2 * CHUNK);
+      // never lowered (another process may hold a reservation): >= disk
+      expect(r.received_bytes).toBeGreaterThanOrEqual(2 * CHUNK);
     });
 
     it('a failed file write restores the previous total (no rescan needed)', async () => {
@@ -645,13 +766,88 @@ describe('P2 chunk integrity + declared layout (platform)', () => {
           total_chunks: null,
           received_bytes: null,
         });
-        // re-running only reports duplicate columns (which the runner skips)
-        await expect(
-          applyMigration(db2, '009_chunk_layout.sql')
-        ).rejects.toThrow(/duplicate column/i);
+        // the REAL runner (as at boot) skips the duplicate columns of a
+        // re-run: no error logged, every statement attempted, row intact
+        const runLog = { warn: vi.fn(), debug: vi.fn(), error: vi.fn() };
+        const file = join(
+          __dirname,
+          '../storage/migrations/009_chunk_layout.sql'
+        );
+        await runMigrationFile(db2, file, '009_chunk_layout', runLog);
+        expect(runLog.error).not.toHaveBeenCalled();
+        const skipped = runLog.debug.mock.calls.filter((c) =>
+          /skipped \(already exists\)/.test(String(c[0]))
+        );
+        expect(skipped).toHaveLength(3);
+        expect(
+          (
+            await db2
+              .getAdapter()
+              .query<any>(
+                "SELECT status FROM broadcast_uploads WHERE id = 'u-old'"
+              )
+          )[0].status
+        ).toBe('uploading');
       } finally {
         await db2.close().catch(() => {});
       }
+    });
+
+    it('the real runner applies 009 to a DB with rows, and logs a statement that truly fails', async () => {
+      const db2 = await makeDb(dir, [
+        '001_initial_schema.sql',
+        '007_upload_resume.sql',
+      ]);
+      try {
+        const runLog = { warn: vi.fn(), debug: vi.fn(), error: vi.fn() };
+        await runMigrationFile(
+          db2,
+          join(__dirname, '../storage/migrations/009_chunk_layout.sql'),
+          '009_chunk_layout',
+          runLog
+        );
+        expect(runLog.error).not.toHaveBeenCalled();
+        const cols = (
+          await db2
+            .getAdapter()
+            .query<any>('PRAGMA table_info(broadcast_uploads)')
+        ).map((c: any) => c.name);
+        expect(cols).toEqual(
+          expect.arrayContaining([
+            'chunk_size',
+            'total_chunks',
+            'received_bytes',
+          ])
+        );
+        const bad = join(dir, 'bad.sql');
+        writeFileSync(bad, 'ALTER TABLE no_such_table ADD COLUMN x INTEGER;\n');
+        await runMigrationFile(db2, bad, 'bad', runLog);
+        expect(runLog.error).toHaveBeenCalledTimes(1);
+      } finally {
+        await db2.close().catch(() => {});
+      }
+    });
+
+    it('a DB without 009: a create WITH a layout falls back to a legacy upload (201, not 500)', async () => {
+      await new Promise((r) => server.close(r));
+      processor.stop();
+      await db.close();
+      db = await makeDb(dir, [
+        '001_initial_schema.sql',
+        '007_upload_resume.sql',
+      ]);
+      processor = make();
+      await processor.initialize();
+      await listen(processor);
+      const r = await create(layoutReq());
+      expect(r.status).toBe(201);
+      const { upload } = await r.json();
+      expect(upload.totalChunks).toBeNull(); // not stored: legacy, inferred
+      expect(upload.chunkSize).toBeUndefined();
+      for (let i = 0; i < parts.length; i++) {
+        expect((await chunk(upload.id, i, parts[i])).status).toBe(200);
+      }
+      expect((await finalize(upload.id)).status).toBe(200);
     });
 
     it('a DB without 009 still accepts legacy chunks (falls back to the scan)', async () => {

@@ -153,6 +153,31 @@ export class DeviceConnectionTracker {
       return;
     }
 
+    // P2 contract section 4: revoked while this join was still in device
+    // auth (the revocation found no connection to close yet). Never install
+    // it: close the socket like a revoked device's (4003 TOKEN_REVOKED).
+    if (device && device.status === 'revoked') {
+      coreWarn('Device revoked during its join; closing the new connection', {
+        operation: 'broadcast-box:connection:register-revoked',
+        deviceId,
+        clientId,
+      });
+      if (socket) {
+        try {
+          socket.close(
+            REVOKED_CLOSE_CODE,
+            JSON.stringify({
+              code: 'PERMISSION_DENIED',
+              errorCode: 'TOKEN_REVOKED',
+            })
+          );
+        } catch {
+          // already closing
+        }
+      }
+      return;
+    }
+
     const connectionState: DeviceConnectionState = {
       deviceId,
       connected: true,

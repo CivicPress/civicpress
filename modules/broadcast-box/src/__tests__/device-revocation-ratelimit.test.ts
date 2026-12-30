@@ -308,11 +308,29 @@ describe('section 4: revocation closes the device sockets', () => {
     expect(ws.close).toHaveBeenCalledWith(4003, REVOKED_REASON);
   });
 
+  it('a device revoked while its join was in device auth is closed at registration (4003 TOKEN_REVOKED), never tracked', async () => {
+    // auth read the row as active; the revoke landed before registerConnection
+    // re-read it (the revocation listener found nothing to close yet)
+    const tracker = trackerWith(async () => row('revoked'));
+    const ws = sock();
+    await tracker.registerConnection('dev-1', 'client-A', 'cloud', ws);
+    expect(ws.close).toHaveBeenCalledWith(4003, REVOKED_REASON);
+    expect(tracker.isConnected('dev-1')).toBe(false);
+    expect(tracker.getDeviceIdFromClient('client-A')).toBeNull();
+    // an active device is installed as before
+    const ok = trackerWith(async () => row('active'));
+    const ws2 = sock();
+    await ok.registerConnection('dev-1', 'client-B', 'cloud', ws2);
+    expect(ws2.close).not.toHaveBeenCalled();
+    expect(ok.isConnected('dev-1')).toBe(true);
+  });
+
   it('sweepRevoked closes revoked and deleted rows, leaves active ones and unreadable rows', async () => {
     const rows: Record<string, any> = {
       a: { ...row('active'), id: 'a' },
-      r: { ...row('revoked'), id: 'r' },
-      gone: null,
+      // both still active while they join; revoked / deleted afterwards
+      r: { ...row('active'), id: 'r' },
+      gone: { ...row('active'), id: 'gone' },
     };
     let dbBusy = false;
     const tracker = trackerWith(async (id) => {
@@ -330,6 +348,8 @@ describe('section 4: revocation closes the device sockets', () => {
       );
     }
     dbBusy = true;
+    rows.r = { ...row('revoked'), id: 'r' };
+    rows.gone = null;
     const closed = await tracker.sweepRevoked();
     expect(closed.sort()).toEqual(['gone', 'r']);
     expect(sockets.r.close).toHaveBeenCalledWith(4003, REVOKED_REASON);

@@ -1018,96 +1018,111 @@ export class UploadProcessor {
     // a device could stream unlimited chunks regardless of fileSize.
     //
     // P2: from a running total on the row instead of re-scanning every chunk
-    // file per chunk (O(n^2)). The chunk files stay the source of truth: the
-    // total is a cache, cleared to NULL before a file is replaced and set
-    // after, so a crash in between leaves NULL and the next chunk re-derives
-    // it from disk (once). A cached total that would reject is re-checked
-    // against disk before the upload is failed, so a stale cache can never
-    // fail an upload on its own.
-    let tracked = this.bytesColumn && this.modelHas('setReceivedBytes');
+    // file per chunk (O(n^2)). The chunk files stay the source of truth; the
+    // total is a cache that may run HIGH but never LOW:
+    //  - this chunk's bytes are RESERVED before its file is written, by one
+    //    atomic `received_bytes = received_bytes + delta` that also checks the
+    //    budget (cross-process safe: two API processes on one DB add their
+    //    deltas, they never overwrite each other's);
+    //  - a write that fails gives the reservation back; a crash between the
+    //    reservation and the rename leaves the total high by one chunk;
+    //  - when the reservation is refused (total unknown, or it would exceed
+    //    the budget) the directory is scanned once: the budget decision is
+    //    then made on what is on disk, and the total is raised to at least
+    //    the disk value (MAX, so another writer's reservation is kept).
+    // Finalize re-checks the bytes on disk (inventory), so even a drifted
+    // total can never let an over-budget upload through.
+    const tracked = this.bytesColumn && this.modelHas('reserveReceivedBytes');
     const ownBytes = existingSize > 0 ? existingSize : 0;
-    let total =
-      tracked && typeof upload.receivedBytes === 'number'
-        ? upload.receivedBytes
-        : null;
-    let fromDisk = false;
-    if (total === null) {
-      total = await this.bytesOnDisk(uploadDir);
-      fromDisk = true;
-    }
-    let bytesOthers = Math.max(0, total - ownBytes);
-    if (bytesOthers + chunk.length > upload.fileSize && !fromDisk) {
-      bytesOthers = Math.max(0, (await this.bytesOnDisk(uploadDir)) - ownBytes);
-    }
-    const newTotal = bytesOthers + chunk.length;
-    if (newTotal > upload.fileSize) {
-      await this.uploadModel.update(uploadId, {
-        status: 'failed',
-        error: 'Upload exceeded declared fileSize',
-        lastErrorCode: 'ERR_SIZE_MISMATCH',
-      });
-      await this.cleanupUpload(uploadId);
-      throw new UploadHttpError(
-        422,
-        'ERR_SIZE_MISMATCH',
-        `Upload ${uploadId} exceeded its declared fileSize (${upload.fileSize} bytes)`
-      );
-    }
-
-    // D3: refuse new upload bytes above the watermark (Retry-After).
-    await this.admission(chunk.length);
-
-    // Update status to uploading if first chunk (CAS: never resurrects a row
-    // that moved on meanwhile).
-    if (upload.status === 'pending') {
-      if (this.modelHas('markUploadingIfPending')) {
-        await this.uploadModel.markUploadingIfPending(uploadId, this.now());
-      } else {
-        await this.uploadModel.update(uploadId, {
-          status: 'uploading',
-          startedAt: this.now(),
-        });
-      }
-    }
-
-    // The total is about to stop matching the disk: mark it unknown first.
+    const delta = chunk.length - ownBytes;
+    let reserved = false;
+    let newTotal: number | null = null;
     if (tracked) {
-      tracked = await this.storeReceivedBytes(uploadId, null);
+      try {
+        reserved = await this.uploadModel.reserveReceivedBytes(uploadId, delta);
+      } catch (error) {
+        if (!this.noBytesColumn(error, uploadId)) throw error;
+      }
+    }
+    if (!reserved) {
+      const disk = await this.bytesOnDisk(uploadDir);
+      newTotal = Math.max(0, disk - ownBytes) + chunk.length;
+      if (newTotal > upload.fileSize) {
+        await this.uploadModel.update(uploadId, {
+          status: 'failed',
+          error: 'Upload exceeded declared fileSize',
+          lastErrorCode: 'ERR_SIZE_MISMATCH',
+        });
+        await this.cleanupUpload(uploadId);
+        throw new UploadHttpError(
+          422,
+          'ERR_SIZE_MISMATCH',
+          `Upload ${uploadId} exceeded its declared fileSize (${upload.fileSize} bytes)`
+        );
+      }
+      if (tracked && this.bytesColumn) {
+        try {
+          await this.uploadModel.resyncReceivedBytes(uploadId, disk, delta);
+          reserved = true;
+        } catch (error) {
+          if (!this.noBytesColumn(error, uploadId)) throw error;
+        }
+      }
     }
 
-    // Write atomically: a crash or a concurrent duplicate never leaves a
-    // truncated `chunk-N` that GET would report as received.
-    const tmp = this.fileIn(
-      uploadDir,
-      `.${chunkName}.${crypto.randomBytes(6).toString('hex')}.tmp`
-    );
     try {
-      const fh = await fs.open(tmp, 'w');
-      try {
-        await fh.write(chunk);
-        await fh.sync();
-      } finally {
-        await fh.close();
+      // D3: refuse new upload bytes above the watermark (Retry-After).
+      await this.admission(chunk.length);
+
+      // Update status to uploading if first chunk (CAS: never resurrects a
+      // row that moved on meanwhile).
+      if (upload.status === 'pending') {
+        if (this.modelHas('markUploadingIfPending')) {
+          await this.uploadModel.markUploadingIfPending(uploadId, this.now());
+        } else {
+          await this.uploadModel.update(uploadId, {
+            status: 'uploading',
+            startedAt: this.now(),
+          });
+        }
       }
-      await fs.rename(tmp, chunkPath);
+
+      // Write atomically: a crash or a concurrent duplicate never leaves a
+      // truncated `chunk-N` that GET would report as received.
+      const tmp = this.fileIn(
+        uploadDir,
+        `.${chunkName}.${crypto.randomBytes(6).toString('hex')}.tmp`
+      );
+      try {
+        const fh = await fs.open(tmp, 'w');
+        try {
+          await fh.write(chunk);
+          await fh.sync();
+        } finally {
+          await fh.close();
+        }
+        await fs.rename(tmp, chunkPath);
+      } catch (error) {
+        await fs.rm(tmp, { force: true }).catch(() => {});
+        throw error;
+      }
     } catch (error) {
-      await fs.rm(tmp, { force: true }).catch(() => {});
-      // The rename did not happen, so nothing was replaced: the previous
-      // total is still right (if this write fails too, NULL = rescan).
-      if (tracked) {
-        await this.storeReceivedBytes(uploadId, total).catch(() => {});
+      // Nothing was replaced: give the reservation back (if this fails too,
+      // the total stays high, which is safe).
+      if (reserved) {
+        await this.uploadModel
+          .releaseReceivedBytes(uploadId, delta)
+          .catch(() => {});
       }
       throw error;
     }
 
-    const progressPercent = Math.min(
-      99,
-      Math.floor((newTotal / upload.fileSize) * 100)
-    );
-    if (
-      !tracked ||
-      !(await this.storeReceivedBytes(uploadId, newTotal, progressPercent))
-    ) {
+    // Progress travels with the reservation; untracked rows set it here.
+    if (!reserved) {
+      const progressPercent = Math.min(
+        99,
+        Math.floor(((newTotal ?? 0) / upload.fileSize) * 100)
+      );
       await this.uploadModel.update(uploadId, { progressPercent });
     }
 
@@ -1121,28 +1136,24 @@ export class UploadProcessor {
   }
 
   /**
-   * Write the running total. False (tracking off from now on) when the DB
-   * has no `received_bytes` column; any other error propagates.
+   * True (and tracking switched off from now on) when `error` says the DB
+   * has no `received_bytes` column (migration 009 not applied): chunks then
+   * fall back to the directory scan.
    */
-  private async storeReceivedBytes(
-    uploadId: string,
-    value: number | null,
-    progressPercent?: number
-  ): Promise<boolean> {
-    try {
-      await this.uploadModel.setReceivedBytes(uploadId, value, progressPercent);
-      return true;
-    } catch (error) {
-      if (/no such column/i.test(String((error as Error)?.message))) {
-        this.bytesColumn = false;
-        coreWarn('received_bytes column missing (migration 009); scanning', {
-          operation: 'broadcast-box:upload:bytes-untracked',
-          uploadId,
-        });
-        return false;
-      }
-      throw error;
+  private noBytesColumn(error: unknown, uploadId: string): boolean {
+    if (
+      !/no such column|has no column named/i.test(
+        String((error as Error)?.message)
+      )
+    ) {
+      return false;
     }
+    this.bytesColumn = false;
+    coreWarn('received_bytes column missing (migration 009); scanning', {
+      operation: 'broadcast-box:upload:bytes-untracked',
+      uploadId,
+    });
+    return true;
   }
 
   /** Sum of the stored chunk files of one upload directory. */
@@ -1234,6 +1245,10 @@ export class UploadProcessor {
         c0 !== undefined && last > 0 && (sizes.get(last) ?? 0) < c0;
       if (contiguous && lastShort) sizeMismatch = true;
       if (missing.length === 0) sizeMismatch = true;
+      // More bytes on disk than declared can never be fixed by more chunks.
+      // This is the disk-truth backstop behind the running total (P2): a
+      // drifted cache cannot let an over-budget upload be finalized.
+      if (bytes > fileSize) sizeMismatch = true;
     }
     if (sizeMismatch) missing.length = 0;
 
