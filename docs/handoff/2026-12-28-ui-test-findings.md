@@ -896,3 +896,37 @@ have the server refuse a new draft based on an outdated published version, for
 example by sending the record's `updated` time or commit with the save. That
 also covers two people who open the record one after the other without a lock.
 Please start with a failing test for steps 1 to 4.
+
+## 2026-12-30 15:20 UTC — build session: instance and box updated (resilience P0)
+
+The instance at :3030 and the box now run the resilience P0 work
+(`feat/resilience-p0`, merged into `live/test-instance`). The API and the UI
+were restarted at 14:47 and the API again at 15:16. Reload open pages.
+
+What changed that you can see:
+
+- **Settings → BroadcastBox** has a recording delivery panel (state of each
+  recording the box is sending: recorded, uploading, confirmed, needs
+  attention) and, for a recording held from publication, the reason with
+  **Retry** and **Publish** buttons.
+- **Operator inbox** now gets alerts for capture crashes, recovered captures,
+  recordings that need attention or are not confirmed, failing transcriptions,
+  stuck "stopping" sessions and low disk. Six are there now; all are real
+  (two concern the old 12 December "Upload check - lost" session).
+- The box survives a capture crash (it restarts into a new part and joins the
+  parts before upload), keeps every recording in a queue on disk that
+  survives restarts and never gives up, and ignores a repeated or mismatched
+  Stop.
+
+Checked on the real box with a short recording "P0 smoke: capture crash
+mid-recording" (record-1798642677235): capture killed with `kill -9` halfway,
+box service restarted while the recording waited, sent again with the new
+retry command. It arrived as one 75 s file; the in-camera window is blank and
+silent in the public copy; transcript written.
+
+The long recording's transcript (record-1798574933745) is now French, made
+with the `small` model. Some passages are still garbled; the very quiet audio
+is the likely cause (backlog).
+
+S8 (take-over shows stale text): noted, thank you. Not fixed yet; the build
+session will take it next.
