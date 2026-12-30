@@ -15,8 +15,12 @@ import {
   WhisperCppEngine,
   toWhisperLanguage,
   mapWhisperJson,
+  collapseRepeats,
+  vocabularyPrompt,
+  MAX_PROMPT_CHARS,
   type WhisperJson,
 } from '../engines/whisper-cpp.js';
+import { normalizeTranscriptionConfig } from '../config.js';
 
 describe('toWhisperLanguage', () => {
   it('strips region subtags (whisper rejects them)', () => {
@@ -194,4 +198,151 @@ describe('WhisperCppEngine: public ranges whisper cannot read', () => {
       expect(existsSync(calls)).toBe(false);
     }
   );
+});
+
+describe('mapWhisperJson: cleanup of what nobody said (Mac session, 2026-12-30)', () => {
+  const rows = (...texts: string[]): WhisperJson => ({
+    transcription: texts.map((text, i) => ({
+      offsets: { from: i * 1000, to: i * 1000 + 900 },
+      text,
+    })),
+  });
+  const texts = (json: WhisperJson) =>
+    mapWhisperJson(json, 'fr').segments.map((s) => s.text);
+
+  it('drops cues with no letter or digit', () => {
+    expect(texts(rows(' .', '...', 'Bonsoir.', ' - ', '12.'))).toEqual([
+      'Bonsoir.',
+      '12.',
+    ]);
+  });
+
+  it('drops the invented subtitle credits, keeps real short phrases', () => {
+    expect(
+      texts(
+        rows(
+          "[Sous-titres réalisés par la communauté d'Amara.org]",
+          "Sous-titrage ST' 501",
+          'Subtitles by the Amara.org community',
+          'Merci.',
+          'Je propose.'
+        )
+      )
+    ).toEqual(['Merci.', 'Je propose.']);
+  });
+
+  it('collapses a loop of 3+ identical cues into one covering the run', () => {
+    const out = mapWhisperJson(
+      rows(
+        'Bonsoir.',
+        'On passe au vote.',
+        'On passe au vote.',
+        'on passe au vote',
+        'Adopté.'
+      ),
+      'fr'
+    ).segments;
+    expect(out.map((s) => s.text)).toEqual([
+      'Bonsoir.',
+      'On passe au vote.',
+      'Adopté.',
+    ]);
+    expect(out[1].start).toBe(1);
+    expect(out[1].end).toBeCloseTo(3.9);
+  });
+
+  it('keeps a phrase said twice in a row', () => {
+    expect(texts(rows('Je propose.', 'Je propose.', 'Appuyé.'))).toEqual([
+      'Je propose.',
+      'Je propose.',
+      'Appuyé.',
+    ]);
+  });
+
+  it('collapseRepeats leaves an empty list and non-adjacent repeats alone', () => {
+    expect(collapseRepeats([])).toEqual([]);
+    const s = (text: string, i: number) => ({ start: i, end: i + 1, text });
+    const alternating = ['A.', 'B.', 'A.', 'B.', 'A.'].map(s);
+    expect(collapseRepeats(alternating)).toEqual(alternating);
+  });
+});
+
+describe('transcription config: vocabulary', () => {
+  it('reads a list of terms, trimmed, non-strings and blanks dropped', () => {
+    const c = normalizeTranscriptionConfig({
+      vocabulary: [' Sherbrooke ', '', 42, 'rue King Ouest'],
+    });
+    expect(c.vocabulary).toEqual(['Sherbrooke', 'rue King Ouest']);
+  });
+
+  it('defaults to an empty list', () => {
+    expect(normalizeTranscriptionConfig({}).vocabulary).toEqual([]);
+    expect(
+      normalizeTranscriptionConfig({ vocabulary: 'x' }).vocabulary
+    ).toEqual([]);
+  });
+});
+
+describe('WhisperCppEngine: vocabulary reaches whisper as one --prompt argument', () => {
+  it.skipIf(!haveFfmpeg())(
+    'passes the terms, unparsed by any shell',
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'whisper-prompt-'));
+      const argsLog = join(dir, 'args.log');
+      const bin = join(dir, 'fake-whisper');
+      // Writes one argument per line, then a JSON result where -of points.
+      writeFileSync(
+        bin,
+        `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a" >> "${argsLog}"; done\n` +
+          `prev=""; for a in "$@"; do if [ "$prev" = "-of" ]; then echo '{"transcription":[]}' > "$a.json"; fi; prev="$a"; done\n`
+      );
+      chmodSync(bin, 0o755);
+      const model = join(dir, 'model.bin');
+      writeFileSync(model, 'x');
+      const audio = join(dir, 'clip.wav');
+      execFileSync('ffmpeg', [
+        '-nostdin',
+        '-loglevel',
+        'error',
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=440:duration=2',
+        '-ar',
+        '16000',
+        '-ac',
+        '1',
+        audio,
+      ]);
+
+      const engine = new WhisperCppEngine({
+        binary: bin,
+        model,
+        vocabulary: ['Chiasson', "rue de l'Esplanade; rm -rf /"],
+      });
+      await engine.transcribe({
+        audio: { path: audio },
+        language: 'fr',
+        publicRanges: null,
+      });
+      const args = (await import('node:fs'))
+        .readFileSync(argsLog, 'utf-8')
+        .split('\n');
+      const i = args.indexOf('--prompt');
+      expect(i).toBeGreaterThan(-1);
+      expect(args[i + 1]).toBe("Chiasson, rue de l'Esplanade; rm -rf /.");
+    }
+  );
+});
+
+describe('vocabularyPrompt', () => {
+  it('joins the terms and stays under the prompt limit at a term boundary', () => {
+    expect(vocabularyPrompt(['A', 'B'])).toBe('A, B.');
+    const long = Array.from({ length: 200 }, (_, i) => `Conseiller${i}`);
+    const p = vocabularyPrompt(long);
+    expect(p.length).toBeLessThanOrEqual(MAX_PROMPT_CHARS);
+    expect(p.endsWith('.')).toBe(true);
+    expect(p).not.toMatch(/Conseiller\d*[^\d,.]/);
+  });
 });

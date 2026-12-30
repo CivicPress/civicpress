@@ -17,6 +17,8 @@
  *       binary: /opt/whisper.cpp/build/bin/whisper-cli
  *       model: /opt/whisper.cpp/models/ggml-small.bin
  *       threads: 4
+ *     # optional: names and terms whisper should spell consistently
+ *     vocabulary: [Sherbrooke, rue King Ouest, conseillère Tremblay]
  *
  * Design: docs/specs/2026-06-20-transcription-service-design.md §5.
  */
@@ -48,6 +50,8 @@ export interface TranscriptionConfig {
    */
   leadPadS: number;
   trailPadS: number;
+  /** Names and terms given to the engine as a spelling hint (may be empty). */
+  vocabulary: string[];
   /** whisper.cpp settings (required when `engine === 'whisper-cpp'`). */
   whisperCpp?: WhisperCppConfig;
 }
@@ -59,6 +63,7 @@ export const DEFAULT_TRANSCRIPTION_CONFIG: TranscriptionConfig = {
   pollIntervalMs: 30_000,
   leadPadS: 3,
   trailPadS: 5,
+  vocabulary: [],
 };
 
 /**
@@ -97,6 +102,13 @@ export function normalizeTranscriptionConfig(
       r.visibility_pad_trail_s >= 0
         ? r.visibility_pad_trail_s
         : DEFAULT_TRANSCRIPTION_CONFIG.trailPadS,
+    vocabulary: Array.isArray(r.vocabulary)
+      ? r.vocabulary
+          .filter((w): w is string => typeof w === 'string')
+          .map((w) => w.trim())
+          .filter((w) => w.length > 0)
+          .slice(0, 200)
+      : [],
   };
 
   if (
