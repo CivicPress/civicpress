@@ -33,6 +33,8 @@ export interface WhisperCppConfig {
   model: string;
   /** Threads for whisper (omit → whisper's own default). */
   threads?: number;
+  /** Longest one ffmpeg/whisper child may run (ms; P1-C). Default 6 h. */
+  timeoutMs?: number;
 }
 
 export interface TranscriptionConfig {
@@ -121,6 +123,10 @@ export function normalizeTranscriptionConfig(
       model: whisperRaw.model,
       ...(typeof whisperRaw.threads === 'number'
         ? { threads: whisperRaw.threads }
+        : {}),
+      ...(typeof (whisperRaw.timeout_ms ?? whisperRaw.timeoutMs) === 'number' &&
+      Number(whisperRaw.timeout_ms ?? whisperRaw.timeoutMs) > 0
+        ? { timeoutMs: Number(whisperRaw.timeout_ms ?? whisperRaw.timeoutMs) }
         : {}),
     };
   }

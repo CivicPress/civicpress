@@ -7,17 +7,23 @@
  * automated` — guarded so re-runs are idempotent (design §10.4).
  */
 
+import { tmpdir } from 'node:os';
 import type {
   DraftTopic,
   Logger,
+  MediaJobLeasePort,
+  MediaJobsPort,
   RecordsGateway,
   RunSummary,
   SessionForTranscription,
   TimeRange,
+  TranscriptCheckpointStore,
   TranscriptionEngine,
+  TranscriptResult,
 } from './types.js';
 import { deriveTopics } from './structuring.js';
 import { resolveVisibility } from './visibility.js';
+import { transcriptFingerprint } from './checkpoints.js';
 
 export interface WorkerOptions {
   records: RecordsGateway;
@@ -36,6 +42,18 @@ export interface WorkerOptions {
   notifier?: TranscriptionAlertNotifier | null;
   /** Consecutive failures of one session before the alert (default 3). */
   failureAlertAfter?: number;
+  /**
+   * The durable media-job queue (P1-C), resolved on every cycle because the
+   * broadcast-box module registers it after this worker starts. With it the
+   * worker shares the ONE heavy-job slot with redaction, waits for a
+   * record's redaction to finish, backs off disk/lock errors without using
+   * attempts, and stops at `needs_attention`. Without it: today's behaviour.
+   */
+  jobs?: () => MediaJobsPort | null | undefined;
+  /** Saves the transcript before write-back, so a failed write-back is not recomputed. */
+  checkpoints?: TranscriptCheckpointStore | null;
+  /** Where the engine writes its scratch WAV (checked against the disk watermark). */
+  scratchDir?: string;
 }
 
 /** The slice of core's OperatorNotifier the worker uses. */
@@ -62,7 +80,11 @@ export interface TranscriptionHeartbeat {
   pollIntervalMs: number | null;
 }
 
-type Outcome = 'written' | 'skipped' | 'failed';
+/** busy = the heavy slot is taken: stop scanning this cycle. */
+type Outcome = 'written' | 'skipped' | 'failed' | 'busy';
+
+/** Bytes per second of the 16 kHz mono s16 WAV the engine decodes to. */
+const WAV_BYTES_PER_S = 32_000;
 
 export class TranscriptionWorker {
   private running = false;
@@ -72,6 +94,9 @@ export class TranscriptionWorker {
   /** recordId → consecutive failed cycles (and whether the alert went out). */
   private failures = new Map<string, { count: number; alerted: boolean }>();
   private lastError: string | null = null;
+  private stopRequested = false;
+  private sleepTimer: NodeJS.Timeout | null = null;
+  private wakeSleep: (() => void) | null = null;
 
   constructor(private readonly opts: WorkerOptions) {}
 
@@ -109,8 +134,10 @@ export class TranscriptionWorker {
     const sessions = await records.findNeedingTranscription();
     const summary: RunSummary = { processed: 0, skipped: 0, failed: 0 };
     for (const session of sessions) {
+      if (this.stopRequested) break;
       this.lastError = null;
       const outcome = await this.processSession(session);
+      if (outcome === 'busy') break;
       if (outcome === 'written') summary.processed++;
       else if (outcome === 'skipped') summary.skipped++;
       else summary.failed++;
@@ -157,68 +184,240 @@ export class TranscriptionWorker {
     const publicRanges: TimeRange[] | null =
       decision.kind === 'all_public' ? null : decision.publicRanges;
 
-    let transcript;
-    // Declared out here so the `finally` can release it on the failure path
-    // too — a job that throws mid-transcribe staged the container just the
-    // same, and that is the path that repeats every cycle on a retry loop.
-    let audio: Awaited<ReturnType<typeof records.prepareAudio>> | undefined;
-    try {
-      audio = await records.prepareAudio(session);
-      transcript = await engine.transcribe({ audio, language, publicRanges });
-    } catch (error) {
-      // Transient/unexpected failure: leave transcript_status absent so the next
-      // cycle retries. (A persistent failure would loop — a `failed` operational
-      // state is deferred to the multi-worker increment.)
-      this.lastError = error instanceof Error ? error.message : String(error);
-      logger.error('transcription failed — will retry next cycle', {
-        id: session.id,
-        error: this.lastError,
-      });
-      return 'failed';
-    } finally {
-      // Drop the staged container as soon as the engine is done with it. It is
-      // a full meeting recording, so holding it until process exit was not an
-      // option — and nothing was dropping it at all, so every completed job
-      // left one in os.tmpdir() permanently.
-      await audio?.cleanup?.();
-    }
-
-    // Re-read-before-write idempotency guard (§10.4): if the session gained a
-    // transcript_status while we were transcribing (another worker, a retry),
-    // don't overwrite it.
-    const current = await records.getSession(session.id);
-    if (!current || current.transcript_status) {
-      logger.info('transcript already present — skipping write', {
+    const jobs = this.resolveJobs();
+    // P1-C: transcription waits for the record's redaction (never both on
+    // one recording at once, and the redacted variant is what goes public).
+    if (
+      jobs?.redactionEnabled?.() &&
+      session.capture?.redaction_status === 'pending'
+    ) {
+      logger.debug('redaction still pending — transcription waits', {
         id: session.id,
       });
       return 'skipped';
     }
 
-    // Draft structured minutes (bb-002): align the transcript to the meeting's
-    // agenda → draft topics[]. Best-effort — no agenda (or no getAgenda support)
-    // means no topics, just the transcript. The A/V + transcript never block on it.
-    let topics: DraftTopic[] = [];
-    try {
-      const agenda = (await records.getAgenda?.(session)) ?? [];
-      topics = deriveTopics(transcript.segments, agenda);
-    } catch (error) {
-      logger.warn('agenda alignment failed — writing transcript without topics', {
-        id: session.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
+    let lease: MediaJobLeasePort | null = null;
+    if (jobs) {
+      const durationS = Number(session.capture?.duration_s) || 0;
+      const claimOptions = {
+        diskPaths: [this.opts.scratchDir ?? tmpdir()],
+        neededBytes: Math.ceil(durationS * WAV_BYTES_PER_S),
+      };
+      let claim = await jobs.claim(
+        'transcription',
+        session.id,
+        session.capture?.av_file ?? null,
+        claimOptions
+      );
+      if (!claim.ok && claim.reason === 'done' && jobs.rearm) {
+        // Finished before, yet the record has no transcript again (it was
+        // removed to be redone): a new run with a fresh budget.
+        await jobs.rearm(session.id, 'transcription');
+        claim = await jobs.claim(
+          'transcription',
+          session.id,
+          session.capture?.av_file ?? null,
+          claimOptions
+        );
+      }
+      if (!claim.ok) {
+        if (claim.reason === 'busy') return 'busy';
+        if (claim.reason === 'disk') {
+          logger.warn('transcription: disk past the heavy-job watermark — waiting', {
+            id: session.id,
+            detail: claim.detail,
+          });
+        }
+        return 'skipped';
+      }
+      lease = claim.lease;
     }
 
-    await records.writeTranscript(session.id, {
-      transcript,
-      status: 'automated',
-      topics,
+    const onAbort = () => engine.abort?.();
+    lease?.signal.addEventListener('abort', onAbort);
+    try {
+      return await this.runJob(session, publicRanges, language, lease);
+    } finally {
+      lease?.signal.removeEventListener('abort', onAbort);
+      await lease?.defer(0).catch(() => {}); // no-op once settled
+    }
+  }
+
+  /** The claimed part: transcribe (or reuse the checkpoint), then write back. */
+  private async runJob(
+    session: SessionForTranscription,
+    publicRanges: TimeRange[] | null,
+    language: string,
+    lease: MediaJobLeasePort | null
+  ): Promise<Outcome> {
+    const { records, engine, logger } = this.opts;
+    const checkpoints = this.opts.checkpoints ?? null;
+    const fingerprint = transcriptFingerprint({
+      avFile: session.capture?.av_file,
+      publicRanges,
+      language,
+      engine: engine.name,
     });
-    logger.info('transcript written', {
-      id: session.id,
-      language: transcript.language,
-      topics: topics.length,
-    });
+
+    let transcript: TranscriptResult | null = null;
+    try {
+      const saved = await checkpoints?.load(session.id);
+      if (saved && saved.fingerprint === fingerprint) {
+        transcript = saved.transcript;
+        logger.info('transcript checkpoint found — writing it back, not recomputing', {
+          id: session.id,
+        });
+      }
+    } catch {
+      transcript = null;
+    }
+
+    if (!transcript) {
+      // Declared out here so the `finally` can release it on the failure path
+      // too — a job that throws mid-transcribe staged the container just the
+      // same, and that is the path that repeats every cycle on a retry loop.
+      let audio: Awaited<ReturnType<typeof records.prepareAudio>> | undefined;
+      try {
+        audio = await records.prepareAudio(session);
+        if (this.stopRequested || lease?.signal.aborted) {
+          // Stopped while the audio was being prepared: do not start the engine.
+          throw Object.assign(new Error('stopped'), { code: 'ABORT_ERR' });
+        }
+        transcript = await engine.transcribe({ audio, language, publicRanges });
+      } catch (error) {
+        return this.failed(session.id, error, lease, 'transcription');
+      } finally {
+        // Drop the staged container (if the gateway staged one) as soon as
+        // the engine is done with it.
+        await audio?.cleanup?.();
+      }
+      // Checkpoint BEFORE the write-back: a write-back failure retries from
+      // this file instead of running the engine again.
+      try {
+        await checkpoints?.save(session.id, {
+          fingerprint,
+          transcript,
+          savedAt: new Date().toISOString(),
+        });
+      } catch (error) {
+        logger.warn('transcript checkpoint could not be saved', {
+          id: session.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    try {
+      // Re-read-before-write idempotency guard (§10.4): if the session gained a
+      // transcript_status while we were transcribing (another worker, a retry),
+      // don't overwrite it.
+      const current = await records.getSession(session.id);
+      if (!current || current.transcript_status) {
+        logger.info('transcript already present — skipping write', {
+          id: session.id,
+        });
+        await checkpoints?.clear(session.id);
+        await lease?.succeed();
+        return 'skipped';
+      }
+
+      // Draft structured minutes (bb-002): align the transcript to the meeting's
+      // agenda → draft topics[]. Best-effort — no agenda (or no getAgenda support)
+      // means no topics, just the transcript. The A/V + transcript never block on it.
+      let topics: DraftTopic[] = [];
+      try {
+        const agenda = (await records.getAgenda?.(session)) ?? [];
+        topics = deriveTopics(transcript.segments, agenda);
+      } catch (error) {
+        logger.warn('agenda alignment failed — writing transcript without topics', {
+          id: session.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+
+      await records.writeTranscript(session.id, {
+        transcript,
+        status: 'automated',
+        topics,
+      });
+      logger.info('transcript written', {
+        id: session.id,
+        language: transcript.language,
+        topics: topics.length,
+      });
+    } catch (error) {
+      return this.failed(session.id, error, lease, 'write-back');
+    }
+    await checkpoints?.clear(session.id);
+    await lease?.succeed();
     return 'written';
+  }
+
+  /**
+   * Settle a failed run. Stopping (or a lost lease) defers without using an
+   * attempt; the queue classifies everything else (disk/lock errors back off
+   * for free, the rest count, and at the cap the job needs attention).
+   */
+  private async failed(
+    recordId: string,
+    error: unknown,
+    lease: MediaJobLeasePort | null,
+    stage: 'transcription' | 'write-back'
+  ): Promise<Outcome> {
+    const { logger } = this.opts;
+    const reason = lease?.abortReason;
+    const diskAbort =
+      !!reason &&
+      typeof reason === 'object' &&
+      (reason as { code?: unknown }).code === 'ERR_INSUFFICIENT_STORAGE';
+    if ((this.stopRequested || lease?.signal.aborted) && !diskAbort) {
+      logger.info('transcription interrupted — will resume', { id: recordId });
+      await lease?.defer(0, 'interrupted; resumed on the next run');
+      return 'skipped';
+    }
+    const cause = diskAbort ? reason : error;
+    this.lastError = cause instanceof Error ? cause.message : String(cause);
+    logger.error(`transcription ${stage} failed — will retry`, {
+      id: recordId,
+      error: this.lastError,
+    });
+    if (lease) {
+      const result = await lease.fail(cause).catch(() => null);
+      if (result?.state === 'needs_attention') {
+        await this.alertNeedsAttention(recordId, result.attempts);
+      }
+    }
+    return 'failed';
+  }
+
+  private resolveJobs(): MediaJobsPort | null {
+    try {
+      return this.opts.jobs?.() ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The job ran out of attempts: tell the operator (same dedupe key, critical). */
+  private async alertNeedsAttention(recordId: string, attempts: number) {
+    if (!this.opts.notifier) return;
+    const error = (this.lastError ?? 'unknown error').slice(0, 500);
+    try {
+      await this.opts.notifier.systemError({
+        title: `Transcription needs attention: ${recordId}`,
+        body:
+          `The transcript of this session recording failed ${attempts} ` +
+          `times (last error: ${error}) and is no longer retried ` +
+          `automatically. Use Retry on the recording to run it again; the ` +
+          `recording itself is not affected.`,
+        data: { recordId, attempts, error, state: 'needs_attention' },
+        dedupeKey: transcriptionFailingKey(recordId),
+        severity: 'critical',
+      });
+    } catch {
+      // best effort
+    }
   }
 
   /**
@@ -258,6 +457,7 @@ export class TranscriptionWorker {
   /** Run cycles forever, every `pollIntervalMs`, until `stop()`. */
   async start(pollIntervalMs: number): Promise<void> {
     this.running = true;
+    this.stopRequested = false;
     this.pollIntervalMs = pollIntervalMs;
     this.lastBeatAt = Date.now();
     while (this.running) {
@@ -269,11 +469,28 @@ export class TranscriptionWorker {
         });
       }
       if (!this.running) break;
-      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+      await new Promise<void>((resolve) => {
+        this.wakeSleep = resolve;
+        this.sleepTimer = setTimeout(resolve, pollIntervalMs);
+      });
+      this.sleepTimer = null;
+      this.wakeSleep = null;
     }
   }
 
+  /**
+   * Stop the loop and kill a running engine child (P1-C): the job goes back
+   * to the queue without using an attempt and resumes on the next start.
+   */
   stop(): void {
     this.running = false;
+    this.stopRequested = true;
+    if (this.sleepTimer) clearTimeout(this.sleepTimer);
+    this.wakeSleep?.();
+    try {
+      this.opts.engine.abort?.();
+    } catch {
+      // best effort
+    }
   }
 }

@@ -52,6 +52,12 @@ export interface MediaProcessor {
    * Digital silence reports around -91 dB (or -Infinity).
    */
   meanVolumeDb(inputPath: string, atS: number, windowS: number): Promise<number>;
+  /**
+   * Kill every child process this processor is running (P1-C: worker stop,
+   * lost lease, disk past the heavy watermark). The pending call rejects.
+   * Optional so a fake may omit it.
+   */
+  abort?(): void;
 }
 
 export interface FfmpegMediaProcessorOptions {
@@ -76,12 +82,24 @@ export class FfmpegMediaProcessor implements MediaProcessor {
   private readonly ffprobe: string;
   private readonly logger?: Logger;
   private readonly encodeTimeoutMs: number;
+  /** Replaced after each abort(), so later calls start un-aborted. */
+  private controller = new AbortController();
 
   constructor(options: FfmpegMediaProcessorOptions = {}) {
     this.ffmpeg = options.ffmpegPath ?? 'ffmpeg';
     this.ffprobe = options.ffprobePath ?? 'ffprobe';
     this.logger = options.logger;
     this.encodeTimeoutMs = options.encodeTimeoutMs ?? 6 * 60 * 60 * 1000;
+  }
+
+  /** Options every child gets: killed on abort() (SIGKILL: ffmpeg must not linger). */
+  private get killable() {
+    return { signal: this.controller.signal, killSignal: 'SIGKILL' as const };
+  }
+
+  abort(): void {
+    this.controller.abort();
+    this.controller = new AbortController();
   }
 
   async available(): Promise<boolean> {
@@ -106,7 +124,7 @@ export class FfmpegMediaProcessor implements MediaProcessor {
         'json',
         inputPath,
       ],
-      { timeout: 60_000, maxBuffer: 4 * 1024 * 1024 }
+      { timeout: 60_000, maxBuffer: 4 * 1024 * 1024, ...this.killable }
     );
     const parsed = JSON.parse(stdout) as {
       format?: { duration?: string };
@@ -129,6 +147,7 @@ export class FfmpegMediaProcessor implements MediaProcessor {
       this.ffmpeg,
       [
         '-nostdin',
+        '-nostats',
         '-y',
         '-i',
         inputPath,
@@ -138,7 +157,11 @@ export class FfmpegMediaProcessor implements MediaProcessor {
         '+faststart',
         outputPath,
       ],
-      { timeout: this.encodeTimeoutMs, maxBuffer: 64 * 1024 * 1024 }
+      {
+        timeout: this.encodeTimeoutMs,
+        maxBuffer: 64 * 1024 * 1024,
+        ...this.killable,
+      }
     );
   }
 
@@ -168,6 +191,9 @@ export class FfmpegMediaProcessor implements MediaProcessor {
     }
     const args = [
       '-nostdin',
+      // No per-frame progress on stderr: a 6 h encode must not grow the
+      // buffered stderr toward maxBuffer (which kills the child).
+      '-nostats',
       '-y',
       '-i',
       inputPath,
@@ -199,6 +225,7 @@ export class FfmpegMediaProcessor implements MediaProcessor {
     await execFileAsync(this.ffmpeg, args, {
       timeout: this.encodeTimeoutMs,
       maxBuffer: 64 * 1024 * 1024,
+      ...this.killable,
     });
   }
 
@@ -227,6 +254,7 @@ export class FfmpegMediaProcessor implements MediaProcessor {
           timeout: 120_000,
           maxBuffer: 128 * 1024 * 1024,
           encoding: 'buffer',
+          ...this.killable,
         },
         (error, stdout) => {
           if (error) reject(error);
@@ -267,7 +295,7 @@ export class FfmpegMediaProcessor implements MediaProcessor {
         'null',
         '-',
       ],
-      { timeout: 120_000, maxBuffer: 16 * 1024 * 1024 }
+      { timeout: 120_000, maxBuffer: 16 * 1024 * 1024, ...this.killable }
     );
     const match = /mean_volume:\s*(-?[\d.]+|-inf)\s*dB/.exec(stderr);
     if (!match) {
