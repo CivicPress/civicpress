@@ -21,6 +21,7 @@
  *   bb:recording-resumed:<sessionId>       capture resumed after a restart
  *   bb:recording-interrupted:<sessionId>   a restart ended the recording
  *   bb:recording-resume-failed:<sessionId> a resume failed, being retried
+ *   bb:visibility-not-applied:<sessionId>  a switch kept for a resume failed
  *
  * (`bb:recording-unconfirmed:*` and `bb:recording-needs-attention:*` are
  * raised by RecordingStatusService.)
@@ -54,6 +55,9 @@ export const recordingResumedKey = (sessionId: string) =>
 /** P2 section 5: resuming a held session failed (retried); dismissed on success. */
 export const recordingResumeFailedKey = (sessionId: string) =>
   `bb:recording-resume-failed:${sessionId}`;
+/** P2 section 5: a switch asked for while held was not applied after the resume. */
+export const visibilityNotAppliedKey = (sessionId: string) =>
+  `bb:visibility-not-applied:${sessionId}`;
 /** P2 section 5: the device no longer held the session it was asked to resume. */
 export const recordingInterruptedKey = (sessionId: string) =>
   `bb:recording-interrupted:${sessionId}`;

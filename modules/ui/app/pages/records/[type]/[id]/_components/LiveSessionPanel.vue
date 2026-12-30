@@ -59,6 +59,16 @@ const visibility = computed<SessionVisibility>(
 const pendingResume = computed<SessionVisibility | null>(
   () => session.value?.metadata?.visibilityPendingResume?.visibility ?? null
 );
+// ... and it could not be applied after the resume: the device records with
+// the other visibility. Never quiet.
+const pendingNotApplied = computed<SessionVisibility | null>(() =>
+  pendingResume.value &&
+  session.value?.metadata?.visibilityMismatch &&
+  session.value.metadata.visibilityMismatch.deviceReports !==
+    pendingResume.value
+    ? pendingResume.value
+    : null
+);
 const deviceDisagrees = computed<SessionVisibility | null>(() => {
   const reported = session.value?.metadata?.visibilityMismatch?.deviceReports;
   return reported && reported !== visibility.value ? reported : null;
@@ -383,7 +393,21 @@ onUnmounted(() => {
       />
 
       <UAlert
-        v-if="pendingResume"
+        v-if="pendingNotApplied"
+        :title="
+          pendingNotApplied === 'in_camera'
+            ? t('settings.broadcastBox.live.pendingNotAppliedInCamera')
+            : t('settings.broadcastBox.live.pendingNotAppliedPublic')
+        "
+        color="error"
+        variant="solid"
+        icon="i-lucide-triangle-alert"
+        class="mb-4"
+        data-testid="live-visibility-not-applied"
+      />
+
+      <UAlert
+        v-else-if="pendingResume"
         :title="
           pendingResume === 'in_camera'
             ? t('settings.broadcastBox.live.pendingResumeInCamera')

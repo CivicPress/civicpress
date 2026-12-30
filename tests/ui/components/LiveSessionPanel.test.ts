@@ -171,6 +171,26 @@ describe('LiveSessionPanel', () => {
     (global as any).useToast = vi.fn(() => ({ add: vi.fn() }));
   });
 
+  it('a switch kept for a resume that was NOT applied afterwards shows a standing error, not the "will apply" notice', async () => {
+    list = [
+      {
+        ...recording,
+        metadata: {
+          visibilityPendingResume: { visibility: 'in_camera', at: 'x' },
+          visibilityMismatch: { deviceReports: 'public', since: 'x' },
+        },
+      },
+    ];
+    const w = mountPanel();
+    await flushPromises();
+    expect(
+      w.find('[data-testid="live-visibility-not-applied"]').text()
+    ).toContain('settings.broadcastBox.live.pendingNotAppliedInCamera');
+    expect(
+      w.find('[data-testid="live-visibility-pending-resume"]').exists()
+    ).toBe(false);
+  });
+
   it('keeps showing PUBLIC, with a standing warning, when the device does not confirm', async () => {
     onVisibility = () => Promise.reject(new Error('502'));
     const w = mountPanel();

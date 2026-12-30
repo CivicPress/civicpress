@@ -1018,6 +1018,8 @@
         "nowInCamera": "L'appareil a confirmé : huis clos en cours.",
         "nowPublic": "L'appareil a confirmé : la séance est de nouveau publique.",
         "pendingResumeInCamera": "L'appareil a redémarré et reprend l'enregistrement. Il sera À HUIS CLOS à la reprise — pas encore confirmé.",
+        "pendingNotAppliedInCamera": "Le passage à HUIS CLOS n'a PAS été appliqué après le redémarrage de l'appareil : l'enregistrement est peut-être PUBLIC. Refaites le changement et vérifiez que l'appareil le confirme.",
+        "pendingNotAppliedPublic": "Le passage en public n'a PAS été appliqué après le redémarrage de l'appareil : l'enregistrement est toujours à huis clos. Refaites le changement et vérifiez que l'appareil le confirme.",
         "pendingResumePublic": "L'appareil a redémarré et reprend l'enregistrement. Il sera public à la reprise — pas encore confirmé.",
         "notConfirmedStillPublic": "L'appareil n'a pas confirmé. La séance est TOUJOURS PUBLIQUE — réessayez.",
         "notConfirmedStillInCamera": "L'appareil n'a pas confirmé. La séance est toujours à huis clos — réessayez.",

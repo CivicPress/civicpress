@@ -37,6 +37,7 @@ import {
   recordingResumedKey,
   recordingInterruptedKey,
   recordingResumeFailedKey,
+  visibilityNotAppliedKey,
   type BroadcastBoxAlerts,
 } from './operator-alerts.js';
 import { withSessionLock } from './session-metadata-lock.js';
@@ -1029,8 +1030,12 @@ export class SessionController {
     // A switch the device has just confirmed supersedes any earlier
     // disagreement between its reports and our record.
     this.visibilityDisagreesSince.delete(sessionId);
-    const { visibilityMismatch: _superseded, ...keptMetadata } =
-      session.metadata ?? {};
+    // ... and a switch kept for a resume (now confirmed or superseded).
+    const {
+      visibilityMismatch: _superseded,
+      visibilityPendingResume: _pending,
+      ...keptMetadata
+    } = session.metadata ?? {};
     const updated = await this.sessionModel.update(sessionId, {
       metadata: {
         ...keptMetadata,
@@ -1571,10 +1576,12 @@ export class SessionController {
         this.visibilityDisagreesSince.delete(session.id);
         const pending = metadata.visibilityPendingResume?.visibility;
         if (pending && pending !== input.visibility) {
+          // Kept until the device confirms it (set_visibility below).
           lateSwitch = pending;
           lateUser = metadata.visibilityPendingResume?.userId;
+        } else {
+          delete metadata.visibilityPendingResume;
         }
-        delete metadata.visibilityPendingResume;
       }
       await this.sessionModel.update(session.id, { metadata });
     });
@@ -1624,14 +1631,88 @@ export class SessionController {
           afterResume: true,
         });
       } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
         coreWarn('Visibility switch made during the resume was not applied', {
           operation: 'broadcast-box:session:resume-visibility-late',
           sessionId: session.id,
           visibility: lateSwitch,
-          error: error instanceof Error ? error.message : String(error),
+          error: message,
         });
+        // A recording the device lost is failed by that path; anything else
+        // means the device records with the resume's visibility, not the one
+        // asked for.
+        if (!(error instanceof SessionLostOnDeviceError)) {
+          await this.flagVisibilityNotApplied(
+            session,
+            lateSwitch,
+            input.visibility ?? 'public',
+            message
+          );
+        }
       }
     }
+  }
+
+  /**
+   * The switch asked for while the session was held could not be applied
+   * after the resume: the device records with `recording`. CRITICAL alert
+   * `bb:visibility-not-applied:<id>`; `visibilityPendingResume` stays until
+   * the device confirms a switch, and `visibilityMismatch` is set so the
+   * reconcile path (which compares with the pending switch) keeps it
+   * visible. Never throws.
+   */
+  private async flagVisibilityNotApplied(
+    session: BroadcastSession,
+    requested: SessionVisibility,
+    recording: SessionVisibility,
+    error: string
+  ): Promise<void> {
+    const since = new Date().toISOString();
+    try {
+      await withSessionLock(session.id, async () => {
+        const fresh = await this.sessionModel.getById(session.id);
+        if (!fresh) return;
+        await this.sessionModel.update(session.id, {
+          metadata: {
+            ...(fresh.metadata ?? {}),
+            visibilityMismatch: { deviceReports: recording, since },
+          },
+        });
+      });
+      await this.deviceEventModel.create({
+        id: uuidv4(),
+        deviceId: session.deviceId,
+        eventType: 'session.visibility_not_applied',
+        eventData: { sessionId: session.id, requested, recording, error },
+      });
+    } catch (e) {
+      coreWarn('Could not flag a visibility switch that was not applied', {
+        operation: 'broadcast-box:session:visibility-not-applied-store',
+        sessionId: session.id,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+    const asked = requested === 'in_camera' ? 'IN CAMERA' : 'public';
+    await this.alerts?.raise({
+      title:
+        `Requested visibility (${asked}) was NOT applied after a device ` +
+        `restart — the recording may be public: ${labelOf(session)}`,
+      body:
+        `The switch to ${asked} asked for while the device was restarting ` +
+        `could not be applied after the recording resumed (${error}). The ` +
+        `device is recording ${recording === 'in_camera' ? 'in camera' : 'IN PUBLIC'}. ` +
+        `Switch the visibility again and check that the device confirms it.`,
+      data: {
+        sessionId: session.id,
+        deviceId: session.deviceId,
+        civicpressSessionId: session.civicpressSessionId,
+        requested,
+        recording,
+        error,
+      },
+      dedupeKey: visibilityNotAppliedKey(session.id),
+      severity: 'critical',
+    });
   }
 
   /**
@@ -2261,7 +2342,12 @@ export class SessionController {
     now: number
   ): Promise<void> {
     if (reported !== 'public' && reported !== 'in_camera') return;
-    const recorded = session.metadata?.visibility?.current ?? 'public';
+    // A switch kept for a resume that could not be applied is what the
+    // operator asked for: compare with it, so the disagreement stays flagged.
+    const recorded =
+      session.metadata?.visibilityPendingResume?.visibility ??
+      session.metadata?.visibility?.current ??
+      'public';
     const flagged = session.metadata?.visibilityMismatch;
 
     if (reported === recorded) {

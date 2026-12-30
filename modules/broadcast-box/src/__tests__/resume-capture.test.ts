@@ -760,6 +760,57 @@ describe('resume capture after a device restart (P2 contract section 5)', () => 
     expect(s.metadata.visibilityPendingResume).toBeUndefined();
   });
 
+  it('the switch sent right after a resume fails: CRITICAL bb:visibility-not-applied, the pending switch is kept, a mismatch is flagged and stays flagged', async () => {
+    await makeSession('s-1', { metadata: { title: 'Council' } });
+    device.held = 's-1';
+    const real = device.execute.bind(device);
+    commandService.executeCommand.mockImplementation(async (req: any) =>
+      req.action === 'set_visibility'
+        ? { success: false, error: 'Command timeout' }
+        : real(req)
+    );
+    const outcome = await resumeRacing(() =>
+      controller.setSessionVisibility('s-1', 'in_camera')
+    );
+    expect(outcome).toBe('resumed');
+    expect(device.commands.map((c) => c.action)).toEqual(['start_session']);
+    const raw = await db
+      .getAdapter()
+      .query<any>(
+        `SELECT dedupe_key, severity, title FROM operator_notifications WHERE dedupe_key = ?`,
+        ['bb:visibility-not-applied:s-1']
+      );
+    expect(raw).toHaveLength(1);
+    expect(raw[0].severity).toBe('critical');
+    expect(raw[0].title).toMatch(/NOT applied/);
+    expect(raw[0].title).toMatch(/may be public/i);
+    let s = (await sessions.getById('s-1'))!;
+    expect(s.metadata.visibility?.current ?? 'public').toBe('public');
+    expect(s.metadata.visibilityPendingResume?.visibility).toBe('in_camera');
+    expect(s.metadata.visibilityMismatch?.deviceReports).toBe('public');
+    // the device keeps reporting public: the reconcile path keeps the flag
+    const t0 = Date.now();
+    for (let i = 0; i < 3; i++) {
+      await controller.reconcileWithDeviceReport(
+        DEVICE,
+        { sessionId: 's-1', state: 'capturing', visibility: 'public' },
+        t0 + i * 30_000
+      );
+    }
+    s = (await sessions.getById('s-1'))!;
+    expect(s.metadata.visibilityMismatch?.deviceReports).toBe('public');
+    expect(s.metadata.visibilityPendingResume?.visibility).toBe('in_camera');
+    // the operator switches again and the device confirms: all cleared
+    commandService.executeCommand.mockImplementation(async (req: any) =>
+      real(req)
+    );
+    await controller.setSessionVisibility('s-1', 'in_camera');
+    s = (await sessions.getById('s-1'))!;
+    expect(s.metadata.visibility?.current).toBe('in_camera');
+    expect(s.metadata.visibilityPendingResume).toBeUndefined();
+    expect(s.metadata.visibilityMismatch).toBeUndefined();
+  });
+
   it('not held: ERR_SESSION_NOT_ACTIVE on a switch still means the recording is lost (unchanged)', async () => {
     await makeSession('s-1');
     commandService.executeCommand.mockImplementationOnce(async () => ({
