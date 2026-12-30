@@ -332,11 +332,29 @@ export async function writeLocalFileAtomic(
   fullPath: string,
   write: (partPath: string) => Promise<void>
 ): Promise<void> {
-  const dir = path.dirname(fullPath);
   const partPath = `${fullPath}${PART_SUFFIX}`;
-  await fs.mkdir(dir, { recursive: true });
+  await fs.mkdir(path.dirname(fullPath), { recursive: true });
   try {
     await write(partPath);
+  } catch (error) {
+    await fs.rm(partPath, { force: true }).catch(() => {});
+    throw error;
+  }
+  await commitLocalPart(partPath, fullPath);
+}
+
+/**
+ * Second half of an atomic local write: fsync `partPath`, rename it onto
+ * `fullPath` (same directory, so atomic) and fsync the directory entry
+ * best-effort. On failure the temp file is removed and the error rethrown,
+ * so neither a partial file under the final name nor a stray temp is left.
+ */
+export async function commitLocalPart(
+  partPath: string,
+  fullPath: string
+): Promise<void> {
+  const dir = path.dirname(fullPath);
+  try {
     const handle = await fs.open(partPath, 'r+');
     try {
       await handle.sync();

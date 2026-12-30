@@ -322,6 +322,31 @@ export interface StreamDownloadOptions {
   end?: number; // End byte for range requests
 }
 
+/**
+ * A local-provider upload whose bytes the CALLER writes (resilience P1-B):
+ * the service validates, reserves quota and picks the final name up front,
+ * and hands back a temp path in the final file's own directory. The caller
+ * fills `partPath` (e.g. combining chunks while hashing them), then calls
+ * `commit()` (fsync + rename onto the final name + storage row) or
+ * `abort()` (remove the temp, release the quota). Exactly one of the two
+ * must be called; both are idempotent and never leave a file behind on
+ * failure. No second copy is ever made.
+ */
+export interface StagedLocalUpload {
+  fileId: string;
+  /** Absolute path of the temp file to write (ends with PART_SUFFIX). */
+  partPath: string;
+  /** `partPath` relative to the local storage root (for crash cleanup). */
+  relativePartPath: string;
+  commit(): Promise<UploadFileResponse>;
+  abort(): Promise<void>;
+}
+
+export type StagedUploadRequest = Omit<
+  StreamUploadRequest,
+  'stream' | 'filePath' | 'options'
+>;
+
 export interface StreamUploadRequest {
   // Provide EITHER a ready stream OR a filePath. With filePath the service opens
   // the stream only AFTER validation passes, so a rejected upload never leaves a

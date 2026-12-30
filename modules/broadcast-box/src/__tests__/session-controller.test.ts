@@ -1261,6 +1261,38 @@ describe('SessionController', () => {
         id: 'bs-1',
         deviceId: 'bb-001',
         civicpressSessionId: 'pv-x',
+        metadata: {
+          recording: {
+            fileId: 'storage-uuid-1',
+            filePath: '/api/v1/storage/files/storage-uuid-1',
+          },
+        },
+      });
+      mockRecordManager.getRecord.mockResolvedValue({
+        id: 'pv-x',
+        type: 'session',
+        attachedFiles: [],
+        metadata: {
+          capture: { device: 'bb-001', av_file: 'storage-uuid-1' },
+        },
+      });
+
+      await sessionController.linkFileToSession('bs-1', 'storage-uuid-1');
+
+      // mergeCapture returned null (precondition) and the session already
+      // points at the file → no session-side effects.
+      await expect(
+        mockRecordManager.mergeCapture.mock.results[0].value
+      ).resolves.toBeNull();
+      expect(mockSessionModel.update).not.toHaveBeenCalled();
+    });
+
+    it('P1-G: a retried link whose record write already landed finishes the session metadata', async () => {
+      const mockSessionModel = (sessionController as any).sessionModel;
+      mockSessionModel.getById.mockResolvedValue({
+        id: 'bs-1',
+        deviceId: 'bb-001',
+        civicpressSessionId: 'pv-x',
         metadata: {},
       });
       mockRecordManager.getRecord.mockResolvedValue({
@@ -1274,11 +1306,17 @@ describe('SessionController', () => {
 
       await sessionController.linkFileToSession('bs-1', 'storage-uuid-1');
 
-      // mergeCapture returned null (precondition) → no session-side effects.
       await expect(
         mockRecordManager.mergeCapture.mock.results[0].value
-      ).resolves.toBeNull();
-      expect(mockSessionModel.update).not.toHaveBeenCalled();
+      ).resolves.toBeNull(); // the record is not written again
+      expect(mockSessionModel.update).toHaveBeenCalledWith('bs-1', {
+        metadata: {
+          recording: {
+            fileId: 'storage-uuid-1',
+            filePath: '/api/v1/storage/files/storage-uuid-1',
+          },
+        },
+      });
     });
 
     it('preserves manifest segments already on the record when the A/V file is linked', async () => {

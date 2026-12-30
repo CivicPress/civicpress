@@ -1217,6 +1217,9 @@ export class SessionController {
           if (!dedupe) continue;
           const last = this.lastDeviceReportAt(session);
           if (last === null || now - last <= STUCK_STOPPING_MS) continue;
+          // Its recording arrived and waits only for the link (P1-G), which
+          // has its own retry and alert.
+          if (await this.hasStoredRecording(session.id)) continue;
           if (await this.alertStuckStopping(session, now, last)) raised++;
         } catch (error) {
           coreWarn('Stuck-stopping sweep failed for a session', {
@@ -1230,6 +1233,28 @@ export class SessionController {
       this.stuckSweeping = false;
     }
     return raised;
+  }
+
+  /**
+   * True when an upload of this session is stored (`complete`) AND the link
+   * reconciler (P1-G) is tracking its link (`link_status = 'pending'`): the
+   * session is `stopping` only until that retry links it, and the
+   * reconciler alerts on repeated failure itself. An untracked row (pre-P1,
+   * or the reconciler switched off) or a permanently failed link is NOT
+   * skipped, so the sweeps still alert. Unknown counts as false.
+   */
+  private async hasStoredRecording(sessionId: string): Promise<boolean> {
+    try {
+      const rows = await this.db
+        .getAdapter()
+        .query(
+          `SELECT 1 AS found FROM broadcast_uploads WHERE session_id = ? AND status = 'complete' AND link_status = 'pending' LIMIT 1`,
+          [sessionId]
+        );
+      return Array.isArray(rows) && rows.length > 0;
+    } catch {
+      return false;
+    }
   }
 
   /** The latest time the device said anything about this session. */
@@ -1409,6 +1434,7 @@ export class SessionController {
         continue;
       }
       if (flagged) continue;
+      if (await this.hasStoredRecording(session.id)) continue; // P1-G
       const firstSeen = this.uploadAbsentSince.get(session.id);
       if (firstSeen === undefined) {
         this.uploadAbsentSince.set(session.id, now);
@@ -1593,7 +1619,10 @@ export class SessionController {
    */
   async linkFileToSession(
     sessionId: string,
-    storageFileId: string
+    storageFileId: string,
+    // P1-F: the upload was flagged `recovered` (finalised after a device
+    // crash) — copied as `recording_recovered: true`.
+    options: { recovered?: boolean } = {}
   ): Promise<void> {
     const session = await this.sessionModel.getById(sessionId);
     if (!session) {
@@ -1637,6 +1666,7 @@ export class SessionController {
         // otherwise a re-recorded session kept serving the OLD recording.
         public_file: null,
         redaction_attempts: 0,
+        ...(options.recovered ? { recording_recovered: true } : {}),
       },
       {
         id: 1, // System user
@@ -1646,7 +1676,13 @@ export class SessionController {
       { precondition: (c) => c.av_file !== storageFileId }
     );
 
-    if (merged) {
+    // `merged` is false when the record already pointed at this file: a
+    // retried link (P1-G) whose earlier attempt stopped after the record
+    // write still has to finish the session metadata.
+    const linkedFileId = (
+      session.metadata as { recording?: { fileId?: string } } | undefined
+    )?.recording?.fileId;
+    if (merged || linkedFileId !== storageFileId) {
       // Update session metadata with media reference (the raw — private;
       // serving it requires storage:read_private)
       const metadata = {
@@ -1655,6 +1691,7 @@ export class SessionController {
           fileId: storageFileId,
           filePath: `/api/v1/storage/files/${storageFileId}`,
         },
+        ...(options.recovered ? { recording_recovered: true } : {}),
       };
 
       await this.sessionModel.update(sessionId, {

@@ -552,7 +552,26 @@ export interface UploadJob {
   completedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
+  /** Finalize lease (P1-A): a `processing` row past this is re-run. */
+  leaseUntil?: Date;
+  /** Which finalize run holds the lease (CAS key for its writes). */
+  leaseOwner?: string;
+  /** Code of the last failure (GET `lastError.code`). */
+  lastErrorCode?: string;
+  /** e.g. `{ recovered: true }` (P1 contract section 2). */
+  metadata?: Record<string, unknown>;
+  /**
+   * P1-G: has the stored file been linked to its session record? Set to
+   * `pending` when the upload completes; null on rows completed before P1.
+   */
+  linkStatus?: LinkStatus;
+  linkAttempts?: number;
+  /** When the link reconciler may try again. */
+  linkNextAt?: Date;
+  linkError?: string;
 }
+
+export type LinkStatus = 'pending' | 'linked' | 'failed';
 
 export type UploadStatus =
   | 'pending'
@@ -699,4 +718,6 @@ export interface CreateUploadRequest {
   fileSize: number;
   fileHash: string;
   mimeType: string;
+  /** The recording was recovered after a device crash (P1-F). */
+  recovered?: boolean;
 }
