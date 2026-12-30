@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { promises as fsp } from 'fs';
 import request from 'supertest';
 import {
   createAPITestContext,
@@ -13,10 +14,19 @@ describe('Health API', () => {
   let context: any;
 
   beforeEach(async () => {
+    // The detailed health checks the free disk against the D3 watermarks;
+    // report a half-full disk so the result does not depend on the machine
+    // running the tests (a 97 %-full laptop made these fail).
+    vi.spyOn(fsp, 'statfs').mockResolvedValue({
+      bsize: 4096,
+      blocks: 1_000_000,
+      bavail: 500_000,
+    } as any);
     context = await createAPITestContext();
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await cleanupAPITestContext(context);
   });
 
