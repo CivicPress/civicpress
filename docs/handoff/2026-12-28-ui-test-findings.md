@@ -862,3 +862,37 @@ draft (I have not published it):
 The edit lock's notice text and the take-over are still to be rechecked. After
 the UI restart `test-clerk` got the editor without a notice, but I do not know
 whether `test-admin` still had it open.
+
+## Edit lock: notice and take-over (2026-12-30)
+
+After the UI restart, `test-admin` and `test-clerk` on the published "UI TEST":
+
+- **Notice text: PASS.** "Record locked by UI test admin. You cannot edit this
+  record while another user has it open." The controls are disabled.
+- **Take-over: PASS.** After `test-admin` left the editor, `test-clerk`'s open
+  page unlocked by itself within about 30 seconds. No reload was needed.
+
+### S8: after a take-over, the second editor can overwrite published changes
+
+From reading the code, not reproduced. When the lock is taken over, the editor
+unlocks but **does not reload the record**, so it still shows the text from when
+the page was opened. For a published record without a draft:
+
+1. The admin edits; the clerk opens the same record and sees the lock notice.
+   The clerk's page has draft version 0.
+2. The admin saves, publishes and leaves. The draft is gone again.
+3. The clerk's page unlocks with the **old** text and saves with
+   `baseVersion: 0`. `PUT /:id/draft` finds no draft, and its check only refuses
+   a base version above 0, so it creates a draft from the old text without a
+   warning.
+4. When the clerk publishes, the admin's changes are replaced. They remain in
+   the Git history, but nobody is told.
+
+If the admin only saved a draft, the existing check should refuse the clerk's
+save (409), which is correct but confusing right after "you can edit now".
+
+Suggested fix: reload the record on take-over before enabling the editor. Also
+have the server refuse a new draft based on an outdated published version, for
+example by sending the record's `updated` time or commit with the save. That
+also covers two people who open the record one after the other without a lock.
+Please start with a failing test for steps 1 to 4.
