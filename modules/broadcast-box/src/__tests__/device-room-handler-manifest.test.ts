@@ -73,7 +73,15 @@ describe('DeviceRoomHandler session.manifest routing', () => {
     );
 
     expect(controller.getSessionByCivicPressId).toHaveBeenCalledWith('pv-1');
-    expect(controller.applySessionManifest).toHaveBeenCalledWith('pv-1', capture);
+    // P1-D: plus the digests for the idempotent apply.
+    expect(controller.applySessionManifest).toHaveBeenCalledWith(
+      'pv-1',
+      capture,
+      expect.objectContaining({
+        contentDigest: expect.stringMatching(/^[0-9a-f]{64}$/),
+        deviceId: 'bb-001',
+      })
+    );
   });
 
   it('ignores a manifest missing session_id or capture', async () => {
@@ -180,7 +188,11 @@ describe('DeviceRoomHandler session.manifest signing (FA-BB-001 residual)', () =
 
     expect(controller.applySessionManifest).toHaveBeenCalledWith(
       'pv-1',
-      capture
+      capture,
+      expect.objectContaining({
+        contentDigest: expect.stringMatching(/^[0-9a-f]{64}$/),
+        deviceId: 'bb-001',
+      })
     );
   });
 
@@ -242,7 +254,11 @@ describe('DeviceRoomHandler session.manifest signing (FA-BB-001 residual)', () =
 
     expect(controller.applySessionManifest).toHaveBeenCalledWith(
       'pv-1',
-      capture
+      capture,
+      expect.objectContaining({
+        contentDigest: expect.stringMatching(/^[0-9a-f]{64}$/),
+        deviceId: 'bb-001',
+      })
     );
   });
 });

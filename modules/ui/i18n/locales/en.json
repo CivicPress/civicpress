@@ -915,7 +915,9 @@
           "device_lost": "camera or microphone disconnected",
           "disk_low": "device storage low",
           "start_failed": "recording could not start",
-          "recovered": "recovered after an interruption"
+          "recovered": "recovered after an interruption",
+          "join_failed": "recording parts could not be joined",
+          "manifest_rejected": "visibility refused by CivicPress"
         }
       },
       "redaction": "redaction",

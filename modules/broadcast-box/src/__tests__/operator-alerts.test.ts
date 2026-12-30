@@ -287,6 +287,28 @@ describe('real inbox', () => {
       ]);
     });
 
+    it('P1 kinds join_failed and manifest_rejected are kept and critical', async () => {
+      await send(alert({ kind: 'join_failed', detail: 'concat failed', part: 2 }));
+      await send(alert({ kind: 'manifest_rejected', detail: 'ERR_NOT_OWNER', part: null }));
+      const rows = await inbox();
+      expect(rows).toHaveLength(2);
+      expect(rows.map((r) => r.severity)).toEqual(['critical', 'critical']);
+      const keys = await Promise.all(rows.map((r) => dedupeKeyOf(r.id)));
+      expect(keys.sort()).toEqual([
+        'bb:capture-alert:s-1:join_failed',
+        'bb:capture-alert:s-1:manifest_rejected',
+      ]);
+      expect(rows.map((r) => r.title).sort()).toEqual([
+        expect.stringMatching(/^Recording parts could not be joined/),
+        expect.stringMatching(/^Recording visibility was refused/),
+      ]);
+      const s = (await sessions.getById('s-1'))!;
+      expect(s.metadata.captureAlerts?.map((a) => a.kind)).toEqual([
+        'join_failed',
+        'manifest_rejected',
+      ]);
+    });
+
     it('an alert outside a session is keyed by the device', async () => {
       await send(
         alert({

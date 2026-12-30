@@ -130,7 +130,9 @@ export interface CaptureAlertEntry {
     | 'device_lost'
     | 'disk_low'
     | 'start_failed'
-    | 'recovered';
+    | 'recovered'
+    | 'join_failed'
+    | 'manifest_rejected';
   detail: string;
   part: number | null;
   at: string;

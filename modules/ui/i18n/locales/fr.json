@@ -915,7 +915,9 @@
           "device_lost": "caméra ou micro débranché",
           "disk_low": "stockage de l'appareil presque plein",
           "start_failed": "l'enregistrement n'a pas pu démarrer",
-          "recovered": "reprise après une interruption"
+          "recovered": "reprise après une interruption",
+          "join_failed": "les parties de l'enregistrement n'ont pas pu être réunies",
+          "manifest_rejected": "visibilité refusée par CivicPress"
         }
       },
       "redaction": "caviardage",

@@ -24,7 +24,11 @@ import type { DeviceConnectionTracker } from '../services/device-connection-trac
 import type { DeviceCommandService } from '../services/device-command-service.js';
 import type { SessionController } from '../services/session-controller.js';
 import type { RecordingStatusService } from '../services/recording-status.js';
-import { resolveManifestCapture } from '../services/manifest-signature.js';
+import {
+  processSessionManifest,
+  type ManifestIntakeOutcome,
+} from '../services/manifest-intake.js';
+import { hasProtocolFlag } from '../services/recording-status.js';
 import { DeviceEventModel } from '../models/device-event.js';
 import {
   authenticateDeviceConnection,
@@ -303,6 +307,24 @@ export class DeviceRoomHandler implements RoomTypeHandler {
     const isDevice = auth.clientMetadata?.isDevice === true;
 
     if (isDevice && auth.deviceAuth) {
+      // P1 contract section 5: the server's clock, right after the join, so
+      // the device can sign manifests with local time + offset and a device
+      // clock that is off no longer gets its manifests refused as stale.
+      // Devices that do not know the frame ignore it.
+      try {
+        context.ws?.send?.(
+          JSON.stringify({
+            type: 'server.time',
+            payload: { now: new Date().toISOString() },
+          })
+        );
+      } catch (error) {
+        coreWarn('Could not send server.time to the device', {
+          operation: 'broadcast-box:device-handler:server-time-failed',
+          clientId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
       // Send connection acknowledgment for device
       coreInfo('Device connection established', {
         operation: 'broadcast-box:device-handler:device:connected',
@@ -475,7 +497,9 @@ export class DeviceRoomHandler implements RoomTypeHandler {
     // Handle session.manifest — binds the recording to its CivicPress session
     // record and carries segment-level visibility (in-camera exclusion).
     if (message.type === 'session.manifest' && message.payload) {
-      await this.handleManifestMessage(message, deviceAuth);
+      await this.handleManifestMessage(message, deviceAuth, (frame) =>
+        context.ws.send(JSON.stringify(frame))
+      );
     }
 
     // Handle preview WebRTC messages
@@ -675,101 +699,26 @@ export class DeviceRoomHandler implements RoomTypeHandler {
   }
 
   /**
-   * Handle a device `session.manifest`: persist the capture block (incl.
-   * segment-level visibility) onto the CivicPress session record. The
-   * `session_id` is the session record id pushed to the device via the schedule.
+   * Handle a device `session.manifest`: validate and apply it through the
+   * shared intake (services/manifest-intake.ts, also behind the HTTP
+   * fallback route), then — for a device advertising `protocol.manifest_ack`
+   * only — answer `session.manifest.ack` / `session.manifest.nack` (P1
+   * contract section 5). Older devices get no answer, as before. Never
+   * throws: a manifest must not drop the connection.
    */
   private async handleManifestMessage(
     message: any,
-    deviceAuth: NonNullable<AuthResult['deviceAuth']>
+    deviceAuth: NonNullable<AuthResult['deviceAuth']>,
+    reply?: (frame: unknown) => void
   ): Promise<void> {
-    const sessionId = message.payload?.session_id;
-    if (!sessionId) {
-      coreWarn('session.manifest missing session_id — ignored', {
-        operation: 'broadcast-box:device-handler:manifest:invalid',
-        deviceId: deviceAuth.deviceId,
-      });
-      return;
-    }
-
-    if (!this.config.sessionController) {
-      coreWarn('session.manifest received but no SessionController — dropped', {
-        operation: 'broadcast-box:device-handler:manifest:no-controller',
-        deviceId: deviceAuth.deviceId,
-        sessionId,
-      });
-      return;
-    }
-
-    // FA-BB-001: a device may only rewrite the capture block of a session it
-    // owns. The manifest carries `capture.segments`, which the server trusts to
-    // exclude in-camera content from the transcript AND (once redaction lands)
-    // from the published video — so an unchecked manifest lets any enrolled
-    // device relabel another session's closed segments as public, or repoint its
-    // `av_file` (FA-BB-013). Resolve the broadcast session behind this CivicPress
-    // record id and require the caller to be its owning device. Both ids are the
-    // device DB id (`device.id`), so a direct comparison is authoritative.
-    const ownedSession =
-      await this.config.sessionController.getSessionByCivicPressId(sessionId);
-    if (!ownedSession || ownedSession.deviceId !== deviceAuth.deviceId) {
-      coreWarn(
-        'session.manifest rejected — device does not own the session — dropped',
-        {
-          operation: 'broadcast-box:device-handler:manifest:forbidden',
-          deviceId: deviceAuth.deviceId,
-          sessionId,
-          ownerDeviceId: ownedSession?.deviceId,
-        }
-      );
-      return;
-    }
-
-    // FA-BB-001 residual: cryptographic manifest verification. A device that
-    // registered an Ed25519 key at enrollment must SIGN its manifests — a
-    // stolen bearer token alone can then no longer forge the capture
-    // segments. Keyless (legacy) devices are accepted unverified, with a warn.
-    const device = await this.config.deviceManager.getDevice(
-      deviceAuth.deviceId
-    );
-    const resolved = resolveManifestCapture(
-      message.payload,
-      sessionId,
-      device?.publicKey
-    );
-    if (!resolved.ok || !resolved.capture) {
-      coreWarn('session.manifest rejected — signature check failed — dropped', {
-        operation: 'broadcast-box:device-handler:manifest:bad-signature',
-        deviceId: deviceAuth.deviceId,
-        sessionId,
-        reason: resolved.reason,
-      });
-      return;
-    }
-    if (!resolved.verified) {
-      coreWarn(
-        'session.manifest accepted UNVERIFIED — device has no registered signing key (re-enroll to enable manifest signing)',
-        {
-          operation: 'broadcast-box:device-handler:manifest:unverified',
-          deviceId: deviceAuth.deviceId,
-          sessionId,
-        }
-      );
-    }
-    const capture = resolved.capture as any;
-
+    let outcome: ManifestIntakeOutcome;
     try {
-      await this.config.sessionController.applySessionManifest(
-        sessionId,
-        capture
-      );
-      coreInfo('session.manifest applied to session record', {
-        operation: 'broadcast-box:device-handler:manifest:applied',
-        deviceId: deviceAuth.deviceId,
-        sessionId,
-        verified: resolved.verified,
-        segments: Array.isArray(capture.segments) ? capture.segments.length : 0,
+      outcome = await processSessionManifest(message?.payload, deviceAuth.deviceId, {
+        sessionController: this.config.sessionController,
+        deviceManager: this.config.deviceManager,
       });
     } catch (error) {
+      // processSessionManifest does not throw; this is belt and braces.
       coreError(
         error instanceof Error ? error : new Error(String(error)),
         'SESSION_MANIFEST_ERROR',
@@ -777,10 +726,47 @@ export class DeviceRoomHandler implements RoomTypeHandler {
         {
           operation: 'broadcast-box:device-handler:manifest:error',
           deviceId: deviceAuth.deviceId,
-          sessionId,
         }
       );
+      return;
     }
+
+    if (!reply || !this.wantsManifestAck(deviceAuth.deviceId)) return;
+    const frame = outcome.ok
+      ? {
+          type: 'session.manifest.ack',
+          payload: {
+            session_id: outcome.sessionId,
+            digest: outcome.digest,
+            status: outcome.status,
+            server_time: outcome.serverTime,
+          },
+        }
+      : {
+          type: 'session.manifest.nack',
+          payload: {
+            session_id: outcome.sessionId,
+            digest: outcome.digest,
+            code: outcome.code,
+            retryable: outcome.retryable,
+            server_time: outcome.serverTime,
+          },
+        };
+    try {
+      reply(frame);
+    } catch (error) {
+      coreWarn('Could not answer a session.manifest', {
+        operation: 'broadcast-box:device-handler:manifest:reply-failed',
+        deviceId: deviceAuth.deviceId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  /** The device advertised `protocol.manifest_ack` on this connection. */
+  private wantsManifestAck(deviceId: string): boolean {
+    const flags = this.config.connectionTracker?.getProtocol?.(deviceId);
+    return hasProtocolFlag(flags, 'manifest_ack');
   }
 }
 
