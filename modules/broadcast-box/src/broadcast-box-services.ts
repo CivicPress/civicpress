@@ -37,6 +37,7 @@ import { DeviceEventModel } from './models/device-event.js';
 import { BroadcastSessionModel } from './models/broadcast-session.js';
 import {
   RecordingStatusService,
+  lazyRecordingStatusNotifier,
   type RecordingStatusNotifier,
 } from './services/recording-status.js';
 import { ProtocolHandler } from './websocket/protocol.js';
@@ -450,24 +451,16 @@ export async function registerBroadcastBoxServices(
   container.singleton('broadcastBoxRecordingStatus', (c: ServiceContainer) => {
     const logger = c.resolve<Logger>('logger');
     const db = c.resolve<DatabaseService>('database');
-    // Resolved on first use, so registration order cannot switch alerts off.
-    let resolved: RecordingStatusNotifier | null | undefined;
-    const notifier: RecordingStatusNotifier = {
-      systemError: async (input) => {
-        if (resolved === undefined) {
-          try {
-            resolved = c.resolve<RecordingStatusNotifier>('operatorNotifier');
-          } catch {
-            resolved = null;
-            logger.warn(
-              'Operator notifier unavailable: recording delivery alerts are off',
-              { operation: 'broadcast-box:recording-status:no-notifier' }
-            );
-          }
-        }
-        return resolved ? resolved.systemError(input) : null;
-      },
-    };
+    // Resolved on use (and re-tried until it succeeds), so registration
+    // order or one transient miss cannot switch alerts off.
+    const notifier = lazyRecordingStatusNotifier(
+      () => c.resolve<RecordingStatusNotifier>('operatorNotifier'),
+      () =>
+        logger.warn(
+          'Operator notifier unavailable: recording delivery alert not written (will retry)',
+          { operation: 'broadcast-box:recording-status:no-notifier' }
+        )
+    );
     return new RecordingStatusService({
       sessions: new BroadcastSessionModel(db, logger),
       devices: c.resolve<DeviceManager>('broadcastBoxDeviceManager'),

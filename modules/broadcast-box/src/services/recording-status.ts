@@ -244,6 +244,42 @@ export interface RecordingStatusNotifier {
   }): Promise<number | null>;
 }
 
+/**
+ * A notifier that resolves the real one on EVERY call until it succeeds, then
+ * keeps it. A failed resolve (not registered yet, a transient error) is never
+ * cached: caching it as null used to switch every recording-delivery alert
+ * off for the life of the process after one early miss. `onUnavailable` is
+ * called once per run of misses (not on every alert).
+ */
+export function lazyRecordingStatusNotifier(
+  resolve: () => RecordingStatusNotifier | null | undefined,
+  onUnavailable?: (error: unknown) => void
+): RecordingStatusNotifier {
+  let resolved: RecordingStatusNotifier | null = null;
+  let warned = false;
+  return {
+    systemError: async (input) => {
+      if (!resolved) {
+        try {
+          resolved = resolve() ?? null;
+        } catch (error) {
+          resolved = null;
+          if (!warned) {
+            warned = true;
+            try {
+              onUnavailable?.(error);
+            } catch {
+              // ignore
+            }
+          }
+        }
+        if (resolved) warned = false;
+      }
+      return resolved ? resolved.systemError(input) : null;
+    },
+  };
+}
+
 export interface RecordingStatusEvents {
   create(event: {
     id: string;

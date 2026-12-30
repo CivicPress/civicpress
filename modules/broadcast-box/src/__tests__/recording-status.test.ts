@@ -18,6 +18,7 @@ import { DeviceEventModel } from '../models/device-event.js';
 import { DeviceConnectionTracker } from '../services/device-connection-tracker.js';
 import {
   RecordingStatusService,
+  lazyRecordingStatusNotifier,
   parseProtocolFlags,
   parseRecordingStatus,
   hasProtocolFlag,
@@ -853,5 +854,40 @@ describe('RecordingStatusService (P0-D, platform side)', () => {
       expect(tracker.getProtocol(DEVICE)).toEqual({ outbox: 1 });
       await registry.handleEvent(frame('recording.status', row()), bare as any);
     });
+  });
+});
+
+describe('lazyRecordingStatusNotifier', () => {
+  const input = { title: 't', dedupeKey: 'k' };
+
+  it('fault: an early failed resolve is retried, not cached as "no inbox"', async () => {
+    const real = { systemError: vi.fn(async () => 7) };
+    const resolve = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        throw new Error('operatorNotifier not registered');
+      })
+      .mockImplementationOnce(() => {
+        throw new Error('still not');
+      })
+      .mockImplementation(() => real);
+    const onUnavailable = vi.fn();
+    const n = lazyRecordingStatusNotifier(resolve, onUnavailable);
+
+    expect(await n.systemError(input)).toBeNull();
+    expect(await n.systemError(input)).toBeNull();
+    expect(onUnavailable).toHaveBeenCalledTimes(1); // warned once per outage
+    expect(await n.systemError(input)).toBe(7);
+    expect(await n.systemError(input)).toBe(7);
+    expect(resolve).toHaveBeenCalledTimes(3); // kept once resolved
+    expect(real.systemError).toHaveBeenCalledTimes(2);
+  });
+
+  it('a resolve returning null is also retried', async () => {
+    const real = { systemError: vi.fn(async () => 1) };
+    const resolve = vi.fn().mockReturnValueOnce(null).mockReturnValue(real);
+    const n = lazyRecordingStatusNotifier(resolve);
+    expect(await n.systemError(input)).toBeNull();
+    expect(await n.systemError(input)).toBe(1);
   });
 });
