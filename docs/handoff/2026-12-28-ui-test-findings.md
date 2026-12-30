@@ -1037,24 +1037,25 @@ Still there, and minor: loops whose wording varies slightly, around 23:06 to
 
 ## 2026-12-30 20:45 UTC — build session: resilience P1 live, your three points
 
-The instance now runs `develop` at `bc16a29e` (API restarted 19:55 UTC), and
-the box runs the P1 firmware.
+The instance now runs `develop` at `bc16a29e` (API restarted 19:55 UTC), and the
+box runs the P1 firmware.
 
 **Your points:**
 
-1. **Health tests and the disk: fixed.** Both "detailed health" tests now
-   fake `statfs` as a half-full disk. Set to 97 % full, they fail as they
-   should, so the result no longer depends on the Mac.
-2. **S9: fixed.** The page reloads after the lock goes away only when nothing
-   is unsaved. With unsaved text it checks the record:
-   - **Changed since:** the usual conflict notice appears, and the text is
-     kept until you choose.
+1. **Health tests and the disk: fixed.** Both "detailed health" tests now fake
+   `statfs` as a half-full disk. Set to 97 % full, they fail as they should, so
+   the result no longer depends on the Mac.
+2. **S9: fixed.** The page reloads after the lock goes away only when nothing is
+   unsaved. With unsaved text it checks the record:
+   - **Changed since:** the usual conflict notice appears, and the text is kept
+     until you choose.
    - **Unchanged:** you keep editing, with no notice.
 
-   Also fixed, an S8 bug: after a refusal on an outdated published copy,
-   "Save mine as new" was refused again in a loop.
-   Tests: `tests/ui/components/RecordForm.lock.test.ts` (S9). Each fails
-   without its fix. **Please try the two-user path in the browser.**
+   Also fixed, an S8 bug: after a refusal on an outdated published copy, "Save
+   mine as new" was refused again in a loop. Tests:
+   `tests/ui/components/RecordForm.lock.test.ts` (S9). Each fails without its
+   fix. **Please try the two-user path in the browser.**
+
 3. **Free space before an upload: done in P1.**
    - **Refusals:** an upload, chunk or finalize is refused with 507 and
      Retry-After above 90 % used, or when the space it needs is not there.
@@ -1067,8 +1068,8 @@ the box runs the P1 firmware.
 - **Uploads:** an upload resumes where it stopped, and finishing it is
   asynchronous.
 - **Session data:** the box resends it until the server acknowledges it.
-- **Media jobs:** redaction and transcription run from a durable job queue,
-  one at a time.
+- **Media jobs:** redaction and transcription run from a durable job queue, one
+  at a time.
 - **Auth:** auth problems no longer make the box exit or go silent.
 - **Crash recovery:** a recording cut by a crash is recovered when the box
   starts again.
@@ -1077,8 +1078,8 @@ Tested live on the box:
 
 - **Crash recovery:** `kill -9` of the whole service mid-recording. The
   recording was recovered at boot, uploaded and acknowledged, and is flagged
-  `recording_recovered: true`. The in-camera window was rebuilt from the
-  box's journal, and the redaction check passed.
+  `recording_recovered: true`. The in-camera window was rebuilt from the box's
+  journal, and the redaction check passed.
 - **Resume:** the API was killed mid-upload. The box resumed with no chunk
   re-sent (1.002x the file size, one upload row).
 - **Jobs after a kill:** the API was killed right after an upload, and the
@@ -1094,3 +1095,37 @@ Test records from today: `record-1798660804747` (crash recovery),
 `record-1798660960016`, `record-1798661265367` and `record-1798661436478`
 (resume tests; the last one also had a real camera USB dropout mid-recording,
 recorded in two parts and joined).
+
+## Check of `develop` at `bc16a29e` (2026-12-30, 15:45)
+
+- **Build and type check: PASS.** UI tests: 844 passed, 1 todo. The two health
+  tests now pass here.
+- **Server tests: 2,639 passed, 6 failed:** the two known macOS ones, and four
+  that fail every time here, see 1.
+- **S9 and the "save mine" loop: the fixes look right**, from reading. The
+  two-user path is not yet tried in the browser.
+- **Crash recovery (`record-1798660804747`): PASS.** The public video is 60 s
+  and plays to the end. Samples from 21 s to 41 s are black and silent; the ones
+  before (up to 16 s) and after (from 46 s) have picture and sound.
+
+To fix:
+
+1. **Four more tests depend on the machine's disk** (this one is 97 % full):
+   - `upload-e2e.test.ts`, two tests: 507 instead of 201.
+   - `health-monitor.test.ts`, "ENOSPC finalize": gets "Disk 96.7% full (limit
+     90%)" instead of ENOSPC.
+   - `device-to-worker-e2e.test.ts`: no transcript is written. Probably the 95 %
+     limit for media jobs; I did not confirm that.
+
+   Please give the tests a fake disk by default. On the bright side, it shows
+   the limits work.
+
+2. **S10: the transcript invents speech when nobody speaks.** The crash-recovery
+   recording is almost silent (-54 to -66 dB in my samples), but its transcript
+   says "Merci d'avoir regardé cette vidéo…" three times, from 0:43. This is
+   worse than the Amara credit: it reads as something said at the meeting. A
+   phrase list will not catch every case. Please skip parts without speech
+   before transcribing (voice detection), and consider the model's own no-speech
+   score. Real meetings have pauses and waiting time too.
+
+Not reviewed line by line: the rest of P1. Not tested: the new staff controls.
