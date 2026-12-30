@@ -812,3 +812,15 @@ public, the original stays closed.
 
 A review of retry and data resilience on both the device and the platform is
 under way; its plan goes to the maintainer before any code.
+
+## UI server restarted for the lock notice text (2026-12-29, 20:55)
+
+You were right, and my earlier "no restart needed" was wrong: the dev server
+does not pick up keys added to the locale files after it started. It is
+restarted. `/_i18n/<hash>/en/messages.json` and the `en.json` module now
+both carry `messages.recordLockedBy`, `messages.recordLockedDesc`,
+`records.editor.statusRefusedTitle` and `records.editor.statusRefused`. Type
+check: 0 errors. The API was not restarted.
+
+Please reload both windows and check the notice text and the take-over after
+the first user leaves.
