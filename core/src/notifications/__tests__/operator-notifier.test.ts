@@ -88,6 +88,58 @@ describe('OperatorNotifier / operator notification center', () => {
     expect(list.total).toBe(2);
   });
 
+  it('escalates an open warning to critical under the same dedupe key', async () => {
+    const key = 'bb:recording-unconfirmed:s-1';
+    const first = await notifier.systemError({
+      title: 'Recording not confirmed after 1 h',
+      dedupeKey: key,
+      severity: 'warning',
+    });
+    expect(first).not.toBeNull();
+    await notifier.markRead(first!);
+
+    // Same level again: collapses, stays read.
+    const again = await notifier.systemError({
+      title: 'Recording not confirmed after 1 h',
+      dedupeKey: key,
+      severity: 'warning',
+    });
+    expect(again).toBe(first);
+    expect((await notifier.get(first!))?.status).toBe('read');
+
+    // Higher level: same row, escalated, unread again, new title.
+    const critical = await notifier.systemError({
+      title: 'Recording not confirmed after 24 h',
+      body: 'still missing',
+      data: { hours: 24 },
+      dedupeKey: key,
+    });
+    expect(critical).toBe(first);
+    const row = await notifier.get(first!);
+    expect(row).toMatchObject({
+      severity: 'critical',
+      status: 'unread',
+      title: 'Recording not confirmed after 24 h',
+      body: 'still missing',
+      data: { hours: 24 },
+    });
+    expect(row?.readAt ?? null).toBeNull();
+
+    // A lower level never downgrades it.
+    await notifier.systemError({
+      title: 'downgrade?',
+      dedupeKey: key,
+      severity: 'warning',
+    });
+    expect((await notifier.get(first!))?.severity).toBe('critical');
+    expect((await notifier.list()).total).toBe(1);
+  });
+
+  it('systemError stays critical by default', async () => {
+    const id = await notifier.systemError({ title: 'x' });
+    expect((await notifier.get(id!))?.severity).toBe('critical');
+  });
+
   it('markRead flips exactly one unread row and drops the unread count', async () => {
     const id = (await notifier.systemError({ title: 'x' })) as number;
     expect(await notifier.countUnread()).toBe(1);

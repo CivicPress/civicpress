@@ -31,7 +31,21 @@ export interface DeviceConnectionState {
   upload?: Record<string, unknown>;
   connectionInfo?: Record<string, unknown>;
   streaming?: Record<string, unknown>;
+  /**
+   * Capability flags the device advertised on THIS connection (P0 contract
+   * section 1). `undefined`: nothing heard yet on this connection. `null`:
+   * the device reported without `protocol`, so it is legacy and must get
+   * exactly the old behaviour. Reset on every new connection.
+   */
+  protocol?: DeviceProtocolFlags | null;
 }
+
+/**
+ * Capability flags a device advertises as `payload.protocol`, e.g.
+ * `{ outbox: 1, cmd_dedupe: 1, capture_alert: 1 }`. A flag is on when its
+ * value is >= 1; the number is the feature's version.
+ */
+export type DeviceProtocolFlags = Record<string, number>;
 
 /**
  * The part of a device's socket the tracker needs: closing a superseded
@@ -279,6 +293,30 @@ export class DeviceConnectionTracker {
     };
 
     this.connections.set(deviceId, connection);
+  }
+
+  /**
+   * Record the capability flags the device advertised on its current
+   * connection (`null` = it reported without any: legacy). Returns true when
+   * this changes what was known for the connection. No-op (false) when the
+   * device has no tracked connection.
+   */
+  setProtocol(deviceId: string, flags: DeviceProtocolFlags | null): boolean {
+    const connection = this.connections.get(deviceId);
+    if (!connection) return false;
+    const before = connection.protocol;
+    connection.protocol = flags;
+    return (
+      before === undefined || JSON.stringify(before) !== JSON.stringify(flags)
+    );
+  }
+
+  /**
+   * The flags the device advertised on its current connection: `undefined`
+   * when it is not connected or has not reported yet, `null` when legacy.
+   */
+  getProtocol(deviceId: string): DeviceProtocolFlags | null | undefined {
+    return this.connections.get(deviceId)?.protocol;
   }
 
   /**

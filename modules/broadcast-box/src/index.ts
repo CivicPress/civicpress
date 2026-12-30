@@ -17,6 +17,7 @@ export * from './services/device-command-service.js';
 export * from './services/session-controller.js';
 export * from './services/upload-processor.js';
 export * from './services/device-connection-tracker.js';
+export * from './services/recording-status.js';
 export * from './services/device-websocket-auth.js';
 export * from './middleware/device-auth.js';
 export * from './api/index.js';

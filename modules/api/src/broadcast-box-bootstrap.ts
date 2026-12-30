@@ -235,7 +235,8 @@ function resolveOptional<T>(
 }
 
 /** Stop background work — enrollment cleanup, redaction worker, the
- * connection tracker's health-monitor/reaper intervals, and the temp sweeper. */
+ * connection tracker's health-monitor/reaper intervals, the temp sweeper, and
+ * the unconfirmed-recording sweep. */
 function stopBroadcastBox(
   container: ReturnType<CivicPress['getContainer']>,
   logger: Logger
@@ -245,6 +246,7 @@ function stopBroadcastBox(
     'broadcastBoxRedactionWorker',
     'broadcastBoxConnectionTracker',
     'broadcastBoxTempSweeper',
+    'broadcastBoxRecordingStatus',
   ]) {
     try {
       if (container.isRegistered(key)) {

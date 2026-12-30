@@ -23,6 +23,7 @@ import type { DeviceManager } from '../services/device-manager.js';
 import type { DeviceConnectionTracker } from '../services/device-connection-tracker.js';
 import type { DeviceCommandService } from '../services/device-command-service.js';
 import type { SessionController } from '../services/session-controller.js';
+import type { RecordingStatusService } from '../services/recording-status.js';
 import { resolveManifestCapture } from '../services/manifest-signature.js';
 import { DeviceEventModel } from '../models/device-event.js';
 import {
@@ -76,6 +77,13 @@ export interface DeviceRoomHandlerConfig {
    * Optional: when absent, manifests are accepted but not persisted.
    */
   sessionController?: SessionController;
+
+  /**
+   * Delivery status of recordings in the device outbox (P0-D): `protocol`
+   * flags, `recording.status`, status-report `outbox`, `upload.failed`.
+   * Optional: without it those are logged and dropped.
+   */
+  recordingStatus?: RecordingStatusService;
 
   /**
    * Logger instance
@@ -562,6 +570,7 @@ export class DeviceRoomHandler implements RoomTypeHandler {
       deviceManager: this.config.deviceManager,
       deviceEventModel: this.config.deviceEventModel,
       logger: this.config.logger,
+      recordingStatus: this.config.recordingStatus,
     };
 
     // Process status through event handler registry
@@ -618,6 +627,7 @@ export class DeviceRoomHandler implements RoomTypeHandler {
       deviceManager: this.config.deviceManager,
       deviceEventModel: this.config.deviceEventModel,
       logger: this.config.logger,
+      recordingStatus: this.config.recordingStatus,
     };
 
     await this.eventHandlerRegistry.handleEvent(message, eventContext);

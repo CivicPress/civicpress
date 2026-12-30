@@ -34,6 +34,11 @@ import { UploadJobModel } from './models/upload-job.js';
 import { RedactionWorker } from './services/redaction-worker.js';
 import { FfmpegMediaProcessor } from './services/redaction-ffmpeg.js';
 import { DeviceEventModel } from './models/device-event.js';
+import { BroadcastSessionModel } from './models/broadcast-session.js';
+import {
+  RecordingStatusService,
+  type RecordingStatusNotifier,
+} from './services/recording-status.js';
 import { ProtocolHandler } from './websocket/protocol.js';
 import { BroadcastBoxWorkflowTriggers } from './workflows/triggers.js';
 import { BroadcastBoxWorkflowActions } from './workflows/actions.js';
@@ -414,6 +419,42 @@ export async function registerBroadcastBoxServices(
     }
   );
 
+  // Recording delivery status (P0-D): device `protocol` flags, outbox
+  // `recording.status`, `upload.failed`, and the "recording not confirmed"
+  // operator alerts.
+  container.singleton('broadcastBoxRecordingStatus', (c: ServiceContainer) => {
+    const logger = c.resolve<Logger>('logger');
+    const db = c.resolve<DatabaseService>('database');
+    // Resolved on first use, so registration order cannot switch alerts off.
+    let resolved: RecordingStatusNotifier | null | undefined;
+    const notifier: RecordingStatusNotifier = {
+      systemError: async (input) => {
+        if (resolved === undefined) {
+          try {
+            resolved = c.resolve<RecordingStatusNotifier>('operatorNotifier');
+          } catch {
+            resolved = null;
+            logger.warn(
+              'Operator notifier unavailable: recording delivery alerts are off',
+              { operation: 'broadcast-box:recording-status:no-notifier' }
+            );
+          }
+        }
+        return resolved ? resolved.systemError(input) : null;
+      },
+    };
+    return new RecordingStatusService({
+      sessions: new BroadcastSessionModel(db, logger),
+      devices: c.resolve<DeviceManager>('broadcastBoxDeviceManager'),
+      tracker: c.resolve<DeviceConnectionTracker>(
+        'broadcastBoxConnectionTracker'
+      ),
+      notifier,
+      events: new DeviceEventModel(db, logger),
+      logger,
+    });
+  });
+
   // Register UploadProcessor as singleton
   container.singleton('broadcastBoxUploadProcessor', (c: ServiceContainer) => {
     const logger = c.resolve<Logger>('logger');
@@ -472,6 +513,22 @@ export async function registerBroadcastBoxServices(
     } catch (error) {
       logger.warn('Failed to start the temp sweeper', {
         operation: 'broadcast-box:temp-sweeper:start-failed',
+        error,
+      });
+    }
+  }
+
+  // Sweep for stopped recordings still not confirmed (warn 1 h, critical
+  // 24 h). Unref'd timers; stopped with the other background services.
+  if (process.env.BROADCAST_BOX_RECORDING_SWEEP_ENABLED !== 'false') {
+    try {
+      const recordingStatus = container.resolve<RecordingStatusService>(
+        'broadcastBoxRecordingStatus'
+      );
+      recordingStatus.start();
+    } catch (error) {
+      logger.warn('Failed to start the unconfirmed-recording sweep', {
+        operation: 'broadcast-box:recording-status:start-failed',
         error,
       });
     }
@@ -660,6 +717,15 @@ export async function registerBroadcastBoxServices(
         'broadcastBoxSessionController'
       );
 
+      let recordingStatus: RecordingStatusService | undefined;
+      try {
+        recordingStatus = container.resolve<RecordingStatusService>(
+          'broadcastBoxRecordingStatus'
+        );
+      } catch {
+        // without it the outbox events are logged and dropped
+      }
+
       const deviceRoomHandler = createDeviceRoomHandler({
         deviceAuthService: deviceAuth,
         deviceManager,
@@ -668,6 +734,7 @@ export async function registerBroadcastBoxServices(
         deviceEventModel,
         authService,
         sessionController,
+        recordingStatus,
         logger,
       });
 

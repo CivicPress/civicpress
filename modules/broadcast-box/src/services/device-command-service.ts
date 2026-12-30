@@ -48,6 +48,27 @@ export function redactSecretFields<T>(value: T): T {
 }
 
 /**
+ * How many outbox rows an `upload.retry` ack says were re-armed
+ * (`{success:true, data:{rearmed:n}}`; the ack's payload may wrap it).
+ * `null` when the ack does not say.
+ */
+export function rearmedCount(ack: unknown): number | null {
+  const a = ack as Record<string, any> | null | undefined;
+  const candidates = [
+    a?.data?.rearmed,
+    a?.payload?.data?.rearmed,
+    a?.payload?.rearmed,
+    a?.rearmed,
+  ];
+  for (const v of candidates) {
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+      return Math.floor(v);
+    }
+  }
+  return null;
+}
+
+/**
  * Command source tracking for audit trail
  */
 export interface CommandSource {
@@ -753,6 +774,25 @@ export class DeviceCommandService {
       payload: {
         config,
       },
+      source,
+    });
+  }
+
+  /**
+   * Ask a device with a durable outbox to retry its uploads now
+   * (`upload.retry`, P0 contract section 4): re-arms the matching
+   * `needs_attention` rows, or all of them without `sessionId`. The ack
+   * carries `data.rearmed`, read with `rearmedCount`.
+   */
+  async retryUploads(
+    deviceId: string,
+    sessionId: string | undefined,
+    source: CommandSource
+  ): Promise<CommandResponse> {
+    return this.executeCommand({
+      deviceId,
+      action: 'upload.retry',
+      payload: sessionId ? { session_id: sessionId } : {},
       source,
     });
   }

@@ -38,7 +38,8 @@ export interface CreateOperatorNotificationInput {
   /**
    * When set, insert is skipped if an ACTIVE (unread/read, not dismissed)
    * notification with the same key already exists — so a recurring signal
-   * collapses instead of piling up. Returns the existing row's id.
+   * collapses instead of piling up. Returns the existing row's id. A repeat
+   * at a higher severity (info → warning → critical) escalates that row.
    */
   dedupeKey?: string;
 }
@@ -56,6 +57,23 @@ export interface ListOperatorNotificationsOptions {
  * service initialization (`completeServiceInitialization`); a store that was
  * never configured writes plain rows, as it always did.
  */
+/** The severity ladder a deduped signal can climb. `action` is a task, not a level. */
+const SEVERITY_RANK: Partial<Record<OperatorNotificationSeverity, number>> = {
+  info: 0,
+  warning: 1,
+  critical: 2,
+};
+
+/** True when `next` is a higher rung of the info → warning → critical ladder. */
+function escalates(
+  current: OperatorNotificationSeverity,
+  next: OperatorNotificationSeverity
+): boolean {
+  const from = SEVERITY_RANK[current];
+  const to = SEVERITY_RANK[next];
+  return from !== undefined && to !== undefined && to > from;
+}
+
 export interface OperatorNotificationProtection {
   /** `security.filter_pii`: redact addresses, phone numbers, … from `body` and `data` before they are stored. */
   redactPii: boolean;
@@ -189,14 +207,37 @@ export class OperatorNotificationStore {
 
   async create(input: CreateOperatorNotificationInput): Promise<number> {
     if (input.dedupeKey) {
-      const existing = await this.adapter.query<{ id: number }>(
-        `SELECT id FROM operator_notifications
+      const existing = await this.adapter.query<{
+        id: number;
+        severity: OperatorNotificationSeverity;
+      }>(
+        `SELECT id, severity FROM operator_notifications
           WHERE dedupe_key = ? AND status != 'dismissed'
           ORDER BY id DESC LIMIT 1`,
         [input.dedupeKey]
       );
       if (existing.length > 0) {
-        return existing[0].id;
+        const open = existing[0];
+        // A repeat of the same signal at a HIGHER severity (a warning that
+        // has become critical) escalates the open row in place and makes it
+        // unread again, so the operator sees the change. Same or lower
+        // severity collapses into the open row, as before.
+        if (escalates(open.severity, input.severity)) {
+          await this.adapter.execute(
+            `UPDATE operator_notifications
+                SET severity = ?, title = ?, body = ?, data = ?,
+                    status = 'unread', read_at = NULL
+              WHERE id = ?`,
+            [
+              input.severity,
+              input.title,
+              this.protectBody(input.body ?? null),
+              this.protectData(input.data),
+              open.id,
+            ]
+          );
+        }
+        return open.id;
       }
     }
 

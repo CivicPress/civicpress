@@ -99,16 +99,21 @@ export class OperatorNotifier {
     });
   }
 
-  /** A background/system failure the operator should know about. */
+  /**
+   * A background/system failure the operator should know about. Critical
+   * unless `severity: 'warning'` is given; a later call with the same
+   * `dedupeKey` at `critical` escalates the open warning in place.
+   */
   async systemError(input: {
     title: string;
     body?: string;
     data?: Record<string, unknown>;
     dedupeKey?: string;
+    severity?: Extract<OperatorNotificationSeverity, 'warning' | 'critical'>;
   }): Promise<number | null> {
     return this.notify({
       type: 'system_error',
-      severity: 'critical',
+      severity: input.severity ?? 'critical',
       title: input.title,
       body: input.body,
       data: input.data,
