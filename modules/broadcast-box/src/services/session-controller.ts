@@ -34,6 +34,10 @@ import type { MediaJobQueue } from './media-jobs.js';
 import { hasProtocolFlag } from './recording-status.js';
 import {
   stuckStoppingKey,
+  recordingResumedKey,
+  recordingInterruptedKey,
+  recordingResumeFailedKey,
+  visibilityNotAppliedKey,
   type BroadcastBoxAlerts,
 } from './operator-alerts.js';
 import { withSessionLock } from './session-metadata-lock.js';
@@ -182,6 +186,68 @@ function reportsCapturing(state: string | null | undefined): boolean {
 const INTERRUPTED_ON_DEVICE =
   'Recording interrupted: the device is no longer recording this session';
 
+/**
+ * P2 contract section 5: a held session is resumed only while its broadcast
+ * session started less than this long ago (the device holds for 12 h too).
+ */
+export const RESUME_MAX_AGE_MS = 12 * 60 * 60_000;
+/** Resume records kept on a session. */
+const MAX_RESUMES = 20;
+/** Retry delays for a resume that failed (review M1); then RESUME_RETRY_MAX_MS. */
+export const RESUME_RETRY_BACKOFF_MS = [15_000, 30_000, 60_000];
+export const RESUME_RETRY_MAX_MS = 120_000;
+/** A held report counts for this long (devices report every 30 s). */
+export const HELD_FRESH_MS = 2 * 60_000;
+
+/** Delay before the (failures+1)-th resume retry. */
+export function resumeRetryDelay(failures: number): number {
+  return failures < RESUME_RETRY_BACKOFF_MS.length
+    ? RESUME_RETRY_BACKOFF_MS[failures]!
+    : RESUME_RETRY_MAX_MS;
+}
+
+/** Per-session state of the held-session decision. */
+interface HeldAttempt {
+  /** The connection the last attempt was made on. */
+  clientId: string;
+  inFlight?: Promise<HeldSessionOutcome>;
+  lastOutcome?: HeldSessionOutcome;
+  /** Consecutive failed resumes. */
+  failures: number;
+  /** A failed resume is retried on a report at or after this. */
+  nextRetryAt: number;
+  /** The open bb:recording-resume-failed row, dismissed on success. */
+  failedAlertId?: number;
+}
+
+const ackText = (
+  result: { success?: boolean; errorCode?: string; error?: string } | undefined
+) =>
+  result?.success
+    ? 'acknowledged'
+    : (result?.errorCode ?? result?.error ?? 'not acknowledged');
+
+const labelOf = (s: BroadcastSession) =>
+  s.metadata?.title ?? s.civicpressSessionId ?? s.id;
+
+/** What the device reports as `held_session` (P2 contract section 5). */
+export interface HeldSessionReport {
+  session_id?: unknown;
+  civicpress_session_id?: unknown;
+  parts?: unknown;
+  visibility?: unknown;
+  interrupted_at?: unknown;
+}
+
+/** Outcome of {@link SessionController.handleHeldSession}. */
+export type HeldSessionOutcome =
+  | 'skipped'
+  | 'resumed'
+  | 'nothing_to_resume'
+  | 'resume_failed'
+  | 'stop_sent'
+  | 'release_sent';
+
 /** Record statuses a meeting is over in: nothing more is recorded into it. */
 export const FINAL_RECORD_STATUSES = ['archived', 'expired', 'rejected'];
 
@@ -222,6 +288,15 @@ export class SessionController {
   >();
   /** sessionId → when its device last reported it as its active session. */
   private lastActiveReport = new Map<string, number>();
+  /**
+   * P2 section 5: held-session decisions, by session id. One in flight per
+   * session; a finished attempt is not repeated on the same connection
+   * (clientId) — status frames repeat the held session every cycle — only
+   * on the next connect.
+   */
+  private heldAttempts = new Map<string, HeldAttempt>();
+  /** sessionId → the device that last reported holding it, and when. */
+  private heldSeen = new Map<string, { deviceId: string; at: number }>();
   private stuckSweepTimer?: NodeJS.Timeout;
   private stuckSweepBootTimer?: NodeJS.Timeout;
   private stuckSweeping = false;
@@ -240,7 +315,9 @@ export class SessionController {
     private deviceCommandService?: DeviceCommandService,
     // P0-E: operator inbox (stuck `stopping` sessions). Optional.
     private alerts?: Pick<BroadcastBoxAlerts, 'raise'> &
-      Partial<Pick<BroadcastBoxAlerts, 'manifestChangedAfterRedaction'>>
+      Partial<
+        Pick<BroadcastBoxAlerts, 'manifestChangedAfterRedaction' | 'dismiss'>
+      >
   ) {
     this.sessionModel = new BroadcastSessionModel(db, logger);
     this.deviceEventModel = new DeviceEventModel(db, logger);
@@ -813,11 +890,14 @@ export class SessionController {
         // lost). That is a successful stop: the recording goes on to the
         // upload path. Legacy devices: the recording is gone, as before.
         if (await this.supportsCmdDedupe(session.deviceId)) {
-          coreInfo('Device had already stopped the session; treating as stopped', {
-            operation: 'broadcast-box:session:stop-already-stopped',
-            sessionId: session.id,
-            deviceId: session.deviceId,
-          });
+          coreInfo(
+            'Device had already stopped the session; treating as stopped',
+            {
+              operation: 'broadcast-box:session:stop-already-stopped',
+              sessionId: session.id,
+              deviceId: session.deviceId,
+            }
+          );
         } else {
           await this.markInterruptedOnDevice(session);
           return (await this.sessionModel.getById(sessionId)) ?? session;
@@ -891,7 +971,9 @@ export class SessionController {
   async setSessionVisibility(
     sessionId: string,
     visibility: SessionVisibility,
-    userId?: number
+    userId?: number,
+    /** Internal: applying a switch kept for a resume that just succeeded. */
+    options: { afterResume?: boolean } = {}
   ): Promise<BroadcastSession> {
     const session = await this.sessionModel.getById(sessionId);
     if (!session) {
@@ -908,6 +990,13 @@ export class SessionController {
       );
     }
 
+    // P2 section 5 (review M3): the device restarted and holds the session,
+    // or its resume is on the way. The device has no session to switch right
+    // now; the switch is kept and the resume carries it.
+    if (!options.afterResume && this.isHeldOrResuming(sessionId)) {
+      return this.keepVisibilityForResume(session, visibility, userId);
+    }
+
     const result = await this.deviceCommandService.executeCommand({
       deviceId: session.deviceId,
       action: 'set_visibility',
@@ -915,6 +1004,15 @@ export class SessionController {
       source: userId !== undefined ? { type: 'user', userId } : { type: 'api' },
     });
     if (!result?.success) {
+      // Held after a restart (reported while the switch was on its way):
+      // not lost — kept for the resume.
+      if (
+        result?.errorCode === 'ERR_SESSION_NOT_ACTIVE' &&
+        !options.afterResume &&
+        this.isHeldOrResuming(sessionId)
+      ) {
+        return this.keepVisibilityForResume(session, visibility, userId);
+      }
       // The device answered, and its answer is that it has no such session.
       // That is not "try again" — the recording is gone. Say so, and stop
       // showing a recording that is not happening.
@@ -932,8 +1030,12 @@ export class SessionController {
     // A switch the device has just confirmed supersedes any earlier
     // disagreement between its reports and our record.
     this.visibilityDisagreesSince.delete(sessionId);
-    const { visibilityMismatch: _superseded, ...keptMetadata } =
-      session.metadata ?? {};
+    // ... and a switch kept for a resume (now confirmed or superseded).
+    const {
+      visibilityMismatch: _superseded,
+      visibilityPendingResume: _pending,
+      ...keptMetadata
+    } = session.metadata ?? {};
     const updated = await this.sessionModel.update(sessionId, {
       metadata: {
         ...keptMetadata,
@@ -963,6 +1065,42 @@ export class SessionController {
   }
 
   /**
+   * Keep a visibility switch for a session held after a device restart: the
+   * resume sends it (it wins over the fail-closed default), and it is
+   * confirmed only when the resume is acked. Returns the session with
+   * `metadata.visibilityPendingResume` set — "will apply when the recording
+   * resumes" — never failed.
+   */
+  private async keepVisibilityForResume(
+    session: BroadcastSession,
+    visibility: SessionVisibility,
+    userId?: number
+  ): Promise<BroadcastSession> {
+    const at = new Date().toISOString();
+    const updated = await withSessionLock(session.id, async () => {
+      const fresh = (await this.sessionModel.getById(session.id)) ?? session;
+      return this.sessionModel.update(session.id, {
+        metadata: {
+          ...(fresh.metadata ?? {}),
+          visibilityPendingResume: { visibility, at, userId },
+        },
+      });
+    });
+    await this.deviceEventModel.create({
+      id: uuidv4(),
+      deviceId: session.deviceId,
+      eventType: 'session.visibility_pending_resume',
+      eventData: { sessionId: session.id, visibility, userId },
+    });
+    coreInfo('Visibility switch kept until the recording resumes', {
+      operation: 'broadcast-box:session:visibility-pending-resume',
+      sessionId: session.id,
+      visibility,
+    });
+    return updated;
+  }
+
+  /**
    * Compare what a device says it is recording (from its periodic status
    * report) with the sessions CivicPress holds as `recording` for it, and mark
    * as failed any the device has kept disowning for DEVICE_LOSS_GRACE_MS.
@@ -984,6 +1122,11 @@ export class SessionController {
       uploadsPending?: number | null;
       /** The device's session state (`capturing`, `idle`, …), when sent. */
       state?: string | null;
+      /**
+       * P2 section 5: the session the device HOLDS after a restart (its
+       * parts are on disk, a resume may be on its way). Not lost.
+       */
+      heldSessionId?: string | null;
     },
     now: number = Date.now()
   ): Promise<BroadcastSession[]> {
@@ -1003,6 +1146,15 @@ export class SessionController {
         await this.reconcileVisibility(session, report.visibility, now);
         continue;
       }
+      // Held by the restarted device, or a resume decision is still on its
+      // way: never declared interrupted for that (P2 section 5).
+      if (
+        report.heldSessionId === session.id ||
+        this.isHeldOrResuming(session.id, now)
+      ) {
+        this.missingOnDeviceSince.delete(session.id);
+        continue;
+      }
       const firstSeen = this.missingOnDeviceSince.get(session.id);
       if (firstSeen === undefined) {
         this.missingOnDeviceSince.set(session.id, now);
@@ -1018,6 +1170,10 @@ export class SessionController {
 
     const devId = device?.id ?? deviceId;
     if (report.sessionId) this.lastActiveReport.set(report.sessionId, now);
+    if (report.heldSessionId) {
+      this.lastActiveReport.set(report.heldSessionId, now);
+    }
+    this.noteHeldReport(devId, report.heldSessionId, now);
     if (
       report.sessionId &&
       reportsCapturing(report.state) &&
@@ -1027,6 +1183,640 @@ export class SessionController {
       await this.reconcileActiveOnDevice(devId, report.sessionId, now);
     }
     return interrupted;
+  }
+
+  // -- Resume capture after a device restart (P2 contract section 5) ---------
+
+  /** The device advertises `protocol.<flag>` (live flags, else stored). */
+  private async supportsFlag(deviceId: string, flag: string): Promise<boolean> {
+    const live = this.connectionTracker.getProtocol?.(deviceId);
+    if (live !== undefined) return hasProtocolFlag(live, flag);
+    try {
+      const device = await this.deviceManager.getDevice(deviceId);
+      const stored = (
+        device?.capabilities as
+          | { protocol?: Record<string, number> }
+          | undefined
+      )?.protocol;
+      return hasProtocolFlag(stored, flag);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * The device holds this session after a restart (reported within
+   * HELD_FRESH_MS), or a resume decision for it is in flight. Such a session
+   * is not lost: nothing fails it, and a visibility switch waits for the
+   * resume.
+   */
+  isHeldOrResuming(sessionId: string, now: number = Date.now()): boolean {
+    if (this.heldAttempts.get(sessionId)?.inFlight) return true;
+    const seen = this.heldSeen.get(sessionId);
+    return !!seen && now - seen.at <= HELD_FRESH_MS;
+  }
+
+  /** A report from `deviceId` that holds `heldId` (or nothing). */
+  private noteHeldReport(
+    deviceId: string,
+    heldId: string | null | undefined,
+    now: number
+  ): void {
+    for (const [id, seen] of this.heldSeen) {
+      if (seen.deviceId === deviceId && id !== heldId) this.heldSeen.delete(id);
+    }
+    if (heldId) this.heldSeen.set(heldId, { deviceId, at: now });
+  }
+
+  /**
+   * A `resume_capture` device reports `held_session` (in `device.connected`
+   * and its status) after a restart, while not capturing. The server decides:
+   *  - the session is `recording` on this device and started < 12 h ago:
+   *    `start_session` again with the same ids and config, `resume: true` and
+   *    the visibility (see resumeVisibility); the session stays `recording`;
+   *    operator alert `bb:recording-resumed:<id>` with the gap. An ack error
+   *    `ERR_NOTHING_TO_RESUME` raises `bb:recording-interrupted:<id>` and
+   *    nothing else is done. Any OTHER failure (no video source yet after
+   *    boot, disk refusal, ack timeout, a DB error) raises
+   *    `bb:recording-resume-failed:<id>` and is retried on later reports
+   *    while the device still holds the session (15 s, 30 s, 60 s, then every
+   *    120 s), and at once on a new connection;
+   *  - `stopping` on this device: `stop_session` (the device finalises it);
+   *  - anything else: `session.release`. That includes `pending`: this
+   *    codebase has no "start sent" status — a session is `pending` until its
+   *    start is ACKED, then `recording` — so a pending one is a start that
+   *    was never confirmed, and there is nothing to resume into.
+   * One attempt in flight per session; a settled decision is not repeated on
+   * the same connection. Legacy devices: nothing. Never throws.
+   */
+  async handleHeldSession(
+    deviceId: string,
+    held: HeldSessionReport | null | undefined,
+    context: { clientId?: string; capturing?: boolean; now?: number } = {}
+  ): Promise<HeldSessionOutcome> {
+    const sessionId =
+      held && typeof held.session_id === 'string' && held.session_id
+        ? held.session_id
+        : null;
+    if (!sessionId || context.capturing || !this.deviceCommandService) {
+      return 'skipped';
+    }
+    const now = context.now ?? Date.now();
+    try {
+      if (!(await this.supportsFlag(deviceId, 'resume_capture'))) {
+        return 'skipped';
+      }
+    } catch {
+      return 'skipped';
+    }
+    this.lastActiveReport.set(sessionId, now);
+    this.noteHeldReport(deviceId, sessionId, now);
+    const clientId = context.clientId ?? '';
+    const prior = this.heldAttempts.get(sessionId);
+    if (prior?.inFlight) return 'skipped';
+    if (prior && prior.clientId === clientId) {
+      const retry =
+        prior.lastOutcome === 'resume_failed' && now >= prior.nextRetryAt;
+      if (!retry) return 'skipped';
+    }
+    const attempt: HeldAttempt = prior ?? {
+      clientId,
+      failures: 0,
+      nextRetryAt: 0,
+    };
+    attempt.clientId = clientId;
+    const run = this.decideHeldSession(deviceId, sessionId, held!, now, attempt)
+      .catch(async (error): Promise<HeldSessionOutcome> => {
+        const message = error instanceof Error ? error.message : String(error);
+        coreWarn('Held-session decision failed', {
+          operation: 'broadcast-box:session:held-error',
+          deviceId,
+          sessionId,
+          error: message,
+        });
+        await this.raiseResumeFailed(sessionId, deviceId, message, attempt);
+        return 'resume_failed';
+      })
+      .then((outcome) => {
+        attempt.lastOutcome = outcome;
+        if (outcome === 'resume_failed') {
+          attempt.failures += 1;
+          attempt.nextRetryAt = now + resumeRetryDelay(attempt.failures - 1);
+        } else {
+          attempt.failures = 0;
+          attempt.nextRetryAt = 0;
+        }
+        if (
+          outcome === 'resumed' ||
+          outcome === 'stop_sent' ||
+          outcome === 'release_sent' ||
+          outcome === 'nothing_to_resume'
+        ) {
+          this.heldSeen.delete(sessionId);
+        }
+        return outcome;
+      })
+      .finally(() => {
+        attempt.inFlight = undefined;
+      });
+    attempt.inFlight = run;
+    this.heldAttempts.set(sessionId, attempt);
+    return run;
+  }
+
+  /** Wait for the held-session decisions in flight (tests, shutdown). */
+  async settleHeldSessions(): Promise<void> {
+    await Promise.all(
+      [...this.heldAttempts.values()].map((a) => a.inFlight ?? undefined)
+    );
+  }
+
+  private async decideHeldSession(
+    deviceId: string,
+    sessionId: string,
+    held: HeldSessionReport,
+    now: number,
+    attempt: HeldAttempt
+  ): Promise<HeldSessionOutcome> {
+    const session = await this.sessionModel.getById(sessionId);
+    const mine = !!session && session.deviceId === deviceId;
+    const startedAt = (session?.startedAt ?? session?.createdAt)?.getTime?.();
+    const young =
+      typeof startedAt === 'number' &&
+      Number.isFinite(startedAt) &&
+      now - startedAt < RESUME_MAX_AGE_MS;
+
+    if (
+      mine &&
+      session!.status === 'recording' &&
+      young &&
+      !session!.metadata?.abandoned
+    ) {
+      return this.resumeHeldSession(session!, held, now, attempt);
+    }
+    if (mine && session!.status === 'stopping') {
+      await this.sendHeldStop(deviceId, sessionId, 'session.held_stop_sent');
+      return 'stop_sent';
+    }
+    const result = await this.deviceCommandService!.executeCommand({
+      deviceId,
+      action: 'session.release',
+      payload: { sessionId },
+      source: { type: 'api' },
+    });
+    await this.logHeld(deviceId, 'session.held_released', sessionId, {
+      status: session ? (mine ? session.status : 'other-device') : 'unknown',
+      result: ackText(result),
+    });
+    return 'release_sent';
+  }
+
+  private async sendHeldStop(
+    deviceId: string,
+    sessionId: string,
+    eventType: string
+  ): Promise<void> {
+    const result = await this.deviceCommandService!.executeCommand({
+      deviceId,
+      action: 'stop_session',
+      payload: { sessionId },
+      source: { type: 'api' },
+    });
+    await this.logHeld(deviceId, eventType, sessionId, {
+      result: ackText(result),
+    });
+  }
+
+  /**
+   * The visibility a resume asks for. An operator switch made while the
+   * session was held (`visibilityPendingResume`) is an explicit, newer
+   * decision and wins. Otherwise fail closed: `in_camera` if our record says
+   * in camera, OR a visibility disagreement with the device is flagged, OR
+   * the device's held report says in camera; `public` only when all agree.
+   */
+  private resumeVisibility(
+    session: BroadcastSession,
+    held: HeldSessionReport
+  ): SessionVisibility {
+    const pending = session.metadata?.visibilityPendingResume?.visibility;
+    if (pending === 'public' || pending === 'in_camera') return pending;
+    if (session.metadata?.visibility?.current === 'in_camera') {
+      return 'in_camera';
+    }
+    if (session.metadata?.visibilityMismatch) return 'in_camera';
+    if (held.visibility === 'in_camera') return 'in_camera';
+    return 'public';
+  }
+
+  private async resumeHeldSession(
+    session: BroadcastSession,
+    held: HeldSessionReport,
+    now: number,
+    attempt: HeldAttempt
+  ): Promise<HeldSessionOutcome> {
+    const visibility = this.resumeVisibility(session, held);
+    const result = await this.deviceCommandService!.executeCommand({
+      deviceId: session.deviceId,
+      action: 'start_session',
+      payload: {
+        sessionId: session.id,
+        civicpressSessionId: session.civicpressSessionId,
+        config: {
+          quality: session.metadata?.quality,
+          pip: session.metadata?.pip,
+        },
+        resume: true,
+        visibility,
+      },
+      source: { type: 'api' },
+    });
+    const interruptedAt =
+      typeof held.interrupted_at === 'string' &&
+      Number.isFinite(Date.parse(held.interrupted_at))
+        ? held.interrupted_at
+        : null;
+    const gapSeconds =
+      interruptedAt !== null
+        ? Math.max(0, Math.round((now - Date.parse(interruptedAt)) / 1000))
+        : null;
+
+    // Re-read after the ack: an operator may have stopped or abandoned the
+    // session while the resume was on its way (review M2).
+    const fresh = await this.sessionModel.getById(session.id);
+    const stillRecording =
+      !!fresh && fresh.status === 'recording' && !fresh.metadata?.abandoned;
+
+    if (!result?.success) {
+      const code = result?.errorCode;
+      if (code === 'ERR_NOTHING_TO_RESUME') {
+        await this.logHeld(
+          session.deviceId,
+          'session.resume_refused',
+          session.id,
+          { errorCode: code }
+        );
+        await this.dismissResumeFailed(attempt);
+        // "Press Start" only for a meeting we still hold as recording.
+        if (stillRecording) {
+          await this.alerts?.raise({
+            title: `Recording stopped after a device restart: ${labelOf(fresh!)}`,
+            body:
+              'The recording stopped after a box restart and could not be ' +
+              'resumed (the device no longer had it). Press Start for a new ' +
+              'recording.',
+            data: {
+              sessionId: session.id,
+              deviceId: session.deviceId,
+              civicpressSessionId: session.civicpressSessionId,
+              interruptedAt,
+            },
+            dedupeKey: recordingInterruptedKey(session.id),
+            severity: 'warning',
+          });
+        }
+        return 'nothing_to_resume';
+      }
+      const error = String(result?.error ?? code ?? 'not acknowledged').slice(
+        0,
+        200
+      );
+      await this.logHeld(
+        session.deviceId,
+        'session.resume_unacked',
+        session.id,
+        { error, errorCode: code }
+      );
+      if (stillRecording) {
+        await this.raiseResumeFailed(
+          session.id,
+          session.deviceId,
+          error,
+          attempt,
+          fresh!
+        );
+      }
+      return 'resume_failed';
+    }
+
+    if (!stillRecording) {
+      // The device is capturing again into a session that is no longer
+      // recording here: stop it, so it does not record the room for nothing.
+      await this.logHeld(
+        session.deviceId,
+        'session.resume_superseded',
+        session.id,
+        { status: fresh?.status ?? 'deleted' }
+      );
+      await this.dismissResumeFailed(attempt);
+      await this.sendHeldStop(
+        session.deviceId,
+        session.id,
+        'session.resume_stop_sent'
+      );
+      return 'stop_sent';
+    }
+
+    await this.recordResume(fresh!, {
+      now,
+      interruptedAt,
+      gapSeconds,
+      visibility,
+      attempt,
+      source: 'ack',
+    });
+    return 'resumed';
+  }
+
+  /**
+   * Record a confirmed resume: metadata.resumes, the visibility the device
+   * now records with, tracker, event, and the resumed alert (which
+   * supersedes an open resume-failed one). Then apply an operator switch
+   * made while the resume was on its way.
+   */
+  private async recordResume(
+    session: BroadcastSession,
+    input: {
+      now: number;
+      interruptedAt: string | null;
+      gapSeconds: number | null;
+      visibility: SessionVisibility | null;
+      attempt?: HeldAttempt;
+      source: 'ack' | 'capture.alert';
+    }
+  ): Promise<void> {
+    const at = new Date(input.now).toISOString();
+    let lateSwitch: SessionVisibility | null = null;
+    let lateUser: number | undefined;
+    await withSessionLock(session.id, async () => {
+      const fresh = await this.sessionModel.getById(session.id);
+      if (!fresh) return;
+      const metadata: SessionMetadata = { ...(fresh.metadata ?? {}) };
+      metadata.resumes = [
+        ...(metadata.resumes ?? []),
+        {
+          at,
+          interruptedAt: input.interruptedAt,
+          gapSeconds: input.gapSeconds,
+        },
+      ].slice(-MAX_RESUMES);
+      if (input.visibility) {
+        // The device acked recording with this visibility.
+        const prev = metadata.visibility;
+        if ((prev?.current ?? 'public') !== input.visibility) {
+          metadata.visibility = {
+            current: input.visibility,
+            changedAt: at,
+            transitions: [
+              ...(prev?.transitions ?? []),
+              { visibility: input.visibility, at },
+            ],
+          };
+        }
+        delete metadata.visibilityMismatch;
+        this.visibilityDisagreesSince.delete(session.id);
+        const pending = metadata.visibilityPendingResume?.visibility;
+        if (pending && pending !== input.visibility) {
+          // Kept until the device confirms it (set_visibility below).
+          lateSwitch = pending;
+          lateUser = metadata.visibilityPendingResume?.userId;
+        } else {
+          delete metadata.visibilityPendingResume;
+        }
+      }
+      await this.sessionModel.update(session.id, { metadata });
+    });
+    this.missingOnDeviceSince.delete(session.id);
+    this.heldSeen.delete(session.id);
+    this.connectionTracker.updateDeviceState(session.deviceId, {
+      status: 'recording',
+      activeSessionId: session.id,
+    });
+    await this.logHeld(session.deviceId, 'session.resumed', session.id, {
+      gapSeconds: input.gapSeconds,
+      interruptedAt: input.interruptedAt,
+      visibility: input.visibility,
+      source: input.source,
+    });
+    if (input.attempt) await this.dismissResumeFailed(input.attempt);
+    await this.alerts?.raise({
+      title: `Recording resumed after a device restart: ${labelOf(session)}`,
+      body:
+        `The device restarted during the meeting; recording continues in the ` +
+        `same session` +
+        (input.gapSeconds !== null
+          ? ` after a gap of about ${input.gapSeconds} s`
+          : '') +
+        `. The recording will be missing that part.`,
+      data: {
+        sessionId: session.id,
+        deviceId: session.deviceId,
+        civicpressSessionId: session.civicpressSessionId,
+        interruptedAt: input.interruptedAt,
+        gapSeconds: input.gapSeconds,
+        visibility: input.visibility,
+      },
+      dedupeKey: recordingResumedKey(session.id),
+      severity: 'warning',
+    });
+    coreInfo('Recording resumed after a device restart', {
+      operation: 'broadcast-box:session:resumed',
+      sessionId: session.id,
+      deviceId: session.deviceId,
+      gapSeconds: input.gapSeconds,
+      source: input.source,
+    });
+    if (lateSwitch) {
+      try {
+        await this.setSessionVisibility(session.id, lateSwitch, lateUser, {
+          afterResume: true,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        coreWarn('Visibility switch made during the resume was not applied', {
+          operation: 'broadcast-box:session:resume-visibility-late',
+          sessionId: session.id,
+          visibility: lateSwitch,
+          error: message,
+        });
+        // A recording the device lost is failed by that path; anything else
+        // means the device records with the resume's visibility, not the one
+        // asked for.
+        if (!(error instanceof SessionLostOnDeviceError)) {
+          await this.flagVisibilityNotApplied(
+            session,
+            lateSwitch,
+            input.visibility ?? 'public',
+            message
+          );
+        }
+      }
+    }
+  }
+
+  /**
+   * The switch asked for while the session was held could not be applied
+   * after the resume: the device records with `recording`. CRITICAL alert
+   * `bb:visibility-not-applied:<id>`; `visibilityPendingResume` stays until
+   * the device confirms a switch, and `visibilityMismatch` is set so the
+   * reconcile path (which compares with the pending switch) keeps it
+   * visible. Never throws.
+   */
+  private async flagVisibilityNotApplied(
+    session: BroadcastSession,
+    requested: SessionVisibility,
+    recording: SessionVisibility,
+    error: string
+  ): Promise<void> {
+    const since = new Date().toISOString();
+    try {
+      await withSessionLock(session.id, async () => {
+        const fresh = await this.sessionModel.getById(session.id);
+        if (!fresh) return;
+        await this.sessionModel.update(session.id, {
+          metadata: {
+            ...(fresh.metadata ?? {}),
+            visibilityMismatch: { deviceReports: recording, since },
+          },
+        });
+      });
+      await this.deviceEventModel.create({
+        id: uuidv4(),
+        deviceId: session.deviceId,
+        eventType: 'session.visibility_not_applied',
+        eventData: { sessionId: session.id, requested, recording, error },
+      });
+    } catch (e) {
+      coreWarn('Could not flag a visibility switch that was not applied', {
+        operation: 'broadcast-box:session:visibility-not-applied-store',
+        sessionId: session.id,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+    const asked = requested === 'in_camera' ? 'IN CAMERA' : 'public';
+    await this.alerts?.raise({
+      title:
+        `Requested visibility (${asked}) was NOT applied after a device ` +
+        `restart — the recording may be public: ${labelOf(session)}`,
+      body:
+        `The switch to ${asked} asked for while the device was restarting ` +
+        `could not be applied after the recording resumed (${error}). The ` +
+        `device is recording ${recording === 'in_camera' ? 'in camera' : 'IN PUBLIC'}. ` +
+        `Switch the visibility again and check that the device confirms it.`,
+      data: {
+        sessionId: session.id,
+        deviceId: session.deviceId,
+        civicpressSessionId: session.civicpressSessionId,
+        requested,
+        recording,
+        error,
+      },
+      dedupeKey: visibilityNotAppliedKey(session.id),
+      severity: 'critical',
+    });
+  }
+
+  /**
+   * The device says (capture.alert kind `resumed`) that it resumed this
+   * session. When the server did not see the resume succeed (its ack timed
+   * out, or the server restarted meanwhile), record it and raise the resumed
+   * alert from here (review L2). Never throws.
+   */
+  async noteDeviceResumed(
+    deviceId: string,
+    sessionId: string,
+    entry: { detail?: string; at?: string },
+    now: number = Date.now()
+  ): Promise<boolean> {
+    try {
+      const attempt = this.heldAttempts.get(sessionId);
+      if (attempt?.inFlight) await attempt.inFlight;
+      if (attempt?.lastOutcome === 'resumed') return false;
+      const session = await this.sessionModel.getById(sessionId);
+      if (
+        !session ||
+        session.deviceId !== deviceId ||
+        session.status !== 'recording' ||
+        session.metadata?.abandoned
+      ) {
+        return false;
+      }
+      const m = /(\d+)/.exec(entry.detail ?? '');
+      await this.recordResume(session, {
+        now,
+        interruptedAt: null,
+        gapSeconds: m ? Number(m[1]) : null,
+        visibility: null,
+        attempt,
+        source: 'capture.alert',
+      });
+      if (attempt) {
+        attempt.lastOutcome = 'resumed';
+        attempt.failures = 0;
+        attempt.nextRetryAt = 0;
+      }
+      return true;
+    } catch (error) {
+      coreWarn('Could not record a device-reported resume', {
+        operation: 'broadcast-box:session:device-resumed-error',
+        sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+  }
+
+  private async raiseResumeFailed(
+    sessionId: string,
+    deviceId: string,
+    error: string,
+    attempt: HeldAttempt,
+    session?: BroadcastSession
+  ): Promise<void> {
+    const s =
+      session ?? (await this.sessionModel.getById(sessionId).catch(() => null));
+    const id = await this.alerts?.raise({
+      title: `Recording could not resume after a device restart: ${
+        s ? labelOf(s) : sessionId
+      }`,
+      body:
+        `The device restarted during the meeting and still holds the ` +
+        `recording, but resuming it failed: ${error}. CivicPress keeps trying ` +
+        `while the device holds it. Check the device (camera, disk).`,
+      data: { sessionId, deviceId, error },
+      dedupeKey: recordingResumeFailedKey(sessionId),
+      severity: 'warning',
+    });
+    if (typeof id === 'number') attempt.failedAlertId = id;
+  }
+
+  private async dismissResumeFailed(attempt: HeldAttempt): Promise<void> {
+    const id = attempt.failedAlertId;
+    attempt.failedAlertId = undefined;
+    if (typeof id !== 'number' || !this.alerts?.dismiss) return;
+    await this.alerts.dismiss(id);
+  }
+
+  private async logHeld(
+    deviceId: string,
+    eventType: string,
+    sessionId: string,
+    data: Record<string, unknown>
+  ): Promise<void> {
+    try {
+      await this.deviceEventModel.create({
+        id: uuidv4(),
+        deviceId,
+        eventType,
+        eventData: { sessionId, ...data },
+      });
+    } catch (error) {
+      coreWarn('Could not record a held-session event', {
+        operation: 'broadcast-box:session:held-event-error',
+        sessionId,
+        eventType,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   // -- Stop reconciliation (P0 contract section 7) ----------------------------
@@ -1481,7 +2271,11 @@ export class SessionController {
    */
   private async reconcileStoppedSessions(
     deviceId: string,
-    report: { sessionId?: string | null; uploadsPending?: number | null },
+    report: {
+      sessionId?: string | null;
+      uploadsPending?: number | null;
+      heldSessionId?: string | null;
+    },
     now: number
   ): Promise<void> {
     if (typeof report.uploadsPending !== 'number') return;
@@ -1491,7 +2285,9 @@ export class SessionController {
     });
     for (const session of stopping) {
       const onItsWay =
-        report.sessionId === session.id || report.uploadsPending > 0;
+        report.sessionId === session.id ||
+        report.heldSessionId === session.id ||
+        report.uploadsPending > 0;
       const flagged = session.metadata?.uploadMissing;
       if (onItsWay) {
         this.uploadAbsentSince.delete(session.id);
@@ -1546,7 +2342,12 @@ export class SessionController {
     now: number
   ): Promise<void> {
     if (reported !== 'public' && reported !== 'in_camera') return;
-    const recorded = session.metadata?.visibility?.current ?? 'public';
+    // A switch kept for a resume that could not be applied is what the
+    // operator asked for: compare with it, so the disagreement stays flagged.
+    const recorded =
+      session.metadata?.visibilityPendingResume?.visibility ??
+      session.metadata?.visibility?.current ??
+      'public';
     const flagged = session.metadata?.visibilityMismatch;
 
     if (reported === recorded) {
@@ -1845,7 +2646,11 @@ export class SessionController {
         civicpressSessionId,
         segments: capture.segments?.length ?? 0,
       });
-      return { status: 'applied', changedAfterRedaction: false, rearmed: false };
+      return {
+        status: 'applied',
+        changedAfterRedaction: false,
+        rearmed: false,
+      };
     }
 
     const digest = options.digest ?? options.contentDigest;
@@ -1920,7 +2725,11 @@ export class SessionController {
         operation: 'broadcast-box:session:manifest-duplicate',
         civicpressSessionId,
       });
-      return { status: 'duplicate', changedAfterRedaction: false, rearmed: false };
+      return {
+        status: 'duplicate',
+        changedAfterRedaction: false,
+        rearmed: false,
+      };
     }
 
     coreInfo('Session manifest applied to record', {

@@ -26,35 +26,68 @@ export class UploadJobModel {
     // `metadata` (migration 007) only when there is some, so an instance
     // whose 007 has not run yet still accepts plain creates.
     const withMeta = upload.metadata !== undefined;
-    await this.db.getAdapter().execute(
-      `INSERT INTO broadcast_uploads (
+    // Likewise the declared chunk layout (migration 009): legacy creates
+    // never name the columns.
+    let withLayout =
+      upload.chunkSize !== undefined &&
+      upload.declaredTotalChunks !== undefined;
+    const insert = () =>
+      this.db.getAdapter().execute(
+        `INSERT INTO broadcast_uploads (
         id, session_id, device_id, file_path, file_name, file_size,
         file_hash, mime_type, status, progress_percent, storage_location,
-        error, started_at, completed_at, created_at, updated_at${withMeta ? ', metadata' : ''}
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${withMeta ? ', ?' : ''})`,
-      [
-        upload.id,
-        upload.sessionId,
-        upload.deviceId,
-        upload.filePath,
-        upload.fileName,
-        upload.fileSize,
-        upload.fileHash,
-        upload.mimeType,
-        upload.status,
-        upload.progressPercent,
-        upload.storageLocation || null,
-        upload.error || null,
-        upload.startedAt ? upload.startedAt.toISOString() : null,
-        upload.completedAt ? upload.completedAt.toISOString() : null,
-        createdAt.toISOString(),
-        updatedAt.toISOString(),
-        ...(withMeta ? [JSON.stringify(upload.metadata)] : []),
-      ]
-    );
+        error, started_at, completed_at, created_at, updated_at${withMeta ? ', metadata' : ''}${withLayout ? ', chunk_size, total_chunks, received_bytes' : ''}
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${withMeta ? ', ?' : ''}${withLayout ? ', ?, ?, 0' : ''})`,
+        [
+          upload.id,
+          upload.sessionId,
+          upload.deviceId,
+          upload.filePath,
+          upload.fileName,
+          upload.fileSize,
+          upload.fileHash,
+          upload.mimeType,
+          upload.status,
+          upload.progressPercent,
+          upload.storageLocation || null,
+          upload.error || null,
+          upload.startedAt ? upload.startedAt.toISOString() : null,
+          upload.completedAt ? upload.completedAt.toISOString() : null,
+          createdAt.toISOString(),
+          updatedAt.toISOString(),
+          ...(withMeta ? [JSON.stringify(upload.metadata)] : []),
+          ...(withLayout ? [upload.chunkSize, upload.declaredTotalChunks] : []),
+        ]
+      );
+    try {
+      await insert();
+    } catch (error) {
+      // Migration 009 did not apply (the runner only logs a failure): the
+      // layout cannot be stored, so the upload is created as a legacy one
+      // (budget by scan, inferred chunk count) instead of failing the create.
+      if (
+        !withLayout ||
+        !/no such column|has no column named/i.test(
+          String((error as Error)?.message)
+        )
+      ) {
+        throw error;
+      }
+      this.logger.warn(
+        'Chunk layout not stored: migration 009 columns are missing',
+        {
+          operation: 'broadcast-box:upload:layout-unsupported',
+          uploadId: upload.id,
+        }
+      );
+      withLayout = false;
+      await insert();
+    }
 
+    const { chunkSize: _cs, declaredTotalChunks: _dt, ...base } = upload;
     return {
-      ...upload,
+      ...(withLayout ? upload : base),
+      ...(withLayout ? { receivedBytes: 0 } : {}),
       createdAt,
       updatedAt,
     };
@@ -249,6 +282,85 @@ export class UploadJobModel {
       [deviceId, sessionId, fileHash]
     );
     return rows.length > 0 ? this.mapRowToUpload(rows[0]) : null;
+  }
+
+  /**
+   * P2: reserve `delta` bytes (a chunk's size minus the size of the file it
+   * replaces) on the running total, in ONE statement that also enforces the
+   * declared-size budget, and move the progress with it. Atomic, so two
+   * API processes on one database add up instead of overwriting each other.
+   * False when the total is unknown (NULL) or the reservation would exceed
+   * `file_size`: the caller then decides on the bytes on disk.
+   */
+  async reserveReceivedBytes(id: string, delta: number): Promise<boolean> {
+    const r = await this.db.getAdapter().execute(
+      `UPDATE broadcast_uploads
+       SET received_bytes = received_bytes + ?,
+           progress_percent = MIN(99, ((received_bytes + ?) * 100) / file_size),
+           updated_at = ?
+       WHERE id = ? AND received_bytes IS NOT NULL
+         AND received_bytes + ? <= file_size`,
+      [delta, delta, new Date().toISOString(), id, delta]
+    );
+    return (r?.changes ?? 0) > 0;
+  }
+
+  /**
+   * P2: after a directory scan, raise the total to at least `diskBytes`
+   * (MAX keeps a concurrent writer's reservation) and reserve `delta`.
+   */
+  async resyncReceivedBytes(
+    id: string,
+    diskBytes: number,
+    delta: number
+  ): Promise<void> {
+    await this.db.getAdapter().execute(
+      `UPDATE broadcast_uploads
+       SET received_bytes = MAX(COALESCE(received_bytes, 0), ?) + ?,
+           progress_percent = MIN(99,
+             ((MAX(COALESCE(received_bytes, 0), ?) + ?) * 100) / file_size),
+           updated_at = ?
+       WHERE id = ?`,
+      [diskBytes, delta, diskBytes, delta, new Date().toISOString(), id]
+    );
+  }
+
+  /**
+   * P2 (review L4): set the total to what the directory scan proved, DOWN
+   * as well as up — used when a reservation was refused over budget (the
+   * cache may have run high after a crash) and on a rewrite of an existing
+   * chunk (whose replaced size a concurrent rewrite may already have
+   * subtracted). `total` already includes this chunk.
+   */
+  async setReceivedBytesFromDisk(id: string, total: number): Promise<void> {
+    await this.db.getAdapter().execute(
+      `UPDATE broadcast_uploads
+       SET received_bytes = ?,
+           progress_percent = MIN(99, (? * 100) / file_size),
+           updated_at = ?
+       WHERE id = ?`,
+      [total, total, new Date().toISOString(), id]
+    );
+  }
+
+  /** P2: the running total, or null when unknown (pre-P2 row). */
+  async getReceivedBytes(id: string): Promise<number | null> {
+    const rows = await this.db
+      .getAdapter()
+      .query<{
+        received_bytes: number | null;
+      }>(`SELECT received_bytes FROM broadcast_uploads WHERE id = ?`, [id]);
+    const v = rows?.[0]?.received_bytes;
+    return typeof v === 'number' ? v : null;
+  }
+
+  /** P2: give back a reservation whose chunk write failed. */
+  async releaseReceivedBytes(id: string, delta: number): Promise<void> {
+    await this.db.getAdapter().execute(
+      `UPDATE broadcast_uploads SET received_bytes = received_bytes - ?
+       WHERE id = ? AND received_bytes IS NOT NULL`,
+      [delta, id]
+    );
   }
 
   /** `pending -> uploading` on the first chunk. False when it was not pending. */
@@ -522,6 +634,14 @@ export class UploadJobModel {
         typeof row.link_attempts === 'number' ? row.link_attempts : undefined,
       linkNextAt: row.link_next_at ? new Date(row.link_next_at) : undefined,
       linkError: row.link_error || undefined,
+      chunkSize: positiveInt(row.chunk_size),
+      declaredTotalChunks: positiveInt(row.total_chunks),
+      receivedBytes:
+        typeof row.received_bytes === 'number' && row.received_bytes >= 0
+          ? row.received_bytes
+          : row.received_bytes === null
+            ? null
+            : undefined,
     };
   }
 }
@@ -534,4 +654,10 @@ function parseMetadata(raw: unknown): Record<string, unknown> | undefined {
   } catch {
     return undefined;
   }
+}
+
+function positiveInt(raw: unknown): number | undefined {
+  return typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0
+    ? raw
+    : undefined;
 }

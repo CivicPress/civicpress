@@ -283,9 +283,15 @@ export function createSessionsRouter(
           req.user?.id
         );
 
+        // P2 section 5: the device is restarting and holds the recording;
+        // the switch is applied when the recording resumes.
+        const pendingResume =
+          session?.metadata?.visibilityPendingResume?.visibility ===
+          req.body.visibility;
         res.json({
           success: true,
           session,
+          ...(pendingResume ? { pendingResume: true } : {}),
         });
       } catch (error) {
         logger.error('Error changing session visibility', {

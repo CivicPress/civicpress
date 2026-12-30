@@ -60,7 +60,10 @@ export type {
   RoomReference,
   ClientData,
   HandlerRegistryOptions,
+  RateLimitContext,
+  RateLimitDecision,
 } from './types/handler-registry.types.js';
+export { RATE_LIMIT_PROCESS_CEILING } from './types/handler-registry.types.js';
 
 // Export health status type
 import type { RealtimeServer } from './realtime-server.js';

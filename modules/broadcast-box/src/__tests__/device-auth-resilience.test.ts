@@ -102,7 +102,9 @@ describe('P1-E device auth resilience', () => {
       });
       const [p, sig] = token.split('.');
       expect(
-        await auth.checkToken(`${p}.${sig[0] === 'A' ? 'B' : 'A'}${sig.slice(1)}`)
+        await auth.checkToken(
+          `${p}.${sig[0] === 'A' ? 'B' : 'A'}${sig.slice(1)}`
+        )
       ).toEqual({ ok: false, code: 'TOKEN_INVALID' });
 
       db.state.revoked.add(jtiOf(token));
@@ -115,9 +117,18 @@ describe('P1-E device auth resilience', () => {
 
       vi.useFakeTimers();
       vi.setSystemTime(new Date(expiresAt.getTime() + 1000));
-      expect(await auth.checkToken(token)).toEqual({
+      expect(await auth.checkToken(token)).toMatchObject({
         ok: false,
         code: 'TOKEN_EXPIRED',
+        // the genuine payload, so the caller can check the row (P2 §4)
+        expiredPayload: { deviceUuid: identity.deviceUuid },
+      });
+
+      // P2 contract section 4: revocation is checked before expiry.
+      db.state.revoked.add(jtiOf(token));
+      expect(await auth.checkToken(token)).toEqual({
+        ok: false,
+        code: 'TOKEN_REVOKED',
       });
     });
 

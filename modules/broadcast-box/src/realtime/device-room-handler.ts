@@ -17,6 +17,8 @@ import type {
   MessageContext,
   DisconnectContext,
   AuthResult,
+  RateLimitContext,
+  RateLimitDecision,
 } from '@civicpress/realtime';
 import type { DeviceAuthService } from '../services/device-auth.js';
 import type { DeviceManager } from '../services/device-manager.js';
@@ -101,6 +103,44 @@ export interface DeviceRoomHandlerConfig {
  *
  * Handles device connections to the realtime server.
  */
+/**
+ * Device `event` frames that are telemetry / preview state: dropped over
+ * the rate limit. Every other event is a lifecycle or alert event and is
+ * kept (the contract's recording.status and capture.alert among them).
+ */
+const DROPPABLE_DEVICE_EVENTS = new Set([
+  'health.update',
+  'upload.progress',
+  'preview.started',
+  'preview.stopped',
+]);
+
+/** Frame types (besides acks and events) handled over the rate limit. */
+const CONTROL_FRAME_TYPES = new Set(['ack', 'status', 'session.manifest']);
+
+/**
+ * A control frame of a device (P2 contract section 3): an ack (also the
+ * legacy ack shape: a commandId with a success flag), `status`,
+ * `session.manifest`, or an `event` that is not telemetry.
+ */
+export function isDeviceControlFrame(message: unknown): boolean {
+  if (!message || typeof message !== 'object') return false;
+  const m = message as Record<string, any>;
+  if (typeof m.type === 'string' && CONTROL_FRAME_TYPES.has(m.type)) {
+    return true;
+  }
+  if (
+    m.commandId &&
+    (m.success !== undefined || m.payload?.success !== undefined)
+  ) {
+    return true;
+  }
+  if (m.type === 'event' && typeof m.event === 'string') {
+    return !DROPPABLE_DEVICE_EVENTS.has(m.event);
+  }
+  return false;
+}
+
 export class DeviceRoomHandler implements RoomTypeHandler {
   public readonly roomType = 'device';
   // Devices authenticate with device tokens (not user sessions), so onConnect
@@ -342,6 +382,18 @@ export class DeviceRoomHandler implements RoomTypeHandler {
         roomId: fullRoomId,
       });
     }
+  }
+
+  /**
+   * P2 contract section 3: a device socket is never closed for exceeding the
+   * per-connection message rate limit. Over the limit its control frames
+   * are still handled and everything else (preview signalling, telemetry,
+   * anything unrecognised) is dropped; the realtime server logs the drops
+   * at most once per window. Observer (user) sockets keep the close rule.
+   */
+  onRateLimited(context: RateLimitContext): RateLimitDecision {
+    if (context.auth.clientMetadata?.isDevice !== true) return 'close';
+    return isDeviceControlFrame(context.message) ? 'process' : 'drop';
   }
 
   /**
@@ -653,7 +705,17 @@ export class DeviceRoomHandler implements RoomTypeHandler {
     // to catch a recording the device has lost — otherwise the session would
     // sit at `recording` forever. Only when the report carries a session
     // section at all: a report without one says nothing either way.
-    const reported = (payload?.eventData ?? payload)?.session;
+    const body = payload?.eventData ?? payload;
+    const reported = body?.session;
+    const held = heldSessionOf(body);
+    if (this.config.sessionController && held) {
+      this.resumeHeldSession(
+        deviceAuth.deviceId,
+        clientId,
+        held,
+        isCapturing(body)
+      );
+    }
     if (this.config.sessionController && reported) {
       try {
         await this.config.sessionController.reconcileWithDeviceReport(
@@ -662,6 +724,8 @@ export class DeviceRoomHandler implements RoomTypeHandler {
             sessionId: reported.session_id ?? null,
             visibility: reported.visibility ?? null,
             state: typeof reported.state === 'string' ? reported.state : null,
+            heldSessionId:
+              typeof held?.session_id === 'string' ? held.session_id : null,
             uploadsPending: pendingUploads(
               (payload?.eventData ?? payload)?.upload
             ),
@@ -696,6 +760,49 @@ export class DeviceRoomHandler implements RoomTypeHandler {
     };
 
     await this.eventHandlerRegistry.handleEvent(message, eventContext);
+
+    // P2 section 5: a restarted device reports the session it holds in
+    // device.connected (after the handler above recorded its protocol flags).
+    if (
+      message?.event === 'device.connected' &&
+      this.config.sessionController
+    ) {
+      const body = message.payload?.eventData ?? message.payload;
+      const held = heldSessionOf(body);
+      if (held) {
+        this.resumeHeldSession(
+          deviceAuth.deviceId,
+          clientId,
+          held,
+          isCapturing(body)
+        );
+      }
+    }
+  }
+
+  /**
+   * Hand a reported held session to the controller WITHOUT awaiting it: the
+   * decision waits for the device's ack, which arrives on this same socket.
+   * The controller keeps one decision in flight per session.
+   */
+  private resumeHeldSession(
+    deviceId: string,
+    clientId: string,
+    held: Record<string, unknown>,
+    capturing: boolean
+  ): void {
+    void this.config
+      .sessionController!.handleHeldSession(deviceId, held, {
+        clientId,
+        capturing,
+      })
+      .catch((error: unknown) => {
+        this.config.logger.warn('Held-session handling failed', {
+          operation: 'broadcast-box:device-room:held-session',
+          deviceId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
   }
 
   /**
@@ -713,10 +820,14 @@ export class DeviceRoomHandler implements RoomTypeHandler {
   ): Promise<void> {
     let outcome: ManifestIntakeOutcome;
     try {
-      outcome = await processSessionManifest(message?.payload, deviceAuth.deviceId, {
-        sessionController: this.config.sessionController,
-        deviceManager: this.config.deviceManager,
-      });
+      outcome = await processSessionManifest(
+        message?.payload,
+        deviceAuth.deviceId,
+        {
+          sessionController: this.config.sessionController,
+          deviceManager: this.config.deviceManager,
+        }
+      );
     } catch (error) {
       // processSessionManifest does not throw; this is belt and braces.
       coreError(
@@ -797,6 +908,27 @@ export function createDeviceRoomHandler(
  * Recordings the device still has to deliver, from its status report's
  * `upload` block; null when the device does not report one.
  */
+/** The `held_session` a P2 device reports (top level, or in `session`). */
+export function heldSessionOf(body: unknown): Record<string, unknown> | null {
+  const b = body as
+    | { held_session?: unknown; session?: { held_session?: unknown } }
+    | null
+    | undefined;
+  const held = b?.held_session ?? b?.session?.held_session;
+  return held && typeof held === 'object' && !Array.isArray(held)
+    ? (held as Record<string, unknown>)
+    : null;
+}
+
+/** The report says the device is capturing right now. */
+export function isCapturing(body: unknown): boolean {
+  const b = body as
+    | { state?: unknown; session?: { state?: unknown } }
+    | null
+    | undefined;
+  return b?.state === 'capturing' || b?.session?.state === 'capturing';
+}
+
 export function pendingUploads(upload: unknown): number | null {
   if (!upload || typeof upload !== 'object') return null;
   const { queue_size: queued, active_uploads: active } = upload as {

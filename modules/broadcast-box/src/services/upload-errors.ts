@@ -19,7 +19,13 @@ export type UploadErrorCode =
   | 'ERR_SIZE_MISMATCH'
   | 'ERR_TRANSIENT'
   | 'ERR_INSUFFICIENT_STORAGE'
-  | 'ERR_INTERNAL';
+  | 'ERR_INTERNAL'
+  // P2 contract sections 1-2
+  | 'ERR_CHUNK_HASH_MISMATCH'
+  | 'ERR_CHUNK_HASH_INVALID'
+  | 'ERR_CHUNK_LAYOUT'
+  | 'ERR_CHUNK_OUT_OF_RANGE'
+  | 'ERR_CHUNK_SIZE';
 
 export class UploadHttpError extends Error {
   constructor(

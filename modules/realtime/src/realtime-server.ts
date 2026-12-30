@@ -41,7 +41,9 @@ import type {
   RoomReference,
   RoomState as HandlerRoomState,
   ClientData,
+  RateLimitDecision,
 } from './types/handler-registry.types.js';
+import { RATE_LIMIT_PROCESS_CEILING } from './types/handler-registry.types.js';
 import { createHandlerRegistry } from './handler-registry.js';
 import { SnapshotManager } from './persistence/snapshots.js';
 import {
@@ -212,7 +214,15 @@ export class RealtimeServer {
   // Message rate limiting: clientId -> { count: number, resetTime: number }
   private messageRateLimits: Map<
     string,
-    { count: number; resetTime: number; warned: boolean }
+    {
+      count: number;
+      resetTime: number;
+      warned: boolean;
+      /** Frames let through over the limit in this window ('process'). */
+      over?: number;
+      /** A frame the handler wanted processed was dropped at the ceiling. */
+      ceilingWarned?: boolean;
+    }
   > = new Map();
   // Handler registry for room type handlers
   private handlerRegistry: HandlerRegistry;
@@ -481,6 +491,51 @@ export class RealtimeServer {
         userId: userKey,
         connectionsClosed: closed,
         reason,
+      });
+    }
+    return closed;
+  }
+
+  /**
+   * Close every live socket of device `deviceId` (P2 contract section 4: the
+   * device was revoked or its row deleted). Same order as
+   * {@link revokeUserConnections}: the canonical teardown first (so frames
+   * still in flight are ignored by the liveness gate), then the same error
+   * frame and close a refused device join gets: code 4003, reason
+   * `{"code":"PERMISSION_DENIED","errorCode":<errorCode>}`.
+   *
+   * @returns how many connections were closed.
+   */
+  revokeDeviceConnections(
+    deviceId: string | number,
+    errorCode: string = 'TOKEN_REVOKED',
+    message: string = 'Device has been revoked'
+  ): number {
+    const key = String(deviceId);
+    const clientIds = Array.from(this.clientToDevice.entries())
+      .filter(([, d]) => d.deviceId === key)
+      .map(([clientId]) => clientId);
+    let closed = 0;
+    for (const clientId of clientIds) {
+      const ws = this.connections.get(clientId);
+      this.clientDisconnectors.get(clientId)?.();
+      if (!ws) continue;
+      try {
+        if (ws.readyState === WebSocket.OPEN) {
+          this.sendAuthRejection(ws, errorCode, message);
+        }
+      } catch {
+        // Best-effort notice; the close below is what enforces it.
+      }
+      this.closeWithCode(ws, 4003, 'PERMISSION_DENIED', { errorCode });
+      closed++;
+    }
+    if (closed > 0) {
+      coreWarn('Closed realtime connections of a revoked device', {
+        operation: 'realtime:server:device-revoked',
+        deviceId: key,
+        connectionsClosed: closed,
+        errorCode,
       });
     }
     return closed;
@@ -1069,8 +1124,24 @@ export class RealtimeServer {
           return;
         }
 
-        if (!this.enforceRateLimit(ws, clientId, roomInfo.roomType)) {
-          return;
+        if (!this.checkMessageRateLimit(clientId).allowed) {
+          // Over the limit: the room type may keep the socket (P2: device
+          // sockets are never closed for it) and drop or still handle the
+          // frame; without a hook, today's close.
+          const decision = this.rateLimitDecision(
+            handler,
+            clientId,
+            message,
+            authResult,
+            roomInfo.roomType
+          );
+          if (decision === 'close') {
+            this.closeForRateLimit(ws, clientId, roomInfo.roomType);
+            return;
+          }
+          if (decision === 'drop') {
+            return;
+          }
         }
 
         // Delegate to the room-type handler.
@@ -1331,6 +1402,8 @@ export class RealtimeServer {
         count: 0,
         resetTime: now + 1000, // 1 second window
         warned: false,
+        over: 0,
+        ceilingWarned: false,
       };
       this.messageRateLimits.set(clientId, rateLimit);
     }
@@ -1347,18 +1420,74 @@ export class RealtimeServer {
   }
 
   /**
-   * Enforce the per-client message rate limit for one inbound message. Returns
-   * true when allowed; otherwise sends an error, closes with 1008, returns
-   * false. Shared by the binary y-protocols path and the JSON control path.
+   * What to do with a JSON frame over the rate limit: the handler's
+   * `onRateLimited` answer ('close' without one, or when it throws). A
+   * 'process' beyond RATE_LIMIT_PROCESS_CEILING x the limit in one window
+   * becomes 'drop'. Drops are logged at most once per window per client.
    */
-  private enforceRateLimit(
+  private rateLimitDecision(
+    handler: RoomTypeHandler,
+    clientId: string,
+    message: unknown,
+    auth: AuthResult,
+    roomType: string
+  ): RateLimitDecision {
+    if (typeof handler.onRateLimited !== 'function') return 'close';
+    let decision: RateLimitDecision;
+    try {
+      decision = handler.onRateLimited({ clientId, message, auth, roomType });
+    } catch {
+      return 'close';
+    }
+    if (decision !== 'drop' && decision !== 'process') return 'close';
+    const entry = this.messageRateLimits.get(clientId);
+    const limit = this.realtimeConfig?.rate_limiting.messages_per_second || 10;
+    if (entry) {
+      // Only frames let through count toward the ceiling: dropped telemetry
+      // must not crowd out the control frames after it.
+      if (decision === 'process') {
+        entry.over = (entry.over ?? 0) + 1;
+        if (entry.over > limit * RATE_LIMIT_PROCESS_CEILING) {
+          decision = 'drop';
+          // Distinct from the ordinary drops below: what is lost here is a
+          // frame the room type called essential (e.g. a device ack), so it
+          // must be visible. Once per window per client.
+          if (!entry.ceilingWarned) {
+            entry.ceilingWarned = true;
+            coreWarn('Message rate ceiling exceeded; dropping CONTROL frames', {
+              operation: 'realtime:server:rate_limit:control-drop',
+              clientId,
+              roomType,
+              limit,
+              ceiling: limit * RATE_LIMIT_PROCESS_CEILING,
+              messageType:
+                message && typeof message === 'object'
+                  ? (message as { type?: unknown }).type
+                  : undefined,
+            });
+          }
+          return decision;
+        }
+      }
+      if (decision === 'drop' && !entry.warned) {
+        entry.warned = true;
+        coreWarn('Message rate limit exceeded; dropping frames', {
+          operation: 'realtime:server:rate_limit:drop',
+          clientId,
+          roomType,
+          limit,
+        });
+      }
+    }
+    return decision;
+  }
+
+  /** Over the limit with no keep-alive policy: error frame + close 1008. */
+  private closeForRateLimit(
     ws: WebSocket,
     clientId: string,
     roomType: string
-  ): boolean {
-    if (this.checkMessageRateLimit(clientId).allowed) {
-      return true;
-    }
+  ): void {
     coreWarn('Message rate limit exceeded', {
       operation: 'realtime:server:rate_limit',
       clientId,
@@ -1371,6 +1500,22 @@ export class RealtimeServer {
       )
     );
     ws.close(1008, 'Rate limit exceeded');
+  }
+
+  /**
+   * Enforce the per-client message rate limit for one inbound message. Returns
+   * true when allowed; otherwise sends an error, closes with 1008, returns
+   * false. Shared by the binary y-protocols path and the JSON control path.
+   */
+  private enforceRateLimit(
+    ws: WebSocket,
+    clientId: string,
+    roomType: string
+  ): boolean {
+    if (this.checkMessageRateLimit(clientId).allowed) {
+      return true;
+    }
+    this.closeForRateLimit(ws, clientId, roomType);
     return false;
   }
 

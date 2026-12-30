@@ -129,7 +129,9 @@ export function installProcessSafetyNet(
  * child, and an uncaught exception can arrive mid-stop; a second, overlapping
  * `CivicPressAPI.shutdown()` closed things twice and could reject.
  */
-export function shutdownOnce(shutdown: () => Promise<void>): () => Promise<void> {
+export function shutdownOnce(
+  shutdown: () => Promise<void>
+): () => Promise<void> {
   let running: Promise<void> | null = null;
   return () => {
     if (!running) running = Promise.resolve().then(shutdown);
@@ -238,4 +240,62 @@ export function installSignalShutdown(options: SignalShutdownOptions): {
       for (const s of signals) proc.off(s, onSignal);
     },
   };
+}
+
+export interface ParentWatchOptions {
+  /** The supervisor's pid (`civic serve` passes CIVIC_SERVE_PARENT_PID). */
+  parentPid: number;
+  logger: SafetyNetLogger;
+  /** Called once when the parent is gone (default: SIGTERM to ourselves,
+   * which runs the normal graceful shutdown). */
+  onParentGone?: () => void;
+  intervalMs?: number;
+  /** Injected for tests: true while the parent exists. */
+  isAlive?: (pid: number) => boolean;
+  proc?: NodeJS.Process;
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM: it exists but is not ours (cannot happen for our own parent,
+    // but never treat it as gone).
+    return (error as NodeJS.ErrnoException)?.code === 'EPERM';
+  }
+}
+
+/**
+ * Stop when the supervisor is gone. `civic serve` runs the API as a child;
+ * when the supervisor was killed with SIGKILL (or crashed) the child kept
+ * running, re-parented to init, still holding the port, so every later
+ * `civic serve` failed with EADDRINUSE while the orphan kept serving an old
+ * build. The child now checks its parent every 2 s (also catches a
+ * re-parent: `process.ppid` changes) and shuts down gracefully.
+ */
+export function watchParent(options: ParentWatchOptions): { stop(): void } {
+  const proc = options.proc ?? process;
+  const isAlive = options.isAlive ?? pidAlive;
+  const onGone = options.onParentGone ?? (() => proc.kill(proc.pid, 'SIGTERM'));
+  let fired = false;
+  const timer = setInterval(() => {
+    if (fired) return;
+    const reparented = proc.ppid !== options.parentPid;
+    if (!reparented && isAlive(options.parentPid)) return;
+    fired = true;
+    clearInterval(timer);
+    try {
+      options.logger.error('Supervisor (civic serve) is gone; shutting down', {
+        operation: 'api:process:parent-gone',
+        parentPid: options.parentPid,
+        ppid: proc.ppid,
+      });
+    } catch {
+      // ignore
+    }
+    onGone();
+  }, options.intervalMs ?? 2_000);
+  timer.unref?.();
+  return { stop: () => clearInterval(timer) };
 }

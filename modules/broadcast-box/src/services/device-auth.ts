@@ -44,11 +44,23 @@ export interface DeviceTokenPayload {
 }
 
 /** Why a device token is refused (P1 contract section 7). */
-export type DeviceTokenRefusal = 'TOKEN_INVALID' | 'TOKEN_EXPIRED' | 'TOKEN_REVOKED';
+export type DeviceTokenRefusal =
+  | 'TOKEN_INVALID'
+  | 'TOKEN_EXPIRED'
+  | 'TOKEN_REVOKED';
 
 export type DeviceTokenCheck =
   | { ok: true; payload: DeviceTokenPayload }
-  | { ok: false; code: DeviceTokenRefusal };
+  | {
+      ok: false;
+      code: DeviceTokenRefusal;
+      /**
+       * Set for TOKEN_EXPIRED only: the signature verified, so the payload
+       * is genuine. The caller uses it to look the device row up (P2
+       * contract section 4: a revoked row wins over expiry). Never a grant.
+       */
+      expiredPayload?: DeviceTokenPayload;
+    };
 
 /**
  * The server could not check a device credential (database error, timeout,
@@ -148,7 +160,8 @@ export class DeviceAuthService {
   /**
    * Check a device token and say WHY it is refused (P1 contract section 7):
    * `TOKEN_INVALID` (malformed, bad signature, wrong type), `TOKEN_EXPIRED`,
-   * `TOKEN_REVOKED` (its jti is on the denylist).
+   * `TOKEN_REVOKED` (its jti is on the denylist). The denylist is checked
+   * before expiry: revoked + expired is TOKEN_REVOKED (P2 section 4).
    *
    * Throws DeviceAuthUnavailableError when the check itself cannot be made
    * (the denylist cannot be read, no signing secret): "could not check" is
@@ -199,16 +212,6 @@ export class DeviceAuthService {
       return { ok: false, code: 'TOKEN_INVALID' };
     }
 
-    // Check expiration
-    const now = Math.floor(Date.now() / 1000);
-    if (typeof payload.exp !== 'number' || payload.exp < now) {
-      coreWarn('Device token expired', {
-        operation: 'broadcast-box:device-auth:token-expired',
-        deviceId: payload.deviceId,
-      });
-      return { ok: false, code: 'TOKEN_EXPIRED' };
-    }
-
     // FA-BB-006: reject tokens put on the denylist. Renewal never writes to
     // it (a renewed token leaves its predecessor valid to its own expiry);
     // it exists for an explicit revokeToken() only.
@@ -239,6 +242,18 @@ export class DeviceAuthService {
         });
         return { ok: false, code: 'TOKEN_REVOKED' };
       }
+    }
+
+    // Expiry after revocation (P2 contract section 4): a revoked token is
+    // TOKEN_REVOKED even when it has expired too, so the device stops
+    // instead of trying to renew.
+    const now = Math.floor(Date.now() / 1000);
+    if (typeof payload.exp !== 'number' || payload.exp < now) {
+      coreWarn('Device token expired', {
+        operation: 'broadcast-box:device-auth:token-expired',
+        deviceId: payload.deviceId,
+      });
+      return { ok: false, code: 'TOKEN_EXPIRED', expiredPayload: payload };
     }
 
     return { ok: true, payload };

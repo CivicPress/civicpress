@@ -54,6 +54,21 @@ const visibility = computed<SessionVisibility>(
 // Set by the server when the device's own reports keep saying something
 // else than the state above. What is recorded follows the device, so this
 // must never be quiet.
+// The device restarted and holds the recording: a switch asked for now is
+// applied when the recording resumes (P2), not confirmed yet.
+const pendingResume = computed<SessionVisibility | null>(
+  () => session.value?.metadata?.visibilityPendingResume?.visibility ?? null
+);
+// ... and it could not be applied after the resume: the device records with
+// the other visibility. Never quiet.
+const pendingNotApplied = computed<SessionVisibility | null>(() =>
+  pendingResume.value &&
+  session.value?.metadata?.visibilityMismatch &&
+  session.value.metadata.visibilityMismatch.deviceReports !==
+    pendingResume.value
+    ? pendingResume.value
+    : null
+);
 const deviceDisagrees = computed<SessionVisibility | null>(() => {
   const reported = session.value?.metadata?.visibilityMismatch?.deviceReports;
   return reported && reported !== visibility.value ? reported : null;
@@ -93,6 +108,10 @@ const switchVisibility = async (next: SessionVisibility) => {
     answers += 1;
     session.value = updated;
     switchError.value = '';
+    if (updated?.metadata?.visibilityPendingResume?.visibility === next) {
+      // kept for the resume, not confirmed: the standing notice says so
+      return;
+    }
     toast.add({
       title: t('common.success'),
       description:
@@ -371,6 +390,34 @@ onUnmounted(() => {
         icon="i-lucide-triangle-alert"
         class="mb-4"
         data-testid="live-visibility-mismatch"
+      />
+
+      <UAlert
+        v-if="pendingNotApplied"
+        :title="
+          pendingNotApplied === 'in_camera'
+            ? t('settings.broadcastBox.live.pendingNotAppliedInCamera')
+            : t('settings.broadcastBox.live.pendingNotAppliedPublic')
+        "
+        color="error"
+        variant="solid"
+        icon="i-lucide-triangle-alert"
+        class="mb-4"
+        data-testid="live-visibility-not-applied"
+      />
+
+      <UAlert
+        v-else-if="pendingResume"
+        :title="
+          pendingResume === 'in_camera'
+            ? t('settings.broadcastBox.live.pendingResumeInCamera')
+            : t('settings.broadcastBox.live.pendingResumePublic')
+        "
+        color="warning"
+        variant="solid"
+        icon="i-lucide-refresh-cw"
+        class="mb-4"
+        data-testid="live-visibility-pending-resume"
       />
 
       <UAlert

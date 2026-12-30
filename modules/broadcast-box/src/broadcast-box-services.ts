@@ -1,3 +1,4 @@
+import { runMigrationFile } from './storage/migration-runner.js';
 import { resolveSystemDataDir } from '@civicpress/core';
 /**
  * Broadcast Box Module Service Registration
@@ -153,92 +154,12 @@ export async function registerBroadcastBoxServices(
     }
   }
 
-  // Helper function to execute a migration file
-  const executeMigration = async (
+  // Helper function to execute a migration file (storage/migration-runner)
+  const executeMigration = (
     migrationPath: string,
     migrationName: string
-  ): Promise<void> => {
-    if (!fs.existsSync(migrationPath)) {
-      logger.warn(`Migration file not found: ${migrationName}`);
-      return;
-    }
-
-    const migrationSQL = fs.readFileSync(migrationPath, 'utf-8');
-
-    // Remove comments first
-    let cleanedSQL = migrationSQL
-      .split('\n')
-      .map((line) => {
-        // Remove inline comments (-- after code)
-        const commentIndex = line.indexOf('--');
-        if (commentIndex >= 0) {
-          // Check if it's inside a string (simple check)
-          const beforeComment = line.substring(0, commentIndex);
-          const quoteCount = (beforeComment.match(/'/g) || []).length;
-          if (quoteCount % 2 === 0) {
-            // Even number of quotes = comment is outside string
-            return line.substring(0, commentIndex).trim();
-          }
-        }
-        return line;
-      })
-      .filter((line) => line.trim().length > 0 && !line.trim().startsWith('--'))
-      .join('\n')
-      .replace(/\/\*[\s\S]*?\*\//g, ''); // Remove multi-line comments
-
-    // Split into statements - look for semicolon at end of line or followed by whitespace/newline
-    // This handles multi-line CREATE TABLE statements properly
-    const statements: string[] = [];
-    let currentStatement = '';
-
-    for (const line of cleanedSQL.split('\n')) {
-      currentStatement += line + '\n';
-      // If line ends with semicolon (possibly with trailing comment/whitespace), it's end of statement
-      if (line.trim().endsWith(';')) {
-        const stmt = currentStatement.trim();
-        if (stmt.length > 0 && stmt !== ';') {
-          statements.push(stmt);
-        }
-        currentStatement = '';
-      }
-    }
-
-    // Add any remaining statement
-    if (currentStatement.trim().length > 0) {
-      statements.push(currentStatement.trim());
-    }
-
-    // Execute each statement
-    for (let i = 0; i < statements.length; i++) {
-      const statement = statements[i].trim();
-      if (!statement || statement === ';') continue;
-
-      try {
-        await db.getAdapter().execute(statement);
-        logger.debug(
-          `Migration ${migrationName} statement ${i + 1}/${statements.length} executed successfully`
-        );
-      } catch (e: any) {
-        const errorMsg = e?.message || '';
-        // Ignore "already exists" errors
-        if (
-          errorMsg.includes('already exists') ||
-          errorMsg.includes('duplicate') ||
-          errorMsg.includes('UNIQUE constraint failed')
-        ) {
-          logger.debug(
-            `Migration ${migrationName} statement ${i + 1} skipped (already exists)`
-          );
-        } else {
-          logger.error(
-            `Migration ${migrationName} statement ${i + 1} failed: ${errorMsg}`
-          );
-          logger.debug(`Failed statement: ${statement.substring(0, 200)}...`);
-          // Don't throw - continue with other statements
-        }
-      }
-    }
-  };
+  ): Promise<void> =>
+    runMigrationFile(db, migrationPath, migrationName, logger);
 
   // Run migrations in order
   try {
@@ -295,6 +216,12 @@ export async function registerBroadcastBoxServices(
         '008_media_jobs'
       );
 
+      // Migration 009: declared chunk layout + running byte total (P2)
+      await executeMigration(
+        path.join(migrationsDir, '009_chunk_layout.sql'),
+        '009_chunk_layout'
+      );
+
       logger.info('Broadcast Box database migrations completed');
     }
   } catch (migrationError: any) {
@@ -331,11 +258,19 @@ export async function registerBroadcastBoxServices(
         'broadcastBoxDeviceManager'
       );
       const deviceEventModel = new DeviceEventModel(db, logger);
-      return new DeviceConnectionTracker(
+      const tracker = new DeviceConnectionTracker(
         deviceManager,
         deviceEventModel,
         logger
       );
+      // P2 contract section 4: a revoked device's open sockets are closed
+      // (4003 TOKEN_REVOKED) at once; the reaper's sweep catches the rest.
+      if (typeof deviceManager.onDeviceRevoked === 'function') {
+        deviceManager.onDeviceRevoked((device) => {
+          tracker.closeRevokedDevice(device.id, 'TOKEN_REVOKED');
+        });
+      }
+      return tracker;
     }
   );
 
@@ -622,6 +557,21 @@ export async function registerBroadcastBoxServices(
     // no SessionController: the staff transcription Retry is unavailable
   }
 
+  // P2 section 5 (review L2): a device-reported resume the server did not
+  // see acked still raises bb:recording-resumed.
+  try {
+    const controller = container.resolve<SessionController>(
+      'broadcastBoxSessionController'
+    );
+    container
+      .resolve<RecordingStatusService>('broadcastBoxRecordingStatus')
+      .setResumedListener((deviceId, sessionId, entry) =>
+        controller.noteDeviceResumed(deviceId, sessionId, entry)
+      );
+  } catch {
+    // either service missing: the ack path still raises it
+  }
+
   // Register + start the FA-BB-002 redaction worker: the only path that makes
   // a recording publicly visible (verified blanked variant → public_file).
   // Gated by env (default on wherever broadcast-box mounts); ffmpeg-missing
@@ -850,6 +800,13 @@ export async function registerBroadcastBoxServices(
       });
 
       realtimeServer.registerRoomTypeHandler(deviceRoomHandler);
+
+      // Revocation closes go through the realtime server's teardown (P2).
+      if (typeof realtimeServer.revokeDeviceConnections === 'function') {
+        connectionTracker.setConnectionCloser((deviceId, errorCode) =>
+          realtimeServer.revokeDeviceConnections(deviceId, errorCode)
+        );
+      }
 
       logger.info('Device room handler registered with realtime server', {
         operation: 'broadcast-box:services:handler:registered',

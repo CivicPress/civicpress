@@ -214,16 +214,16 @@ describe('device gate', () => {
       }
     });
 
-    it('refuses a token whose device row is gone (DEVICE_NOT_FOUND)', async () => {
+    it('refuses a token whose device row is gone (TOKEN_INVALID, P2 §4)', async () => {
       deviceManager = makeDeviceManager(null);
       const { token } = await mintToken();
 
       await expect(
         authenticateDeviceToken(token, deviceAuth, deviceManager, logger)
-      ).rejects.toMatchObject({ code: 'DEVICE_NOT_FOUND' });
+      ).rejects.toMatchObject({ code: 'TOKEN_INVALID' });
     });
 
-    it('refuses a forged (TOKEN_INVALID) and an expired (TOKEN_EXPIRED) token without reading the row', async () => {
+    it('refuses a forged token (TOKEN_INVALID) without reading the row; an expired one (TOKEN_EXPIRED) after checking the row', async () => {
       const { token, expiresAt } = await mintToken();
       const [payload, signature] = token.split('.');
       const forged = `${payload}.${signature[0] === 'A' ? 'B' : 'A'}${signature.slice(1)}`;
@@ -242,7 +242,8 @@ describe('device gate', () => {
       await expect(expired).rejects.toBeInstanceOf(DeviceAuthenticationError);
       await expect(expired).rejects.toMatchObject({ code: 'TOKEN_EXPIRED' });
 
-      expect(deviceManager.getDeviceByUuid).not.toHaveBeenCalled();
+      // the forged token never reached the row; the expired one did (once)
+      expect(deviceManager.getDeviceByUuid).toHaveBeenCalledTimes(1);
     });
   });
 

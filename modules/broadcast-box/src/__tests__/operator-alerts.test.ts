@@ -287,9 +287,73 @@ describe('real inbox', () => {
       ]);
     });
 
+    it('P2 kind disk_forecast_low is kept, a warning, under its own key (distinct from disk_low)', async () => {
+      await send(
+        alert({
+          kind: 'disk_forecast_low',
+          detail: '12 GB free, about 18 GB needed for 3 h',
+          part: null,
+        })
+      );
+      await send(alert({ kind: 'disk_low', part: null }));
+      const rows = await inbox();
+      expect(rows).toHaveLength(2);
+      expect(rows.map((r) => r.severity)).toEqual(['warning', 'warning']);
+      const forecast = rows.find((r) => /may not last/.test(r.title))!;
+      expect(forecast.title).toMatch(/Device storage may not last the meeting/);
+      expect(forecast.body).toMatch(/18 GB needed/);
+      const keys = await Promise.all(rows.map((r) => dedupeKeyOf(r.id)));
+      expect(keys.sort()).toEqual([
+        'bb:capture-alert:s-1:disk_forecast_low',
+        'bb:capture-alert:s-1:disk_low',
+      ]);
+      const s = (await sessions.getById('s-1'))!;
+      expect(s.metadata.captureAlerts?.map((a) => a.kind)).toEqual([
+        'disk_forecast_low',
+        'disk_low',
+      ]);
+    });
+
+    it('P2 kind resumed is kept on the session but raises no inbox row (the server raised bb:recording-resumed itself)', async () => {
+      await send(alert({ kind: 'resumed', detail: 'gap 95 s', part: 3 }));
+      expect(await inbox()).toHaveLength(0);
+      const s = (await sessions.getById('s-1'))!;
+      expect(s.metadata.captureAlerts?.map((a) => [a.kind, a.part])).toEqual([
+        ['resumed', 3],
+      ]);
+    });
+
+    it('kind resumed is handed to the resumed listener (not awaited), with the session it names', async () => {
+      const calls: any[] = [];
+      let release!: () => void;
+      const blocked = new Promise<void>((r) => (release = r));
+      service.setResumedListener(async (d, sid, entry) => {
+        calls.push([d, sid, entry.kind, entry.detail]);
+        await blocked; // e.g. waiting for the resume's ack
+      });
+      // the event handler returns although the listener is still waiting
+      await send(alert({ kind: 'resumed', detail: 'gap 95 s', part: 3 }));
+      await new Promise((r) => setTimeout(r, 10));
+      expect(calls).toEqual([['dev-1', 's-1', 'resumed', 'gap 95 s']]);
+      // other kinds are not handed over
+      await send(alert({ kind: 'disk_low', part: null }));
+      await new Promise((r) => setTimeout(r, 10));
+      expect(calls).toHaveLength(1);
+      release();
+      service.setResumedListener(undefined);
+    });
+
     it('P1 kinds join_failed and manifest_rejected are kept and critical', async () => {
-      await send(alert({ kind: 'join_failed', detail: 'concat failed', part: 2 }));
-      await send(alert({ kind: 'manifest_rejected', detail: 'ERR_NOT_OWNER', part: null }));
+      await send(
+        alert({ kind: 'join_failed', detail: 'concat failed', part: 2 })
+      );
+      await send(
+        alert({
+          kind: 'manifest_rejected',
+          detail: 'ERR_NOT_OWNER',
+          part: null,
+        })
+      );
       const rows = await inbox();
       expect(rows).toHaveLength(2);
       expect(rows.map((r) => r.severity)).toEqual(['critical', 'critical']);

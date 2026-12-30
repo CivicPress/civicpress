@@ -1,0 +1,137 @@
+/**
+ * P2 section 5 (review L6): the real DeviceCommandService passes `resume`
+ * and `visibility` through on a resume start only, and a device ack error
+ * code reaches the caller (SessionController reads `errorCode`).
+ */
+import { describe, it, expect, vi } from 'vitest';
+import { DeviceCommandService } from '../services/device-command-service.js';
+
+const logger = {
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+  debug: vi.fn(),
+} as any;
+
+function make() {
+  const sent: any[] = [];
+  const room = { sendToDevice: vi.fn((m: any) => (sent.push(m), true)) };
+  const roomManager = {
+    getRoom: vi.fn(() => room),
+    getOrCreateRoom: vi.fn(() => room),
+  };
+  const device = { id: 'dev-1', deviceUuid: 'uuid-1', status: 'active' };
+  const svc = new DeviceCommandService(
+    {
+      createCommand: (action: string, payload: any, id: string) => ({
+        type: 'command',
+        id,
+        action,
+        payload,
+        timestamp: new Date().toISOString(),
+      }),
+    } as any,
+    {
+      isConnected: () => true,
+      getConnectedDevices: () => ['dev-1'],
+      getConnectionState: () => null,
+      getCurrentClientId: () => 'c-1',
+    } as any,
+    { create: vi.fn(async () => undefined) } as any,
+    {
+      getDeviceByUuid: vi.fn(async () => device),
+      getDevice: vi.fn(async () => device),
+    } as any,
+    logger,
+    { resolve: () => roomManager } as any
+  );
+  return { svc, sent };
+}
+
+async function untilSent(sent: any[], n = 1) {
+  for (let i = 0; i < 100 && sent.length < n; i++) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+describe('DeviceCommandService: resume start_session (P2 section 5)', () => {
+  it('a resume start carries resume:true and the visibility; an ordinary start does not', () => {
+    const { svc } = make();
+    const sanitize = (svc as any).sanitizeCommandPayload.bind(svc);
+    expect(
+      sanitize('start_session', {
+        sessionId: 's',
+        civicpressSessionId: 'r',
+        config: { quality: 'high', video: '/dev/x' },
+        resume: true,
+        visibility: 'in_camera',
+      })
+    ).toEqual({
+      sessionId: 's',
+      civicpressSessionId: 'r',
+      config: { quality: 'high' },
+      resume: true,
+      visibility: 'in_camera',
+    });
+    // fail closed: a resume naming no (or an unknown) visibility is in camera
+    expect(
+      sanitize('start_session', { sessionId: 's', resume: true }).visibility
+    ).toBe('in_camera');
+    expect(
+      sanitize('start_session', {
+        sessionId: 's',
+        resume: true,
+        visibility: 'PUBLIC',
+      }).visibility
+    ).toBe('in_camera');
+    expect(
+      sanitize('start_session', {
+        sessionId: 's',
+        resume: true,
+        visibility: 'public',
+      }).visibility
+    ).toBe('public');
+    expect(
+      sanitize('start_session', {
+        sessionId: 's',
+        resume: 'yes',
+        visibility: 'in_camera',
+      })
+    ).toEqual({
+      sessionId: 's',
+      civicpressSessionId: undefined,
+      config: { quality: undefined },
+    });
+  });
+
+  it('the wire command and an ack errorCode ERR_NOTHING_TO_RESUME round-trip', async () => {
+    const { svc, sent } = make();
+    const pending = svc.executeCommand({
+      deviceId: 'dev-1',
+      action: 'start_session',
+      payload: {
+        sessionId: 's',
+        civicpressSessionId: 'r',
+        config: {},
+        resume: true,
+        visibility: 'in_camera',
+      },
+      source: { type: 'api' },
+    });
+    await untilSent(sent);
+    expect(sent[0].payload).toMatchObject({
+      resume: true,
+      visibility: 'in_camera',
+    });
+    svc.handleAckResponse({
+      type: 'ack',
+      commandId: sent[0].id,
+      success: false,
+      error: 'nothing held',
+      errorCode: 'ERR_NOTHING_TO_RESUME',
+    } as any);
+    const result = await pending;
+    expect(result.success).toBe(false);
+    expect(result.errorCode).toBe('ERR_NOTHING_TO_RESUME');
+  });
+});

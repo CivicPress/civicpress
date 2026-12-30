@@ -118,6 +118,8 @@ export function withoutInternals<T extends UploadJob>(upload: T): T {
     linkAttempts: _linkAttempts,
     linkNextAt: _linkNextAt,
     linkError: _linkError,
+    receivedBytes: _receivedBytes,
+    declaredTotalChunks: _declaredTotalChunks,
     ...rest
   } = upload;
   if (
@@ -170,6 +172,53 @@ const CHUNK_NAME = /^chunk-(\d+)$/;
 /** A longer list is cut (the device re-asks after sending these). */
 const MAX_MISSING_LISTED = 10_000;
 
+/** P2 contract section 1: lowercase (any case accepted) hex SHA-256. */
+const SHA256_HEX = /^[0-9a-f]{64}$/i;
+
+/**
+ * P2 contract section 1: parse an `X-Chunk-SHA256` header. `undefined` when
+ * absent (legacy: no check); throws 400 ERR_CHUNK_HASH_INVALID when present
+ * but not 64 hex characters; otherwise the lowercased digest.
+ */
+export function parseChunkSha256Header(
+  header: string | string[] | undefined
+): string | undefined {
+  if (header === undefined) return undefined;
+  const raw = (Array.isArray(header) ? header.join(',') : header).trim();
+  if (!SHA256_HEX.test(raw)) {
+    throw new UploadHttpError(
+      400,
+      'ERR_CHUNK_HASH_INVALID',
+      'X-Chunk-SHA256 must be 64 hexadecimal characters'
+    );
+  }
+  return raw.toLowerCase();
+}
+
+/** A declared layout field: a positive safe integer (number or digits). */
+function layoutInt(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    return Number.isSafeInteger(raw) && raw > 0 ? raw : null;
+  }
+  if (typeof raw === 'string' && /^\d+$/.test(raw)) {
+    const n = Number(raw);
+    return Number.isSafeInteger(n) && n > 0 ? n : null;
+  }
+  return null;
+}
+
+/** Size chunk `index` must have under a declared layout. */
+function expectedChunkSize(
+  index: number,
+  fileSize: number,
+  chunkSize: number,
+  totalChunks: number
+): number {
+  return index < totalChunks - 1
+    ? chunkSize
+    : fileSize - chunkSize * (totalChunks - 1);
+}
+
 function maxUploadBytes(): number {
   const raw = Number(process.env.BROADCAST_BOX_MAX_UPLOAD_BYTES);
   return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_MAX_UPLOAD_BYTES;
@@ -211,6 +260,8 @@ export type UploadView = Omit<
   | 'linkAttempts'
   | 'linkNextAt'
   | 'linkError'
+  | 'receivedBytes'
+  | 'declaredTotalChunks'
 > & {
   status: UploadStatus;
   receivedChunks: number[];
@@ -251,6 +302,16 @@ export class UploadProcessor {
   private recoveryTimer: ReturnType<typeof setInterval> | null = null;
   private recoveryBootTimer: ReturnType<typeof setTimeout> | null = null;
   private recovering: Promise<string[]> | null = null;
+  /**
+   * Chunk writes of one upload run one at a time (per process), so the
+   * running byte total (P2) is read-modify-written without lost updates.
+   */
+  private readonly chunkLocks = new Map<string, Promise<unknown>>();
+  /**
+   * False once the DB turned out to lack `received_bytes` (migration 009
+   * not applied): chunks then fall back to the directory scan.
+   */
+  private bytesColumn = true;
 
   constructor(
     private db: any, // DatabaseService
@@ -593,6 +654,10 @@ export class UploadProcessor {
       );
     }
 
+    // P2 contract section 2: an optional declared chunk layout (both or
+    // neither), consistent with the declared size.
+    const layout = this.validateLayout(request, declaredSize);
+
     // Resolve the owning device from the broadcast session up front, so an
     // ownership violation is rejected before any directory or row is created.
     const sessionModel = (this.uploadModel as any).db;
@@ -626,6 +691,23 @@ export class UploadProcessor {
       request.fileHash
     );
     if (existing) {
+      if (
+        layout &&
+        existing.chunkSize !== undefined &&
+        (existing.chunkSize !== layout.chunkSize ||
+          existing.declaredTotalChunks !== layout.totalChunks)
+      ) {
+        // The stored layout wins (chunks already follow it); the device sees
+        // it in `totalChunks` of the answer.
+        coreWarn('Upload create declared a different chunk layout', {
+          operation: 'broadcast-box:upload:layout-differs',
+          uploadId: existing.id,
+          storedChunkSize: existing.chunkSize,
+          storedTotalChunks: existing.declaredTotalChunks,
+          chunkSize: layout.chunkSize,
+          totalChunks: layout.totalChunks,
+        });
+      }
       return { upload: await this.resume(existing, recovered), created: false };
     }
 
@@ -647,6 +729,12 @@ export class UploadProcessor {
       status: 'pending',
       progressPercent: 0,
       ...(recovered ? { metadata: { recovered: true } } : {}),
+      ...(layout
+        ? {
+            chunkSize: layout.chunkSize,
+            declaredTotalChunks: layout.totalChunks,
+          }
+        : {}),
     };
 
     let created: UploadJob;
@@ -691,6 +779,39 @@ export class UploadProcessor {
     });
 
     return { upload: await this.toView(created), created: true };
+  }
+
+  /**
+   * P2 contract section 2: `chunkSize` + `totalChunks` must come together,
+   * be positive integers and satisfy totalChunks == ceil(fileSize /
+   * chunkSize); else 400 ERR_CHUNK_LAYOUT. Null when neither is given.
+   */
+  private validateLayout(
+    request: CreateUploadRequest,
+    fileSize: number
+  ): { chunkSize: number; totalChunks: number } | null {
+    const rawSize = (request as { chunkSize?: unknown }).chunkSize;
+    const rawTotal = (request as { totalChunks?: unknown }).totalChunks;
+    const given = (v: unknown) => v !== undefined && v !== null;
+    if (!given(rawSize) && !given(rawTotal)) return null;
+    const chunkSize = layoutInt(rawSize);
+    const totalChunks = layoutInt(rawTotal);
+    if (chunkSize === null || totalChunks === null) {
+      throw new UploadHttpError(
+        400,
+        'ERR_CHUNK_LAYOUT',
+        'chunkSize and totalChunks must both be positive integers'
+      );
+    }
+    const expected = Math.ceil(fileSize / chunkSize);
+    if (totalChunks !== expected) {
+      throw new UploadHttpError(
+        400,
+        'ERR_CHUNK_LAYOUT',
+        `totalChunks must be ceil(fileSize / chunkSize) = ${expected}, got ${totalChunks}`
+      );
+    }
+    return { chunkSize, totalChunks };
   }
 
   private async findReusable(
@@ -746,7 +867,39 @@ export class UploadProcessor {
     uploadId: string,
     chunk: Buffer,
     chunkNumber: number,
-    expectedDeviceId?: string
+    expectedDeviceId?: string,
+    opts: { sha256?: string } = {}
+  ): Promise<{ unchanged: boolean } | void> {
+    // One chunk write per upload at a time: the running byte total below is
+    // read-modify-written (P2). Different uploads still run in parallel.
+    const prev = this.chunkLocks.get(uploadId) ?? Promise.resolve();
+    const run = prev
+      .catch(() => {})
+      .then(() =>
+        this.processChunkLocked(
+          uploadId,
+          chunk,
+          chunkNumber,
+          expectedDeviceId,
+          opts
+        )
+      );
+    this.chunkLocks.set(uploadId, run);
+    try {
+      return await run;
+    } finally {
+      if (this.chunkLocks.get(uploadId) === run) {
+        this.chunkLocks.delete(uploadId);
+      }
+    }
+  }
+
+  private async processChunkLocked(
+    uploadId: string,
+    chunk: Buffer,
+    chunkNumber: number,
+    expectedDeviceId: string | undefined,
+    opts: { sha256?: string }
   ): Promise<{ unchanged: boolean } | void> {
     const upload = await this.loadOwned(uploadId, expectedDeviceId);
 
@@ -793,6 +946,56 @@ export class UploadProcessor {
       );
     }
 
+    // P2 contract section 1: verify the declared digest BEFORE anything is
+    // written. A mismatch is a transit corruption the device re-sends, not
+    // an upload failure: the row stays as it is (status included).
+    if (opts.sha256 !== undefined) {
+      const expected = parseChunkSha256Header(opts.sha256);
+      const actual = crypto.createHash('sha256').update(chunk).digest('hex');
+      if (actual !== expected) {
+        coreWarn('Upload chunk failed its SHA-256 check', {
+          operation: 'broadcast-box:upload:chunk-hash-mismatch',
+          uploadId,
+          chunkNumber,
+          chunkSize: chunk.length,
+        });
+        throw new UploadHttpError(
+          422,
+          'ERR_CHUNK_HASH_MISMATCH',
+          `Chunk ${chunkNumber} of upload ${uploadId} does not match its X-Chunk-SHA256`
+        );
+      }
+    }
+
+    // P2 contract section 2: a declared layout fixes every chunk's index
+    // range and size.
+    if (
+      upload.chunkSize !== undefined &&
+      upload.declaredTotalChunks !== undefined
+    ) {
+      const total = upload.declaredTotalChunks;
+      if (chunkNumber >= total) {
+        throw new UploadHttpError(
+          400,
+          'ERR_CHUNK_OUT_OF_RANGE',
+          `Chunk ${chunkNumber} is out of range: the upload has ${total} chunks`
+        );
+      }
+      const want = expectedChunkSize(
+        chunkNumber,
+        upload.fileSize,
+        upload.chunkSize,
+        total
+      );
+      if (chunk.length !== want) {
+        throw new UploadHttpError(
+          400,
+          'ERR_CHUNK_SIZE',
+          `Chunk ${chunkNumber} must be ${want} bytes, got ${chunk.length}`
+        );
+      }
+    }
+
     const uploadDir = this.uploadDirFor(uploadId);
     await fs.mkdir(uploadDir, { recursive: true });
     const chunkName = `chunk-${chunkNumber}`;
@@ -811,71 +1014,155 @@ export class UploadProcessor {
       }
     }
 
-    // FA-BB-007: enforce the declared size as a hard budget. Sum what is
-    // already on disk (excluding a chunk being re-sent under the same number,
-    // which overwrites) and reject when this chunk would exceed it — without
-    // this, a device could stream unlimited chunks regardless of fileSize.
-    let bytesOnDisk = 0;
-    for (const f of await fs.readdir(uploadDir)) {
-      if (CHUNK_NAME.test(f) && f !== chunkName) {
-        bytesOnDisk += (await fs.stat(this.fileIn(uploadDir, f))).size;
-      }
-    }
-    if (bytesOnDisk + chunk.length > upload.fileSize) {
-      await this.uploadModel.update(uploadId, {
-        status: 'failed',
-        error: 'Upload exceeded declared fileSize',
-        lastErrorCode: 'ERR_SIZE_MISMATCH',
-      });
-      await this.cleanupUpload(uploadId);
-      throw new UploadHttpError(
-        422,
-        'ERR_SIZE_MISMATCH',
-        `Upload ${uploadId} exceeded its declared fileSize (${upload.fileSize} bytes)`
-      );
-    }
-
-    // D3: refuse new upload bytes above the watermark (Retry-After).
-    await this.admission(chunk.length);
-
-    // Update status to uploading if first chunk (CAS: never resurrects a row
-    // that moved on meanwhile).
-    if (upload.status === 'pending') {
-      if (this.modelHas('markUploadingIfPending')) {
-        await this.uploadModel.markUploadingIfPending(uploadId, this.now());
-      } else {
-        await this.uploadModel.update(uploadId, {
-          status: 'uploading',
-          startedAt: this.now(),
-        });
-      }
-    }
-
-    // Write atomically: a crash or a concurrent duplicate never leaves a
-    // truncated `chunk-N` that GET would report as received.
-    const tmp = this.fileIn(
-      uploadDir,
-      `.${chunkName}.${crypto.randomBytes(6).toString('hex')}.tmp`
-    );
-    try {
-      const fh = await fs.open(tmp, 'w');
+    // FA-BB-007: enforce the declared size as a hard budget — without this,
+    // a device could stream unlimited chunks regardless of fileSize.
+    //
+    // P2: from a running total on the row instead of re-scanning every chunk
+    // file per chunk (O(n^2)). The chunk files stay the source of truth; the
+    // total is a cache that may run HIGH, and LOW only in the one narrow
+    // case named below:
+    //  - this chunk's bytes are RESERVED before its file is written, by one
+    //    atomic `received_bytes = received_bytes + delta` that also checks the
+    //    budget (cross-process safe: two API processes on one DB add their
+    //    deltas, they never overwrite each other's);
+    //  - a write that fails gives the reservation back; a crash between the
+    //    reservation and the rename leaves the total high by one chunk;
+    //  - a REWRITE of an existing chunk (different bytes) is never
+    //    reserved as a delta: two concurrent rewrites would both subtract
+    //    the replaced size. It is decided on a directory scan instead;
+    //  - when the reservation is refused the directory is scanned once and
+    //    the budget decided on what is on disk. A total that was UNKNOWN
+    //    (NULL) is raised to at least the disk value (MAX, so another
+    //    writer's first scan is kept); a total refused OVER budget is set to
+    //    exactly what the scan proved (DOWN too: it may have run high after
+    //    a crash). The only way it can then run low is another process's
+    //    chunk reserved but not yet renamed at that moment.
+    // Finalize re-checks the bytes on disk (inventory), so even a drifted
+    // total can never let an over-budget upload through.
+    const tracked = this.bytesColumn && this.modelHas('reserveReceivedBytes');
+    const rewrite = existingSize >= 0;
+    const ownBytes = rewrite ? existingSize : 0;
+    // What a failed write gives back: only a reserved delta (a new chunk).
+    let reservedDelta = 0;
+    // What a failed write restores after an exact (scan) set: the disk total.
+    let restoreTo: number | null = null;
+    let reserved = false;
+    let newTotal: number | null = null;
+    if (tracked && !rewrite) {
       try {
-        await fh.write(chunk);
-        await fh.sync();
-      } finally {
-        await fh.close();
+        reserved = await this.uploadModel.reserveReceivedBytes(
+          uploadId,
+          chunk.length
+        );
+        if (reserved) reservedDelta = chunk.length;
+      } catch (error) {
+        if (!this.noBytesColumn(error, uploadId)) throw error;
       }
-      await fs.rename(tmp, chunkPath);
+    }
+    if (!reserved) {
+      // Was the total unknown, or known and refused / a rewrite?
+      let known = false;
+      if (tracked && this.bytesColumn && this.modelHas('getReceivedBytes')) {
+        try {
+          known = (await this.uploadModel.getReceivedBytes(uploadId)) !== null;
+        } catch (error) {
+          if (!this.noBytesColumn(error, uploadId)) throw error;
+        }
+      }
+      const disk = await this.bytesOnDisk(uploadDir);
+      newTotal = Math.max(0, disk - ownBytes) + chunk.length;
+      if (newTotal > upload.fileSize) {
+        await this.uploadModel.update(uploadId, {
+          status: 'failed',
+          error: 'Upload exceeded declared fileSize',
+          lastErrorCode: 'ERR_SIZE_MISMATCH',
+        });
+        await this.cleanupUpload(uploadId);
+        throw new UploadHttpError(
+          422,
+          'ERR_SIZE_MISMATCH',
+          `Upload ${uploadId} exceeded its declared fileSize (${upload.fileSize} bytes)`
+        );
+      }
+      if (tracked && this.bytesColumn) {
+        try {
+          if (known && this.modelHas('setReceivedBytesFromDisk')) {
+            await this.uploadModel.setReceivedBytesFromDisk(uploadId, newTotal);
+            restoreTo = disk;
+          } else {
+            await this.uploadModel.resyncReceivedBytes(
+              uploadId,
+              Math.max(0, disk - ownBytes),
+              chunk.length
+            );
+            reservedDelta = chunk.length;
+          }
+          reserved = true;
+        } catch (error) {
+          if (!this.noBytesColumn(error, uploadId)) throw error;
+        }
+      }
+    }
+
+    try {
+      // D3: refuse new upload bytes above the watermark (Retry-After).
+      await this.admission(chunk.length);
+
+      // Update status to uploading if first chunk (CAS: never resurrects a
+      // row that moved on meanwhile).
+      if (upload.status === 'pending') {
+        if (this.modelHas('markUploadingIfPending')) {
+          await this.uploadModel.markUploadingIfPending(uploadId, this.now());
+        } else {
+          await this.uploadModel.update(uploadId, {
+            status: 'uploading',
+            startedAt: this.now(),
+          });
+        }
+      }
+
+      // Write atomically: a crash or a concurrent duplicate never leaves a
+      // truncated `chunk-N` that GET would report as received.
+      const tmp = this.fileIn(
+        uploadDir,
+        `.${chunkName}.${crypto.randomBytes(6).toString('hex')}.tmp`
+      );
+      try {
+        const fh = await fs.open(tmp, 'w');
+        try {
+          await fh.write(chunk);
+          await fh.sync();
+        } finally {
+          await fh.close();
+        }
+        await fs.rename(tmp, chunkPath);
+      } catch (error) {
+        await fs.rm(tmp, { force: true }).catch(() => {});
+        throw error;
+      }
     } catch (error) {
-      await fs.rm(tmp, { force: true }).catch(() => {});
+      // Nothing was replaced: give the reservation back (if this fails too,
+      // the total stays high, which is safe).
+      if (reserved && reservedDelta > 0) {
+        await this.uploadModel
+          .releaseReceivedBytes(uploadId, reservedDelta)
+          .catch(() => {});
+      } else if (reserved && restoreTo !== null) {
+        await this.uploadModel
+          .setReceivedBytesFromDisk(uploadId, restoreTo)
+          .catch(() => {});
+      }
       throw error;
     }
 
-    const progressPercent = Math.min(
-      99,
-      Math.floor(((bytesOnDisk + chunk.length) / upload.fileSize) * 100)
-    );
-    await this.uploadModel.update(uploadId, { progressPercent });
+    // Progress travels with the reservation; untracked rows set it here.
+    if (!reserved) {
+      const progressPercent = Math.min(
+        99,
+        Math.floor(((newTotal ?? 0) / upload.fileSize) * 100)
+      );
+      await this.uploadModel.update(uploadId, { progressPercent });
+    }
 
     coreInfo('Upload chunk processed', {
       operation: 'broadcast-box:upload:chunk',
@@ -884,6 +1171,47 @@ export class UploadProcessor {
       chunkSize: chunk.length,
     });
     return { unchanged: false };
+  }
+
+  /**
+   * True (and tracking switched off from now on) when `error` says the DB
+   * has no `received_bytes` column (migration 009 not applied): chunks then
+   * fall back to the directory scan.
+   */
+  private noBytesColumn(error: unknown, uploadId: string): boolean {
+    if (
+      !/no such column|has no column named/i.test(
+        String((error as Error)?.message)
+      )
+    ) {
+      return false;
+    }
+    this.bytesColumn = false;
+    coreWarn('received_bytes column missing (migration 009); scanning', {
+      operation: 'broadcast-box:upload:bytes-untracked',
+      uploadId,
+    });
+    return true;
+  }
+
+  /** Sum of the stored chunk files of one upload directory. */
+  private async bytesOnDisk(uploadDir: string): Promise<number> {
+    let bytes = 0;
+    let names: string[] = [];
+    try {
+      names = await fs.readdir(uploadDir);
+    } catch {
+      return 0;
+    }
+    for (const f of names) {
+      if (!CHUNK_NAME.test(f)) continue;
+      try {
+        bytes += (await fs.stat(this.fileIn(uploadDir, f))).size;
+      } catch {
+        // vanished: not stored
+      }
+    }
+    return bytes;
   }
 
   /**
@@ -896,7 +1224,8 @@ export class UploadProcessor {
    */
   private async inventory(
     uploadId: string,
-    fileSize: number
+    fileSize: number,
+    declaredTotalChunks?: number
   ): Promise<ChunkInventory> {
     let names: string[] = [];
     try {
@@ -921,8 +1250,9 @@ export class UploadProcessor {
     const bytes = [...sizes.values()].reduce((a, b) => a + b, 0);
 
     const c0 = sizes.get(0);
-    let totalChunks: number | null = null;
-    if (c0 !== undefined && c0 > 0) {
+    // A layout declared at create (P2) wins over the inference.
+    let totalChunks: number | null = declaredTotalChunks ?? null;
+    if (totalChunks === null && c0 !== undefined && c0 > 0) {
       totalChunks = c0 >= fileSize ? 1 : Math.ceil(fileSize / c0);
     }
 
@@ -953,6 +1283,10 @@ export class UploadProcessor {
         c0 !== undefined && last > 0 && (sizes.get(last) ?? 0) < c0;
       if (contiguous && lastShort) sizeMismatch = true;
       if (missing.length === 0) sizeMismatch = true;
+      // More bytes on disk than declared can never be fixed by more chunks.
+      // This is the disk-truth backstop behind the running total (P2): a
+      // drifted cache cannot let an over-budget upload be finalized.
+      if (bytes > fileSize) sizeMismatch = true;
     }
     if (sizeMismatch) missing.length = 0;
 
@@ -974,7 +1308,13 @@ export class UploadProcessor {
       upload.status === 'pending' ||
       upload.status === 'uploading' ||
       upload.status === 'processing';
-    const inv = live ? await this.inventory(upload.id, upload.fileSize) : null;
+    const inv = live
+      ? await this.inventory(
+          upload.id,
+          upload.fileSize,
+          upload.declaredTotalChunks
+        )
+      : null;
     // Internal bookkeeping (lease owner, link state, the storage temp path)
     // is not part of the wire shape.
     const rest = withoutInternals(upload);
@@ -982,7 +1322,8 @@ export class UploadProcessor {
       ...rest,
       status: upload.status,
       receivedChunks: inv?.indexes ?? [],
-      totalChunks: inv?.totalChunks ?? null,
+      // A declared layout (P2) is reported in every status.
+      totalChunks: upload.declaredTotalChunks ?? inv?.totalChunks ?? null,
       storageLocation:
         upload.status === 'complete' ? (upload.storageLocation ?? null) : null,
       lastError:
@@ -1127,7 +1468,11 @@ export class UploadProcessor {
 
     if (upload.status === 'pending' || upload.status === 'uploading') {
       // Cheap early answer; the run checks again after the claim.
-      const inv = await this.inventory(uploadId, upload.fileSize);
+      const inv = await this.inventory(
+        uploadId,
+        upload.fileSize,
+        upload.declaredTotalChunks
+      );
       if (inv.missing.length > 0) {
         await this.recordMissing(uploadId, inv.missing);
         throw this.missingChunksError(uploadId, inv.missing);
@@ -1369,7 +1714,11 @@ export class UploadProcessor {
         (staging && this.localStorageRoot()) || this.uploadsDir
       );
 
-      const inv = await this.inventory(uploadId, upload.fileSize);
+      const inv = await this.inventory(
+        uploadId,
+        upload.fileSize,
+        upload.declaredTotalChunks
+      );
       if (inv.missing.length > 0) {
         throw this.missingChunksError(uploadId, inv.missing);
       }

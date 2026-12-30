@@ -50,6 +50,11 @@ export class DeviceManager {
   // Enrollment code expiration (15 minutes)
   private readonly ENROLLMENT_EXPIRY_MINUTES = 15;
 
+  /** Called after a device is revoked (P2: close its open sockets). */
+  private revocationListeners: Array<
+    (device: { id: string; deviceUuid: string }) => void
+  > = [];
+
   constructor(
     private db: DatabaseService,
     private logger: Logger
@@ -590,6 +595,9 @@ export class DeviceManager {
     }
 
     const updated = await this.deviceModel.update(deviceId, updateData);
+    if (updates.status === 'revoked' && device.status !== 'revoked') {
+      this.notifyRevoked(device);
+    }
 
     // Log update event
     await this.deviceEventModel.create({
@@ -627,8 +635,25 @@ export class DeviceManager {
   }
 
   /**
+   * Run `listener` after every revocation (P2 contract section 4: the
+   * device's open sockets are closed with 4003 TOKEN_REVOKED). Returns an
+   * unsubscribe function. A listener that throws is logged, never fatal.
+   */
+  onDeviceRevoked(
+    listener: (device: { id: string; deviceUuid: string }) => void
+  ): () => void {
+    this.revocationListeners.push(listener);
+    return () => {
+      this.revocationListeners = this.revocationListeners.filter(
+        (l) => l !== listener
+      );
+    };
+  }
+
+  /**
    * Revoke a device (change status to 'revoked'). Final: `updateDevice`
-   * refuses to change the status of a revoked device.
+   * refuses to change the status of a revoked device. Then the revocation
+   * listeners run (its open sockets are closed).
    */
   async revokeDevice(deviceId: string): Promise<void> {
     const device = await this.deviceModel.getById(deviceId);
@@ -639,6 +664,10 @@ export class DeviceManager {
     await this.deviceModel.update(deviceId, {
       status: 'revoked',
     });
+
+    // The revocation is in force from here: close the open sockets now,
+    // before the bookkeeping below (which may fail on a full disk).
+    this.notifyRevoked(device);
 
     // Log revocation event
     await this.deviceEventModel.create({
@@ -652,6 +681,21 @@ export class DeviceManager {
       operation: 'broadcast-box:device:revoked',
       deviceId: device.id,
     });
+  }
+
+  /** Run the revocation listeners (each guarded). */
+  private notifyRevoked(device: { id: string; deviceUuid: string }): void {
+    for (const listener of this.revocationListeners) {
+      try {
+        listener({ id: device.id, deviceUuid: device.deviceUuid });
+      } catch (error) {
+        coreWarn('Device revocation listener failed', {
+          operation: 'broadcast-box:device:revoked-listener-error',
+          deviceId: device.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
   }
 
   /**

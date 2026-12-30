@@ -273,6 +273,7 @@ describe('P1-B disk-efficient finalize + admission (real storage)', () => {
     await db.initialize();
     await applyMigration(db, '001_initial_schema.sql');
     await applyMigration(db, '007_upload_resume.sql');
+    await applyMigration(db, '009_chunk_layout.sql');
     await db
       .getAdapter()
       .execute(

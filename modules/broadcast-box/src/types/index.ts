@@ -421,6 +421,26 @@ export interface SessionMetadata {
 
   /** The operator gave up on this session (sets `failed`, keeps any file). */
   abandoned?: { at: string; by: string; previousStatus: SessionStatus };
+
+  /**
+   * P2 section 5 (review M3): a visibility switch asked for while the device
+   * held the session after a restart. Sent with the resume, then cleared.
+   */
+  visibilityPendingResume?: {
+    visibility: SessionVisibility;
+    at: string;
+    userId?: number;
+  };
+
+  /**
+   * P2 contract section 5: the device restarted during the meeting and
+   * capture was resumed into this session (newest last, capped).
+   */
+  resumes?: Array<{
+    at: string;
+    interruptedAt: string | null;
+    gapSeconds: number | null;
+  }>;
 }
 
 /** Kinds of `capture.alert` (P0 contract section 3, P1 section 8). */
@@ -428,6 +448,10 @@ export type CaptureAlertKind =
   | 'process_exited'
   | 'device_lost'
   | 'disk_low'
+  /** P2: at start, the free disk may not last the meeting (a warning). */
+  | 'disk_forecast_low'
+  /** P2 section 5: capture resumed after a device restart (info). */
+  | 'resumed'
   | 'start_failed'
   | 'recovered'
   | 'join_failed'
@@ -571,6 +595,21 @@ export interface UploadJob {
   /** When the link reconciler may try again. */
   linkNextAt?: Date;
   linkError?: string;
+  /**
+   * P2 contract section 2: chunk layout declared at create (both or
+   * neither). When stored, every chunk must be `chunkSize` bytes (the last
+   * one the exact remainder) and `chunkNumber < declaredTotalChunks`.
+   */
+  chunkSize?: number;
+  declaredTotalChunks?: number;
+  /**
+   * Running byte total of the stored chunks (migration 009): a cache of the
+   * chunk files on disk, which stay the source of truth. Null / undefined =
+   * unknown (a pre-009 row, or a chunk write interrupted between its file
+   * write and its DB update): the next chunk rescans the directory once.
+   * Internal — never on the wire.
+   */
+  receivedBytes?: number | null;
 }
 
 export type LinkStatus = 'pending' | 'linked' | 'failed';
@@ -722,4 +761,7 @@ export interface CreateUploadRequest {
   mimeType: string;
   /** The recording was recovered after a device crash (P1-F). */
   recovered?: boolean;
+  /** P2 contract section 2: declared chunk layout (both or neither). */
+  chunkSize?: number;
+  totalChunks?: number;
 }

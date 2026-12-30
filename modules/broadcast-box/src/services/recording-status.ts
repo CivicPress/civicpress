@@ -37,13 +37,19 @@ import { withSessionLock } from './session-metadata-lock.js';
 /**
  * `capture.alert` kinds (P0 contract section 3, P1 section 8: `join_failed`
  * = the crash parts of a recording could not be joined, `manifest_rejected`
- * = the server refused the device's manifest for good); anything else is
- * ignored.
+ * = the server refused the device's manifest for good; P2:
+ * `disk_forecast_low` = at start the free disk may not last the meeting, a
+ * warning, unlike `disk_low` = capture died of a full disk; `resumed` =
+ * capture resumed into the same session after a device restart, info: kept
+ * on the session, no inbox row — the server raises
+ * `bb:recording-resumed:<sessionId>` itself); anything else is ignored.
  */
 export const CAPTURE_ALERT_KINDS: readonly CaptureAlertKind[] = [
   'process_exited',
   'device_lost',
   'disk_low',
+  'disk_forecast_low',
+  'resumed',
   'start_failed',
   'recovered',
   'join_failed',
@@ -331,6 +337,25 @@ export class RecordingStatusService {
   private timer?: NodeJS.Timeout;
   private bootTimer?: NodeJS.Timeout;
   private sweeping = false;
+  /** P2 section 5 (review L2): told of a device-reported resume. */
+  private resumedListener?: (
+    deviceId: string,
+    sessionId: string,
+    entry: CaptureAlertEntry
+  ) => Promise<unknown>;
+
+  /** Called for a capture.alert `resumed` of a session this device owns. */
+  setResumedListener(
+    fn:
+      | ((
+          deviceId: string,
+          sessionId: string,
+          entry: CaptureAlertEntry
+        ) => Promise<unknown>)
+      | undefined
+  ): void {
+    this.resumedListener = fn;
+  }
 
   constructor(private readonly deps: RecordingStatusServiceDeps) {
     this.warnAfterMs = deps.warnAfterMs ?? UNCONFIRMED_WARN_MS;
@@ -787,7 +812,25 @@ export class RecordingStatusService {
       }
     }
 
-    if (this.deps.notifier) {
+    // `resumed` is information (P2 section 5): the server raises its own
+    // bb:recording-resumed alert — when it saw the resume acked, or from
+    // here when it did not (an ack that timed out).
+    // NOT awaited: the listener may wait for the resume's ack, which arrives
+    // on this same device socket after this event.
+    if (entry.kind === 'resumed' && session && this.resumedListener) {
+      const sid = session.id;
+      void Promise.resolve()
+        .then(() => this.resumedListener!(deviceId, sid, entry))
+        .catch((error: unknown) => {
+          coreWarn('capture.alert resumed: listener failed', {
+            operation: 'broadcast-box:recording-status:resumed-listener',
+            deviceId,
+            sessionId: sid,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+    }
+    if (this.deps.notifier && entry.kind !== 'resumed') {
       const device = await this.safeDevice(deviceId);
       const name = device?.name ?? 'the device';
       const label = session ? sessionLabel(session) : name;
@@ -795,6 +838,8 @@ export class RecordingStatusService {
         process_exited: 'Recording process stopped',
         device_lost: 'Camera or microphone disconnected',
         disk_low: 'Device storage is low',
+        disk_forecast_low: 'Device storage may not last the meeting',
+        resumed: 'Recording resumed after a device restart',
         start_failed: 'Recording could not start',
         recovered: 'Recording recovered after an interruption',
         join_failed: 'Recording parts could not be joined',
@@ -808,6 +853,11 @@ export class RecordingStatusService {
         disk_low:
           'Free space on the device (confirmed recordings can be removed) ' +
           'before the next meeting.',
+        disk_forecast_low:
+          'The recording is running, but the free space on the device may ' +
+          'run out before the meeting ends. Free space on the device ' +
+          '(confirmed recordings can be removed) if you can.',
+        resumed: 'The recording will be missing the time the device was down.',
         start_failed:
           'Check the device, its camera and microphone, then start again.',
         recovered:
@@ -842,7 +892,9 @@ export class RecordingStatusService {
             entry.kind
           ),
           severity:
-            entry.kind === 'disk_low' || entry.kind === 'recovered'
+            entry.kind === 'disk_low' ||
+            entry.kind === 'disk_forecast_low' ||
+            entry.kind === 'recovered'
               ? 'warning'
               : 'critical',
         });

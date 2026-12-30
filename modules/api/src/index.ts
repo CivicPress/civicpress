@@ -38,6 +38,7 @@ import {
   installProcessSafetyNet,
   installSignalShutdown,
   shutdownOnce,
+  watchParent,
 } from './process-safety.js';
 import { createIndexingRouter } from './routes/indexing.js';
 import { createHistoryRouter } from './routes/history.js';
@@ -1036,6 +1037,13 @@ if (isMainModule) {
       if (marker) clearRunMarker(marker);
     },
   });
+
+  // Under `civic serve`: stop with the supervisor (an orphan would keep the
+  // port and serve an old build). See watchParent.
+  const servePid = parseInt(process.env.CIVIC_SERVE_PARENT_PID || '', 10);
+  if (Number.isInteger(servePid) && servePid > 1) {
+    watchParent({ parentPid: servePid, logger });
+  }
 
   api
     .initialize(dataDir)

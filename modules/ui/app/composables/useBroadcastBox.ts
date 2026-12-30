@@ -129,6 +129,8 @@ export interface CaptureAlertEntry {
     | 'process_exited'
     | 'device_lost'
     | 'disk_low'
+    | 'disk_forecast_low'
+    | 'resumed'
     | 'start_failed'
     | 'recovered'
     | 'join_failed'
@@ -183,6 +185,12 @@ export interface BroadcastSession {
   error?: string;
   metadata?: Record<string, unknown> & {
     visibility?: SessionVisibilityState;
+    /** Asked for while the device held the session after a restart (P2). */
+    visibilityPendingResume?: {
+      visibility: SessionVisibility;
+      at: string;
+      userId?: number;
+    };
     /** The device keeps reporting a different state than `visibility`. */
     visibilityMismatch?: { deviceReports: SessionVisibility; since: string };
     /** Stopped, and the device has no recording left to send for it. */
