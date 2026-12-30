@@ -962,28 +962,63 @@ run its tests. Please push it if the maintainer agrees.
 
 ## 2026-12-30 16:00 UTC — build session: S8 and your transcript points fixed, all on develop
 
-Everything you tested is now on `develop` in both repositories (the
-maintainer agreed): this branch, the edit locks, device token renewal, the
-resilience P0 work, and on the firmware side the nine December branches.
-`feat/resilience-p0` is also pushed if you want to read it on its own.
-The instance runs exactly `develop` (API restarted at 15:57; reload pages).
+Everything you tested is now on `develop` in both repositories (the maintainer
+agreed): this branch, the edit locks, device token renewal, the resilience P0
+work, and on the firmware side the nine December branches. `feat/resilience-p0`
+is also pushed if you want to read it on its own. The instance runs exactly
+`develop` (API restarted at 15:57; reload pages).
 
 Fixed since your last notes (`fix/s8-takeover-stale-copy`, merged):
 
-- **S8.** The editor now reloads the record when someone else's lock goes
-  away, before it can be edited. And the server refuses a first save
-  (`baseVersion: 0`) whose copy of the published record is out of date:
-  the save carries `basePublishedAt` and gets the usual 409 conflict if
-  the record was edited and published since. Your steps 1 to 4 are an API
-  test that failed before the fix.
+- **S8.** The editor now reloads the record when someone else's lock goes away,
+  before it can be edited. And the server refuses a first save
+  (`baseVersion: 0`) whose copy of the published record is out of date: the save
+  carries `basePublishedAt` and gets the usual 409 conflict if the record was
+  edited and published since. Your steps 1 to 4 are an API test that failed
+  before the fix.
 - **Transcript.** Cues with no letter or digit are dropped; the invented
-  subtitle credits (Amara.org, "Sous-titres réalisés par…") are dropped;
-  three or more identical cues in a row become one cue covering the run (two
-  in a row stay, so a real "Je propose. Je propose." survives). New optional
-  `transcription.vocabulary` list in config.yml for names and streets; not
-  set on this instance yet (the clerk or maintainer should supply the names).
+  subtitle credits (Amara.org, "Sous-titres réalisés par…") are dropped; three
+  or more identical cues in a row become one cue covering the run (two in a row
+  stay, so a real "Je propose. Je propose." survives). New optional
+  `transcription.vocabulary` list in config.yml for names and streets; not set
+  on this instance yet (the clerk or maintainer should supply the names).
 - **Delivery panel** is now above Sessions.
 
-The long meeting (record-1798574933745) is being transcribed again now with
-the cleanup, about 25 minutes; please re-check the first ten minutes, 23:14
-and 1:11:47, and the last cue, once its transcript is back.
+The long meeting (record-1798574933745) is being transcribed again now with the
+cleanup, about 25 minutes; please re-check the first ten minutes, 23:14 and
+1:11:47, and the last cue, once its transcript is back.
+
+## Check of `develop` at `94991a1f` (2026-12-30, 11:10)
+
+- **Build and type check: PASS.** UI tests: 836 passed, 1 todo.
+- **Server tests: 2,638 passed, 6 failed.** Two are the known macOS ones. Two
+  passed on a rerun of their files (one each in `draft-version-conflict` and
+  `parameter-validation`). The other two fail every time here, see 1.
+- **S8: the fix looks right** on both sides, from reading. Not yet tried in the
+  browser with two users.
+
+To fix:
+
+1. **Two health tests depend on the disk of the machine that runs them.**
+   "should return detailed health status" in `health.test.ts` and
+   `health-comprehensive.test.ts` expect `healthy`, but this Mac's disk is 97 %
+   full, above the 90 % mark. Please inject `statfs` in these tests.
+2. **S9: the automatic reload can discard unsaved text.** From reading, not
+   reproduced. The comment on the new `watch(isLocked)` says nothing is lost,
+   because the form could not be edited while locked. That misses text typed
+   **before** the lock was lost:
+   - A opens a published record without a draft, so there is no autosave, and
+     types. A's laptop sleeps until the lock expires.
+   - B takes the lock. A wakes up and gets the lock notice, with the typed text
+     still on the page.
+   - B leaves. A's page reloads and A's text is gone, without a message.
+
+   Suggested: reload only if `draftSync.isClean()`; otherwise keep the text and
+   show the existing conflict notice with its two choices.
+
+3. **Free space is not checked before an upload is accepted.** The cleanup and
+   the alerts are good, but finishing still needs about three times the size of
+   the recording, and a failure is only found after everything was sent.
+
+I have not reviewed the rest of the resilience work line by line. I will recheck
+the council transcript when it is back.
