@@ -403,6 +403,11 @@ describe('real inbox', () => {
     it('fault: a persistent failure retried as new uploads raises ONE row per session', async () => {
       // P0: every device retry is a new upload id and a 500 is retried
       // without limit, so a full disk used to add one critical row per retry.
+      // P1-A: a transient failure (ENOSPC) keeps the SAME upload (create is
+      // idempotent, the row goes back to uploading), so its retries share
+      // one dedupe key; a PERMANENT failure (hash mismatch) still fails the
+      // row and the device starts a new upload, which this suppression
+      // covers.
       const root = await fs.mkdtemp(join(tmpdir(), 'bb-finalize-alert-rep-'));
       try {
         const data = Buffer.alloc(256, 2);
@@ -430,12 +435,13 @@ describe('real inbox', () => {
             deviceId: DEVICE,
             fileName: 'meeting.mp4',
             fileSize: data.length,
-            fileHash: crypto.createHash('sha256').update(data).digest('hex'),
+            fileHash: 'not-the-hash', // permanent: each attempt fails its row
             mimeType: 'video/mp4',
             status: 'uploading',
           })),
           update: vi.fn(async (id: string, patch: { status?: string }) => {
-            if (patch.status === 'failed') failedRows.push({ id, status: 'failed' });
+            if (patch.status === 'failed')
+              failedRows.push({ id, status: 'failed' });
           }),
           list: vi.fn(async () => [...failedRows].reverse()),
         };
@@ -443,12 +449,40 @@ describe('real inbox', () => {
           const up = join(root, 'tmp', 'uploads', id);
           await fs.mkdir(up, { recursive: true });
           await fs.writeFile(join(up, 'chunk-0'), data);
-          await expect(processor.finalizeUpload(id)).rejects.toThrow(/ENOSPC/);
+          await expect(processor.finalizeUpload(id)).rejects.toThrow(
+            /Hash mismatch/
+          );
         }
         const rows = await inbox();
         expect(rows).toHaveLength(1);
         expect(await dedupeKeyOf(rows[0].id)).toBe(
           'bb:upload-finalize-failed:rep-1'
+        );
+
+        // A transient failure retried on the same upload: still one row.
+        const sameHash = crypto.createHash('sha256').update(data).digest('hex');
+        (processor as any).uploadModel.getById = vi.fn(async (id: string) => ({
+          id,
+          sessionId: 's-transient',
+          deviceId: DEVICE,
+          fileName: 'meeting.mp4',
+          fileSize: data.length,
+          fileHash: sameHash,
+          mimeType: 'video/mp4',
+          status: 'uploading',
+        }));
+        (processor as any).uploadModel.list = vi.fn(async () => []);
+        const tup = join(root, 'tmp', 'uploads', 'tr-1');
+        await fs.mkdir(tup, { recursive: true });
+        await fs.writeFile(join(tup, 'chunk-0'), data);
+        for (let i = 0; i < 3; i++) {
+          await expect(processor.finalizeUpload('tr-1')).rejects.toThrow(
+            /ENOSPC/
+          );
+        }
+        expect(await inbox()).toHaveLength(2);
+        (processor as any).uploadModel.list = vi.fn(async () =>
+          [...failedRows].reverse()
         );
 
         // A different session still gets its own alert.
@@ -469,7 +503,7 @@ describe('real inbox', () => {
         await fs.mkdir(up, { recursive: true });
         await fs.writeFile(join(up, 'chunk-0'), data);
         await expect(processor.finalizeUpload('oth-1')).rejects.toThrow();
-        expect(await inbox()).toHaveLength(2);
+        expect(await inbox()).toHaveLength(3);
       } finally {
         await fs.rm(root, { recursive: true, force: true });
       }
@@ -482,6 +516,12 @@ describe('real inbox', () => {
         await fs.mkdir(join(root, 'tmp', 'uploads', uploadId), {
           recursive: true,
         });
+        // One received chunk, so the run reaches the hash check (P1-A: with
+        // none it would be a missing-chunks answer, which raises no alert).
+        await fs.writeFile(
+          join(root, 'tmp', 'uploads', uploadId, 'chunk-0'),
+          Buffer.from('x')
+        );
         const alerts = new BroadcastBoxAlerts(() => ({
           systemError: async () => {
             throw new Error('SQLITE_FULL');

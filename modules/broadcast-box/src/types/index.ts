@@ -552,6 +552,14 @@ export interface UploadJob {
   completedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
+  /** Finalize lease (P1-A): a `processing` row past this is re-run. */
+  leaseUntil?: Date;
+  /** Which finalize run holds the lease (CAS key for its writes). */
+  leaseOwner?: string;
+  /** Code of the last failure (GET `lastError.code`). */
+  lastErrorCode?: string;
+  /** e.g. `{ recovered: true }` (P1 contract section 2). */
+  metadata?: Record<string, unknown>;
 }
 
 export type UploadStatus =
@@ -699,4 +707,6 @@ export interface CreateUploadRequest {
   fileSize: number;
   fileHash: string;
   mimeType: string;
+  /** The recording was recovered after a device crash (P1-F). */
+  recovered?: boolean;
 }

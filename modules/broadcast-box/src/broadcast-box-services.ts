@@ -278,6 +278,12 @@ export async function registerBroadcastBoxServices(
       );
       await executeMigration(migration006, '006_redact_persisted_stream_keys');
 
+      // Migration 007: resumable uploads, finalize lease (resilience P1-A)
+      await executeMigration(
+        path.join(migrationsDir, '007_upload_resume.sql'),
+        '007_upload_resume'
+      );
+
       logger.info('Broadcast Box database migrations completed');
     }
   } catch (migrationError: any) {
@@ -509,6 +515,25 @@ export async function registerBroadcastBoxServices(
 
     return processor;
   });
+
+  // P1-A: re-run finalizes a crash left `processing` with an expired lease
+  // (shortly after boot, then every minute). Unref'd timers.
+  if (process.env.BROADCAST_BOX_UPLOAD_RECOVERY_ENABLED !== 'false') {
+    try {
+      const processor = container.resolve<UploadProcessor>(
+        'broadcastBoxUploadProcessor'
+      );
+      processor.startRecovery();
+      container.registerInstance('broadcastBoxUploadRecovery', {
+        stop: () => processor.stopRecovery(),
+      });
+    } catch (error) {
+      logger.warn('Failed to start upload finalize recovery', {
+        operation: 'broadcast-box:upload:recovery-start-failed',
+        error,
+      });
+    }
+  }
 
   // Boot + hourly sweep of stale scratch files (failed/abandoned upload dirs,
   // redaction/transcription work dirs a crash left, interrupted storage

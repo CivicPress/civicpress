@@ -1593,7 +1593,10 @@ export class SessionController {
    */
   async linkFileToSession(
     sessionId: string,
-    storageFileId: string
+    storageFileId: string,
+    // P1-F: the upload was flagged `recovered` (finalised after a device
+    // crash) — copied as `recording_recovered: true`.
+    options: { recovered?: boolean } = {}
   ): Promise<void> {
     const session = await this.sessionModel.getById(sessionId);
     if (!session) {
@@ -1637,6 +1640,7 @@ export class SessionController {
         // otherwise a re-recorded session kept serving the OLD recording.
         public_file: null,
         redaction_attempts: 0,
+        ...(options.recovered ? { recording_recovered: true } : {}),
       },
       {
         id: 1, // System user
@@ -1655,6 +1659,7 @@ export class SessionController {
           fileId: storageFileId,
           filePath: `/api/v1/storage/files/${storageFileId}`,
         },
+        ...(options.recovered ? { recording_recovered: true } : {}),
       };
 
       await this.sessionModel.update(sessionId, {

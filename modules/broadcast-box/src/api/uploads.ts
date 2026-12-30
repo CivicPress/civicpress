@@ -18,6 +18,63 @@ import multer from 'multer';
 import type { UploadProcessor } from '../services/upload-processor.js';
 import type { CreateUploadRequest, UploadStatus } from '../types/index.js';
 import type { DeviceAuthenticatedRequest } from '../middleware/device-auth.js';
+import {
+  UploadHttpError,
+  POLL_RETRY_AFTER_SECONDS,
+  retryableUploadError,
+} from '../services/upload-errors.js';
+
+/** True when the request carries `Prefer: respond-async` (RFC 7240). */
+export function prefersAsync(header: string | string[] | undefined): boolean {
+  const raw = Array.isArray(header) ? header.join(',') : (header ?? '');
+  return raw
+    .split(',')
+    .some((p) => p.split(';')[0].trim().toLowerCase() === 'respond-async');
+}
+
+/**
+ * Answer an upload-path error (P1 contract: `{ success:false, error:{
+ * message, code, retryAfter?, ... } }` plus a `Retry-After` header when
+ * retryable). Known failures carry their status; a legacy plain Error is
+ * mapped by its message as before; ENOSPC / transient errno become 507 / 503;
+ * only an unclassified error is 500.
+ */
+function sendUploadError(
+  res: Response,
+  error: unknown,
+  fallbackMessage: string
+): Response {
+  let e: UploadHttpError;
+  if (error instanceof UploadHttpError) {
+    e = error;
+  } else {
+    const message = error instanceof Error ? error.message : fallbackMessage;
+    if (message.startsWith('Forbidden')) {
+      e = new UploadHttpError(403, 'ERR_FORBIDDEN', message);
+    } else if (message.includes('not found')) {
+      e = new UploadHttpError(404, 'ERR_UPLOAD_NOT_FOUND', message);
+    } else {
+      e = retryableUploadError(error);
+    }
+  }
+  if (e.retryAfterSeconds !== undefined) {
+    res.setHeader('Retry-After', String(e.retryAfterSeconds));
+  }
+  return res.status(e.httpStatus).json({
+    success: false,
+    error: {
+      ...e.details,
+      message:
+        e.httpStatus === 500 && !(error instanceof Error)
+          ? fallbackMessage
+          : e.message,
+      code: e.code,
+      ...(e.retryAfterSeconds !== undefined
+        ? { retryAfter: e.retryAfterSeconds }
+        : {}),
+    },
+  });
+}
 
 // Configure multer for chunk uploads
 const upload = multer({
@@ -62,6 +119,10 @@ export function createUploadsRouter(
         .isString()
         .notEmpty()
         .withMessage('MIME type is required'),
+      body('recovered')
+        .optional()
+        .isBoolean({ strict: true })
+        .withMessage('recovered must be a boolean'),
     ],
     async (req: DeviceAuthenticatedRequest, res: Response) => {
       try {
@@ -82,16 +143,19 @@ export function createUploadsRouter(
           fileSize: req.body.fileSize,
           fileHash: req.body.fileHash,
           mimeType: req.body.mimeType,
+          ...(req.body.recovered === true ? { recovered: true } : {}),
         };
 
         // Authorization: the device may only create an upload for a session it
         // owns (enforced inside createUpload via the authenticated device id).
-        const upload = await uploadProcessor.createUpload(
+        // Idempotent per recording (P1 contract section 2): an upload of the
+        // same device/session/hash is returned with 200 instead of a new row.
+        const { upload, created } = await uploadProcessor.createOrResumeUpload(
           request,
           req.device!.deviceId
         );
 
-        res.status(201).json({
+        res.status(created ? 201 : 200).json({
           success: true,
           upload,
           uploadUrl: `/api/v1/broadcast-box/uploads/${upload.id}/chunks`,
@@ -99,23 +163,9 @@ export function createUploadsRouter(
       } catch (error) {
         logger.error('Error creating upload', {
           operation: 'broadcast-box:api:uploads:create',
-          error: error instanceof Error ? error.message : String(error),
+          error,
         });
-
-        const statusCode =
-          error instanceof Error && error.message.startsWith('Forbidden')
-            ? 403
-            : 500;
-
-        res.status(statusCode).json({
-          success: false,
-          error: {
-            message:
-              error instanceof Error
-                ? error.message
-                : 'Failed to create upload',
-          },
-        });
+        sendUploadError(res, error, 'Failed to create upload');
       }
     }
   );
@@ -161,7 +211,7 @@ export function createUploadsRouter(
         const chunk = req.file.buffer;
 
         // Authorization: the device may only upload to its own upload job.
-        await uploadProcessor.processChunk(
+        const result = await uploadProcessor.processChunk(
           req.params.id,
           chunk,
           chunkNumber,
@@ -170,33 +220,18 @@ export function createUploadsRouter(
 
         res.json({
           success: true,
-          message: 'Chunk uploaded successfully',
+          message:
+            result && result.unchanged
+              ? 'Chunk already received'
+              : 'Chunk uploaded successfully',
         });
       } catch (error) {
         logger.error('Error uploading chunk', {
           operation: 'broadcast-box:api:uploads:chunk',
           uploadId: req.params.id,
-          error: error instanceof Error ? error.message : String(error),
+          error,
         });
-
-        const statusCode =
-          error instanceof Error && error.message.startsWith('Forbidden')
-            ? 403
-            : error instanceof Error && error.message.includes('not found')
-              ? 404
-              : error instanceof Error &&
-                  (error.message.includes('already complete') ||
-                    error.message.includes('has failed'))
-                ? 409
-                : 500;
-
-        res.status(statusCode).json({
-          success: false,
-          error: {
-            message:
-              error instanceof Error ? error.message : 'Failed to upload chunk',
-          },
-        });
+        sendUploadError(res, error, 'Failed to upload chunk');
       }
     }
   );
@@ -222,14 +257,29 @@ export function createUploadsRouter(
         }
 
         // Authorization: the device may only finalize its own upload job.
-        const storageLocation = await uploadProcessor.finalizeUpload(
+        // `Prefer: respond-async` (new devices): claim, answer 202 and run in
+        // the background; the device polls GET. Without it: synchronous as
+        // before. Either way a `complete` upload answers 200 + its location.
+        const wantsAsync = prefersAsync(req.headers.prefer);
+        const answer = await uploadProcessor.requestFinalize(
           req.params.id,
-          req.device!.deviceId
+          req.device!.deviceId,
+          { async: wantsAsync }
         );
+
+        if (answer.state === 'processing') {
+          res.setHeader('Retry-After', String(POLL_RETRY_AFTER_SECONDS));
+          res.setHeader('Preference-Applied', 'respond-async');
+          return res.status(202).json({
+            success: true,
+            status: 'processing',
+            pollUrl: `/api/v1/broadcast-box/uploads/${req.params.id}`,
+          });
+        }
 
         res.json({
           success: true,
-          storageLocation,
+          storageLocation: answer.storageLocation,
           message: 'Upload finalized successfully',
         });
       } catch (error) {
@@ -240,26 +290,7 @@ export function createUploadsRouter(
           uploadId: req.params.id,
           error,
         });
-
-        const statusCode =
-          error instanceof Error && error.message.startsWith('Forbidden')
-            ? 403
-            : error instanceof Error && error.message.includes('not found')
-              ? 404
-              : error instanceof Error &&
-                  error.message.includes('not in uploading')
-                ? 409
-                : 500;
-
-        res.status(statusCode).json({
-          success: false,
-          error: {
-            message:
-              error instanceof Error
-                ? error.message
-                : 'Failed to finalize upload',
-          },
-        });
+        sendUploadError(res, error, 'Failed to finalize upload');
       }
     }
   );
@@ -284,7 +315,9 @@ export function createUploadsRouter(
           });
         }
 
-        const upload = await uploadProcessor.getUpload(req.params.id);
+        // With the resume fields (P1 contract section 3): receivedChunks,
+        // totalChunks, storageLocation, lastError.
+        const upload = await uploadProcessor.getUploadView(req.params.id);
 
         if (!upload) {
           return res.status(404).json({

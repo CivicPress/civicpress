@@ -213,12 +213,14 @@ export class BroadcastBoxWorkflowTriggers {
     storageFileId: string;
     deviceId: string;
     uploadId?: string;
+    recovered?: boolean;
   }): Promise<void> {
     // Link file to session record
     try {
       await this.sessionController.linkFileToSession(
         data.sessionId,
-        data.storageFileId
+        data.storageFileId,
+        ...(data.recovered === true ? [{ recovered: true }] : [])
       );
 
       coreInfo('Recording file linked to session record', {

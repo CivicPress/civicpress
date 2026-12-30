@@ -2,11 +2,12 @@
  * Resilience P0-A fault injection, end to end through the REAL storage
  * service (local provider): finalize an upload while the disk fills, at each
  * step, and assert nothing is left behind:
- *  - no `tmp/uploads/<id>/` directory (chunks + combined file),
+ *  - no combined file in `tmp/uploads/<id>/` — only the chunks stay (P1-A,
+ *    D3: a transient failure keeps them so the retry needs no re-send),
  *  - no file under the storage root (no partial under its final name, no
  *    `.part`),
  *  - no storage_files row,
- *  - the upload row is `failed` with the cause in its error.
+ *  - the upload row is back to `uploading` with the cause in its error.
  *
  * ENOSPC is injected into the storage module's own `fs-extra` instance (the
  * one its dist imports), so the failure happens inside the real atomic-write
@@ -150,7 +151,10 @@ describe('finalizeUpload through real storage: nothing leaks on ENOSPC', () => {
   });
 
   async function expectNothingLeft() {
-    await expect(fs.stat(uploadDir)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await fs.readdir(uploadDir)).sort()).toEqual([
+      'chunk-0',
+      'chunk-1',
+    ]);
     expect(await listFiles(storageRoot)).toEqual([]);
     expect(storageDb.files.size).toBe(0);
   }
@@ -203,7 +207,7 @@ describe('finalizeUpload through real storage: nothing leaks on ENOSPC', () => {
     const target = vi.mocked(storageFsExtra.createWriteStream).mock.calls[0][0];
     expect(String(target).endsWith(PART_SUFFIX)).toBe(true);
     await expectNothingLeft();
-    expect(model.rowState.status).toBe('failed');
+    expect(model.rowState.status).toBe('uploading');
     expect(String(model.rowState.error)).toMatch(/ENOSPC/);
   });
 
@@ -216,7 +220,7 @@ describe('finalizeUpload through real storage: nothing leaks on ENOSPC', () => {
       /SQLITE_FULL/
     );
     await expectNothingLeft();
-    expect(model.rowState.status).toBe('failed');
+    expect(model.rowState.status).toBe('uploading');
   });
 
   it("the upload's 'complete' write fails: the stored copy and its row are rolled back", async () => {
@@ -234,6 +238,6 @@ describe('finalizeUpload through real storage: nothing leaks on ENOSPC', () => {
       /disk is full/
     );
     await expectNothingLeft();
-    expect(model.rowState.status).toBe('failed');
+    expect(model.rowState.status).toBe('uploading');
   });
 });
