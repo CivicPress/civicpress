@@ -120,6 +120,48 @@ describe('DeviceCommandService: resume start_session (P2 section 5)', () => {
     }
   });
 
+  it.each([false, true])(
+    'the wire command carries the source_override of the session (resume: %s)',
+    async (resume) => {
+      const { svc, sent } = make();
+      const pending = svc.executeCommand({
+        deviceId: 'dev-1',
+        action: 'start_session',
+        payload: {
+          sessionId: 's',
+          civicpressSessionId: 'r',
+          config: {},
+          source_override: { video: 'cam_b', audio: 'mic_b', other: 'x' },
+          ...(resume ? { resume: true, visibility: 'public' } : {}),
+        },
+        source: { type: 'api' },
+      });
+      await untilSent(sent);
+      expect(sent[0].payload.source_override).toEqual({
+        video: 'cam_b',
+        audio: 'mic_b',
+      });
+      svc.handleAckResponse({
+        type: 'ack',
+        commandId: sent[0].id,
+        success: true,
+      } as any);
+      await pending;
+    }
+  );
+
+  it('a start without a usable source_override sends none', () => {
+    const { svc } = make();
+    for (const source_override of [undefined, {}, { video: 7 }, 'cam_b']) {
+      expect(
+        (svc as any).sanitizeCommandPayload('start_session', {
+          sessionId: 's',
+          source_override,
+        })
+      ).not.toHaveProperty('source_override');
+    }
+  });
+
   it('the wire command and an ack errorCode ERR_NOTHING_TO_RESUME round-trip', async () => {
     const { svc, sent } = make();
     const pending = svc.executeCommand({
