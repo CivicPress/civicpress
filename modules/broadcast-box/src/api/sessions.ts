@@ -19,11 +19,32 @@ interface AuthenticatedRequest extends Request {
 
 import {
   SessionLostOnDeviceError,
+  SourceMissingError,
   VisibilityNotConfirmedError,
+  cleanSourceOverride,
   type SessionController,
 } from '../services/session-controller.js';
 import type { StartSessionRequest, SessionStatus } from '../types/index.js';
 import { requirePermission } from '../middleware/require-permission.js';
+
+/**
+ * 409 body for a start the device refused because the chosen camera or
+ * microphone is not connected: the device's {missing, available}, and the
+ * record a retry with `sourceOverride` starts into.
+ */
+function sourceMissingBody(error: SourceMissingError) {
+  return {
+    success: false,
+    error: {
+      code: error.code,
+      message: error.message,
+      details: error.details,
+      ...(error.civicpressSessionId
+        ? { civicpressSessionId: error.civicpressSessionId }
+        : {}),
+    },
+  };
+}
 
 export function createSessionsRouter(
   sessionController: SessionController,
@@ -51,6 +72,7 @@ export function createSessionsRouter(
       body('metadata.audioSource').optional().isString(),
       body('metadata.quality').optional().isString(),
       body('metadata.pip').optional().isObject(),
+      body('sourceOverride').optional().isObject(),
     ],
     requirePermission('broadcast-box:sessions:create', logger),
     async (req: AuthenticatedRequest, res: Response) => {
@@ -66,10 +88,16 @@ export function createSessionsRouter(
           });
         }
 
+        const { sourceOverride: _ignored, ...metadata } =
+          req.body.metadata || {};
+        const sourceOverride = cleanSourceOverride(req.body.sourceOverride);
         const request: StartSessionRequest = {
           deviceId: req.body.deviceId,
           civicpressSessionId: req.body.civicpressSessionId,
-          metadata: req.body.metadata || {},
+          metadata: {
+            ...metadata,
+            ...(sourceOverride ? { sourceOverride } : {}),
+          },
         };
 
         // An operator records into a record that has no recording yet:
@@ -87,6 +115,9 @@ export function createSessionsRouter(
           operation: 'broadcast-box:api:sessions:start',
           error: error instanceof Error ? error.message : String(error),
         });
+        if (error instanceof SourceMissingError) {
+          return res.status(409).json(sourceMissingBody(error));
+        }
 
         const msg = error instanceof Error ? error.message : '';
         const statusCode = msg.includes('not found')
@@ -128,6 +159,7 @@ export function createSessionsRouter(
       body('deviceId').isUUID().withMessage('Device ID must be a valid UUID'),
       body('title').optional().isString(),
       body('meetingId').optional().isString(),
+      body('sourceOverride').optional().isObject(),
     ],
     requirePermission('broadcast-box:sessions:create', logger),
     async (req: AuthenticatedRequest, res: Response) => {
@@ -144,6 +176,7 @@ export function createSessionsRouter(
           title: req.body.title,
           meetingId: req.body.meetingId,
           user: req.user,
+          sourceOverride: cleanSourceOverride(req.body.sourceOverride),
         });
         res.status(201).json({ success: true, ...result });
       } catch (error) {
@@ -151,6 +184,9 @@ export function createSessionsRouter(
           operation: 'broadcast-box:api:sessions:quick-start',
           error: error instanceof Error ? error.message : String(error),
         });
+        if (error instanceof SourceMissingError) {
+          return res.status(409).json(sourceMissingBody(error));
+        }
         const msg = error instanceof Error ? error.message : '';
         const statusCode =
           msg.includes('not connected') || msg.includes('already recording')

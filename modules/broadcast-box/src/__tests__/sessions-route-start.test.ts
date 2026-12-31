@@ -22,6 +22,7 @@ import type { Server } from 'node:http';
 import express from 'express';
 import { initializeRoleManager } from '@civicpress/core';
 import { createSessionsRouter } from '../api/sessions.js';
+import { SourceMissingError } from '../services/session-controller.js';
 
 const DEVICE = '11111111-2222-4333-8444-555555555555';
 const logger = { info() {}, warn() {}, error() {}, debug() {} } as any;
@@ -99,5 +100,50 @@ describe('POST /sessions (start into an existing record)', () => {
     const body = (await res.json()) as any;
     expect(body.success).toBe(false);
     expect(body.error.message).toBe(message);
+  });
+});
+
+describe('POST /sessions: the chosen camera or microphone is missing', () => {
+  it('answers 409 ERR_SOURCE_MISSING with the device details', async () => {
+    const details = {
+      missing: [{ kind: 'video', role: null, configured: 'razer_kiyo_pro' }],
+      available: {
+        video: [{ identifier: 'usb3_video', name: 'USB3 Video' }],
+        audio: [],
+      },
+    };
+    controller.startSession.mockRejectedValue(
+      new SourceMissingError("Not connected: camera 'razer_kiyo_pro'.", details)
+    );
+
+    const res = await start({ deviceId: DEVICE, civicpressSessionId: 'rec-1' });
+
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body).toEqual({
+      success: false,
+      error: {
+        code: 'ERR_SOURCE_MISSING',
+        message: "Not connected: camera 'razer_kiyo_pro'.",
+        details,
+      },
+    });
+  });
+
+  it('passes a cleaned sourceOverride to the session metadata only', async () => {
+    controller.startSession.mockResolvedValue({
+      id: 's1',
+      status: 'recording',
+    });
+
+    await start({
+      deviceId: DEVICE,
+      civicpressSessionId: 'rec-1',
+      metadata: { sourceOverride: { video: 'smuggled' } },
+      sourceOverride: { video: 'usb3_video', extra: 'x' },
+    });
+
+    const request = controller.startSession.mock.calls[0][0];
+    expect(request.metadata.sourceOverride).toEqual({ video: 'usb3_video' });
   });
 });

@@ -6,6 +6,8 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   SessionController,
   parseSourceFallbacks,
+  SourceMissingError,
+  cleanSourceOverride,
 } from '../services/session-controller.js';
 import type { Logger, RecordManager } from '@civicpress/core';
 import type { DeviceManager } from '../services/device-manager.js';
@@ -855,7 +857,7 @@ describe('SessionController', () => {
         metadata: {},
       });
 
-      // It still records — whether to refuse instead is not decided here.
+      // Firmware from before 2026-12-31 still records from another input.
       expect(result.status).toBe('recording');
       expect(result.metadata.sourceFallbacks).toEqual([
         { kind: 'audio', configured: 'usb_mic', using: 'hdmi_audio' },
@@ -863,6 +865,72 @@ describe('SessionController', () => {
       expect(events.create).toHaveBeenCalledWith(
         expect.objectContaining({ eventType: 'session.source_fallback' })
       );
+    });
+
+    it('a refusal for a missing input throws SourceMissingError with the details', async () => {
+      const details = {
+        missing: [{ kind: 'video', role: null, configured: 'razer_kiyo_pro' }],
+        available: {
+          video: [{ identifier: 'usb3_video', name: 'USB3 Video' }],
+          audio: [],
+        },
+      };
+      const executeCommand = vi.fn().mockResolvedValue({
+        success: false,
+        error: "Not connected: camera 'razer_kiyo_pro'.",
+        errorCode: 'ERR_SOURCE_MISSING',
+        errorDetails: details,
+      });
+      const controller = buildController(executeCommand);
+      primeHappyDevice();
+      const sm = (sessionController as any).sessionModel;
+
+      const err = await controller
+        .startSession({
+          deviceId: 'device-id',
+          civicpressSessionId: 'session-id',
+          metadata: {},
+        })
+        .catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(SourceMissingError);
+      expect((err as SourceMissingError).code).toBe('ERR_SOURCE_MISSING');
+      expect((err as SourceMissingError).details).toEqual(details);
+      expect(sm.update).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          status: 'failed',
+          error: expect.stringContaining('razer_kiyo_pro'),
+        })
+      );
+    });
+
+    it('sends a session-only sourceOverride as source_override', async () => {
+      const executeCommand = vi.fn().mockResolvedValue({ success: true });
+      const controller = buildController(executeCommand);
+      primeHappyDevice();
+      const sm = (sessionController as any).sessionModel;
+      sm.create.mockImplementation(async (x: any) => ({ ...x, id: 'bsid' }));
+
+      await controller.startSession({
+        deviceId: 'device-id',
+        civicpressSessionId: 'session-id',
+        metadata: { sourceOverride: { video: 'usb3_video', audio: 7 as any } },
+      });
+
+      expect(executeCommand.mock.calls[0][0].payload.source_override).toEqual({
+        video: 'usb3_video',
+      });
+    });
+
+    it('cleanSourceOverride keeps only identifier strings', () => {
+      expect(cleanSourceOverride(undefined)).toBeUndefined();
+      expect(cleanSourceOverride({ video: '  ' })).toBeUndefined();
+      expect(cleanSourceOverride({ video: 'a', audio: 'b', x: 'y' })).toEqual({
+        video: 'a',
+        audio: 'b',
+      });
+      expect(cleanSourceOverride({ audio: 'x'.repeat(201) })).toBeUndefined();
     });
 
     it('adds nothing to a session that uses its configured inputs', async () => {
@@ -1783,6 +1851,57 @@ describe('SessionController', () => {
           'device-id',
           { status: 'idle', activeSessionId: undefined }
         );
+      });
+
+      it('fails a session the device could not start at once, with its reason', async () => {
+        const sm = prime();
+        const failedStart = {
+          ...live,
+          metadata: {
+            captureAlerts: [
+              {
+                kind: 'start_failed',
+                part: null,
+                detail: 'refusing to record without audio',
+              },
+            ],
+          },
+        };
+        sm.list.mockResolvedValue([failedStart]);
+        sm.getById.mockResolvedValue(failedStart);
+        const controller = buildController();
+        const result = await controller.reconcileWithDeviceReport(
+          'device-id',
+          { sessionId: null },
+          T0
+        );
+        expect(result.map((x) => x.id)).toEqual(['bsid']);
+        expect(sm.update).toHaveBeenCalledWith(
+          'bsid',
+          expect.objectContaining({
+            status: 'failed',
+            error: expect.stringMatching(
+              /never started.*Device: refusing to record without audio/
+            ),
+          })
+        );
+      });
+
+      it('does not fail a start_failed session the device still reports recording', async () => {
+        const sm = prime();
+        const resumed = {
+          ...live,
+          metadata: { captureAlerts: [{ kind: 'start_failed', part: null }] },
+        };
+        sm.list.mockResolvedValue([resumed]);
+        sm.getById.mockResolvedValue(resumed);
+        const result = await buildController().reconcileWithDeviceReport(
+          'device-id',
+          { sessionId: 'bsid' },
+          T0
+        );
+        expect(result).toEqual([]);
+        expect(sm.update).not.toHaveBeenCalled();
       });
 
       it('does not act inside the grace period, however many reports arrive', async () => {
