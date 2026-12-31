@@ -171,10 +171,7 @@ export class TranscriptionWorker {
     // with no/empty/malformed segments and no all-public attestation is never
     // transcribed whole-file. Hidden windows are skew-padded, so the public
     // ranges handed to the engine shrink at every boundary touching them.
-    const decision = resolveVisibility(session.capture, {
-      leadPadS: this.opts.leadPadS,
-      trailPadS: this.opts.trailPadS,
-    });
+    const decision = this.decide(session);
     if (decision.kind === 'hold') {
       logger.warn('session visibility unknown — holding, not transcribing', {
         id: session.id,
@@ -249,6 +246,39 @@ export class TranscriptionWorker {
       lease?.signal.removeEventListener('abort', onAbort);
       await lease?.defer(0).catch(() => {}); // no-op once settled
     }
+  }
+
+  private decide(session: SessionForTranscription) {
+    return resolveVisibility(session.capture, {
+      leadPadS: this.opts.leadPadS,
+      trailPadS: this.opts.trailPadS,
+    });
+  }
+
+  /**
+   * True when the record still allows exactly what was transcribed: same
+   * recording, same public ranges. A manifest may have declared a closed
+   * part while the engine was running.
+   */
+  private stillAllowed(
+    current: SessionForTranscription,
+    fingerprint: string,
+    language: string
+  ): boolean {
+    if (current.visibility === 'in_camera') return false;
+    const decision = this.decide(current);
+    if (decision.kind !== 'all_public' && decision.kind !== 'partial') {
+      return false;
+    }
+    return (
+      transcriptFingerprint({
+        avFile: current.capture?.av_file,
+        publicRanges:
+          decision.kind === 'all_public' ? null : decision.publicRanges,
+        language,
+        engine: this.opts.engine.name,
+      }) === fingerprint
+    );
   }
 
   /** The claimed part: transcribe (or reuse the checkpoint), then write back. */
@@ -327,6 +357,14 @@ export class TranscriptionWorker {
         await checkpoints?.clear(session.id);
         await lease?.succeed();
         return 'skipped';
+      }
+      if (!this.stillAllowed(current, fingerprint, language)) {
+        logger.warn('public parts changed during transcription — discarded', {
+          id: session.id,
+        });
+        await checkpoints?.clear(session.id);
+        await lease?.defer(0, 'the public parts changed; made again');
+        return 'waiting';
       }
 
       // Draft structured minutes (bb-002): align the transcript to the meeting's

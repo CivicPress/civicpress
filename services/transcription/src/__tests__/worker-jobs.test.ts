@@ -405,6 +405,65 @@ describe('TranscriptionWorker + media jobs (P1-C)', () => {
     }).runOnce();
     expect(eng.transcribe).toHaveBeenCalledTimes(1);
   });
+
+  it('a manual publish never sends a declared closed part to the engine', async () => {
+    const gw = new Gateway([
+      session({
+        duration_s: 100,
+        segments: [
+          { start: 0, end: 40, visibility: 'public' },
+          { start: 40, end: 60, visibility: 'in_camera' },
+          { start: 60, end: 100, visibility: 'public' },
+        ],
+      }),
+    ]);
+    const eng = engine();
+    await new TranscriptionWorker({ records: gw, engine: eng, logger }).runOnce();
+    expect(eng.transcribe).toHaveBeenCalledWith(
+      expect.objectContaining({
+        publicRanges: [
+          { start: 0, end: 37 },
+          { start: 65, end: 100 },
+        ],
+      })
+    );
+  });
+
+  it('discards a transcript when a closed part was declared while it ran', async () => {
+    const gw = new Gateway([session()]);
+    const eng = engine(async () => {
+      gw.sessions = [
+        session({
+          duration_s: 100,
+          segments: [
+            { start: 0, end: 40, visibility: 'public' },
+            { start: 40, end: 100, visibility: 'in_camera' },
+          ],
+        }),
+      ];
+      return TRANSCRIPT;
+    });
+    const jobs = fakeJobs();
+    const checkpoints = new FileTranscriptCheckpointStore(dir);
+    const w = new TranscriptionWorker({
+      records: gw,
+      engine: eng,
+      logger,
+      checkpoints,
+      jobs: () => jobs.port,
+    });
+    await w.runOnce();
+    expect(gw.writes).toBe(0);
+    expect(jobs.calls).toEqual(['defer']);
+    expect(readdirSync(dir)).toEqual([]);
+
+    // The next cycle transcribes only what is public now.
+    await w.runOnce();
+    expect(eng.transcribe).toHaveBeenLastCalledWith(
+      expect.objectContaining({ publicRanges: [{ start: 0, end: 37 }] })
+    );
+    expect(gw.writes).toBe(1);
+  });
 });
 
 describe('FileTranscriptCheckpointStore', () => {

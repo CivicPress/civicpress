@@ -5,6 +5,7 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+  declaresClosedPart,
   mergeRanges,
   padRanges,
   resolveVisibility,
@@ -273,5 +274,124 @@ describe('resolveVisibility — fail-closed matrix', () => {
     expect(d.publicRanges).toEqual([{ start: 0, end: 10 }]);
     // Both the uncovered gap (10–20) and the in_camera window (20–30) are hidden.
     expect(d.hiddenRanges).toEqual([{ start: 10, end: 30 }]);
+  });
+});
+
+describe('resolveVisibility: a manual publish (all_public) and declared closed parts', () => {
+  const PADS = { leadPadS: 3, trailPadS: 5 };
+  const closed = (start: number, end: number) => ({
+    start,
+    end,
+    visibility: 'in_camera' as const,
+  });
+  const open = (start: number, end: number) => ({
+    start,
+    end,
+    visibility: 'public' as const,
+  });
+
+  it('keeps a declared closed part hidden, padding included', () => {
+    expect(
+      resolveVisibility(
+        {
+          all_public: true,
+          duration_s: 100,
+          segments: [open(0, 40), closed(40, 60), open(60, 100)],
+        },
+        PADS
+      )
+    ).toEqual({
+      kind: 'partial',
+      hiddenRanges: [{ start: 37, end: 65 }],
+      publicRanges: [
+        { start: 0, end: 37 },
+        { start: 65, end: 100 },
+      ],
+    });
+  });
+
+  it('vouches for gaps and for the tail, never for the closed part', () => {
+    expect(
+      resolveVisibility(
+        {
+          all_public: true,
+          duration_s: 100,
+          segments: [open(0, 20), closed(40, 60), open(80, 90)],
+        },
+        { ...PADS, mediaDurationS: 130 }
+      )
+    ).toEqual({
+      kind: 'partial',
+      hiddenRanges: [{ start: 37, end: 65 }],
+      publicRanges: [
+        { start: 0, end: 37 },
+        { start: 65, end: 130 },
+      ],
+    });
+  });
+
+  it('is all_public when every declared segment is public', () => {
+    expect(
+      resolveVisibility(
+        { all_public: true, duration_s: 100, segments: [open(10, 40)] },
+        { ...PADS, mediaDurationS: 130 }
+      ).kind
+    ).toBe('all_public');
+  });
+
+  it('a meeting declared closed throughout has nothing public', () => {
+    expect(
+      resolveVisibility(
+        { all_public: true, duration_s: 60, segments: [closed(0, 60)] },
+        { ...PADS, mediaDurationS: 90 }
+      ).kind
+    ).toBe('none_public');
+  });
+
+  it('a recording that ended closed keeps its undeclared tail closed', () => {
+    const d = resolveVisibility(
+      {
+        all_public: true,
+        duration_s: 60,
+        segments: [open(0, 40), closed(40, 60)],
+      },
+      { ...PADS, mediaDurationS: 90 }
+    );
+    expect(d).toMatchObject({ publicRanges: [{ start: 0, end: 37 }] });
+  });
+
+  it('a closed segment wins over an overlapping public one', () => {
+    const d = resolveVisibility(
+      {
+        all_public: true,
+        duration_s: 100,
+        segments: [open(0, 100), closed(40, 60)],
+      },
+      PADS
+    );
+    expect(d).toMatchObject({ hiddenRanges: [{ start: 37, end: 65 }] });
+  });
+
+  it.each([
+    ['bad times', [{ start: 10, end: 5, visibility: 'in_camera' }]],
+    ['a missing time', [{ end: 5, visibility: 'in_camera' }]],
+    ['an unknown label', [{ start: 0, end: 5, visibility: 'confidential' }]],
+    ['no label', [{ start: 0, end: 5 }]],
+    ['a null entry', [null]],
+    ['not a list', { start: 0, end: 5 }],
+  ])('HOLDS on segments with %s', (_what, segments) => {
+    expect(
+      resolveVisibility({ all_public: true, segments: segments as never }).kind
+    ).toBe('hold');
+  });
+
+  it('declaresClosedPart: any label but public', () => {
+    expect(declaresClosedPart(undefined)).toBe(false);
+    expect(declaresClosedPart([])).toBe(false);
+    expect(declaresClosedPart([open(0, 1)])).toBe(false);
+    expect(declaresClosedPart([open(0, 1), closed(1, 2)])).toBe(true);
+    expect(declaresClosedPart([{ start: 0, end: 1, visibility: 'x' }])).toBe(
+      true
+    );
   });
 });

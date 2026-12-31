@@ -15,6 +15,7 @@ export type {
 export {
   DEFAULT_LEAD_PAD_S,
   DEFAULT_TRAIL_PAD_S,
+  declaresClosedPart,
   mergeRanges,
   padRanges,
   resolveVisibility,

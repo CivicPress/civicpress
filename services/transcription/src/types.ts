@@ -42,10 +42,11 @@ export interface SessionCapture {
   /** When the pipeline first held on unknown visibility (Commit G timeout). */
   redaction_pending_since?: string;
   /**
-   * Positive all-public attestation: the device/operator asserts the whole
-   * recording is public. Absent/false + no segments = UNKNOWN → HOLD.
+   * A person vouched for the time nobody declared (manual publish). It never
+   * overrides a declared non-public segment. Absent/false + no segments =
+   * UNKNOWN → HOLD.
    */
-  all_public?: boolean;
+  all_public?: boolean | null;
   duration_s?: number;
   segments?: CaptureSegment[];
 }
