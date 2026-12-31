@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { validateMessage, PROTOCOL_VERSION } from '../index.js';
+import {
+  validateDefinition,
+  validateMessage,
+  PROTOCOL_VERSION,
+} from '../index.js';
 
 const TS = '2026-06-20T19:00:00.000Z';
 
@@ -69,5 +73,96 @@ describe('broadcast-protocol', () => {
   });
   it('rejects a malformed timestamp', () => {
     expect(validateMessage({ type: 'heartbeat', id: '1', timestamp: 'not-a-date' }).valid).toBe(false);
+  });
+});
+
+describe('room screen payloads', () => {
+  const apply = {
+    revision: 12,
+    language: 'fr',
+    settings: {
+      enabled: true,
+      image_fit: 'fill',
+      widgets: {
+        clock: true,
+        status: true,
+        next_meeting: true,
+        title: true,
+        elapsed: true,
+      },
+      ended_text: '',
+      ended_seconds: 60,
+    },
+    image: {
+      sha256: 'a'.repeat(64),
+      size: 123456,
+      content_type: 'image/jpeg',
+    },
+  };
+  const status = {
+    connected: true,
+    resolution: '1920x1080',
+    state: 'waiting',
+    applied_revision: 12,
+    image_sha256: null,
+    error: null,
+  };
+
+  it('accepts display.apply, with and without an image', () => {
+    expect(validateDefinition('displayApplyPayload', apply).errors).toEqual([]);
+    expect(
+      validateDefinition('displayApplyPayload', { ...apply, image: null }).valid
+    ).toBe(true);
+  });
+
+  it.each([
+    ['revision 0', { ...apply, revision: 0 }],
+    ['an unknown language', { ...apply, language: 'de' }],
+    [
+      'an SVG image',
+      { ...apply, image: { ...apply.image, content_type: 'image/svg+xml' } },
+    ],
+    [
+      'a text over 120 characters',
+      { ...apply, settings: { ...apply.settings, ended_text: 'x'.repeat(121) } },
+    ],
+  ])('refuses display.apply with %s', (_what, payload) => {
+    expect(validateDefinition('displayApplyPayload', payload).valid).toBe(
+      false
+    );
+  });
+
+  it('checks the ack, the status and the session title', () => {
+    expect(
+      validateDefinition('displayApplyAckPayload', {
+        applied_revision: 12,
+        image: 'pending',
+      }).valid
+    ).toBe(true);
+    expect(validateDefinition('displayStatus', status).errors).toEqual([]);
+    expect(
+      validateDefinition('displayStatus', { ...status, state: 'closed' }).valid
+    ).toBe(false);
+    expect(
+      validateDefinition('startSessionPayload', { sessionId: 's', title: 'T' })
+        .valid
+    ).toBe(true);
+    expect(
+      validateDefinition('startSessionPayload', {
+        sessionId: 's',
+        title: 'x'.repeat(201),
+      }).valid
+    ).toBe(false);
+  });
+
+  it('leaves the envelope open: a bad display section is still a status', () => {
+    expect(
+      validateMessage({
+        type: 'status',
+        id: '1',
+        timestamp: TS,
+        payload: { display: { state: 'new-state' } },
+      }).valid
+    ).toBe(true);
   });
 });
