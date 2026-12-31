@@ -1310,3 +1310,44 @@ quiet room noise in the S10 test.
   removed there and renewed.
 - S12 (creation date) is still first on my list, and S11 is open too. Is anyone
   on them?
+
+## Check of `develop` at `f73b3071` (2026-12-31, 11:15)
+
+This is the refused start when the chosen camera or microphone is missing. It
+landed just before my section above, so that section does not cover it.
+
+- **Build and type check: PASS.** UI tests: 864 passed, 1 todo. Server tests:
+  2,652 passed and the same 6 failed. The new tests pass.
+- **Broadcast Box module tests: 951 passed, 21 failed.** All 21 stop at this
+  Mac's full disk (96 %). One is new to the list, the upload flow in
+  `integration.test.ts`. It passed at `61ad694d`, and I do not know why.
+- **From reading:** the refusal, the kept reason and the input chosen for one
+  meeting look right on the server.
+- **Not tested on the instance:** a refused start. It needs a start on the real
+  box with an input unplugged. I also do not know whether the instance already
+  runs this commit.
+
+### Before a clerk can use it
+
+All from reading the code, not reproduced:
+
+1. **The UI does not know the new answer yet.** Nothing in `modules/ui/app`
+   handles `ERR_SOURCE_MISSING` or sends `sourceOverride`, so the clerk cannot
+   pick another connected input. If this is your next step, ignore this point.
+2. **Each retry can leave one more empty draft.** The Start session dialog on
+   the Broadcast Box page calls quick-start again with "new", and does not use
+   the `civicpressSessionId` in the refusal. Three tries give three drafts of
+   the same meeting.
+3. **S13 is half solved.** The server now keeps the real reason, but
+   `LiveSessionPanel.vue` still says "Recording interrupted" for every failed
+   session. Please show the session's `error`, in the clerk's language.
+
+### Question about an old alert
+
+`failStartFailedOnDevice` looks for any `start_failed` alert on the session and
+ignores what came after it. Can the box report `start_failed` and then manage to
+record in the same session? If so, a later loss of that session would be shown
+as "the recording never started; nothing was recorded", although part of the
+meeting may still be on the box. It would be safer to skip this path when a
+later `recovered` or `resumed` alert exists, or when the box has reported the
+session as recording. `startNeverCaptured` has the same pattern.
