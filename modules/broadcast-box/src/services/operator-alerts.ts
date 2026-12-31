@@ -140,6 +140,36 @@ export class BroadcastBoxAlerts {
   }
 
   /** Finalize failed: the recording was not stored. */
+  /**
+   * The server refused recording data for lack of disk (P2 follow-up). The
+   * upload is kept and the device retries after Retry-After, so nothing is
+   * lost yet, but nothing will finish until space is freed: say so. One
+   * inbox entry (DISK_LOW_KEY), whatever the number of refused chunks.
+   */
+  diskFull(input: {
+    reason: string;
+    uploadId?: string;
+    sessionId?: string;
+    usedPercent?: number;
+    freeBytes?: number;
+  }): Promise<number | null> {
+    return this.raise({
+      title: 'Server disk is full: recordings cannot be received',
+      body:
+        `CivicPress refused recording data: ${input.reason}. ` +
+        `The device keeps its copy and retries every few minutes; the ` +
+        `upload finishes on its own once space is freed on the server.`,
+      data: {
+        reason: input.reason,
+        uploadId: input.uploadId,
+        sessionId: input.sessionId,
+        usedPercent: input.usedPercent,
+        freeBytes: input.freeBytes,
+      },
+      dedupeKey: DISK_LOW_KEY,
+    });
+  }
+
   finalizeFailed(input: {
     uploadId: string;
     sessionId?: string;

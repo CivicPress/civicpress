@@ -52,6 +52,7 @@ import type {
 } from '../types/index.js';
 import {
   assertDiskAdmission,
+  InsufficientStorageError,
   type AdmissionOptions,
 } from '../utils/disk-admission.js';
 import {
@@ -322,7 +323,8 @@ export class UploadProcessor {
     // recording is linked to its CivicPress session record (capture block).
     private hookSystem?: HookSystem,
     // Optional (P0-E): operator inbox alert when a finalize fails.
-    private alerts?: Pick<BroadcastBoxAlerts, 'finalizeFailed'>,
+    private alerts?: Pick<BroadcastBoxAlerts, 'finalizeFailed'> &
+      Partial<Pick<BroadcastBoxAlerts, 'diskFull'>>,
     private readonly options: UploadProcessorOptions = {}
   ) {
     this.uploadModel = new UploadJobModel(db, logger);
@@ -404,15 +406,47 @@ export class UploadProcessor {
     }
   }
 
-  private admission(
+  private async admission(
     neededBytes: number,
-    dir: string = this.uploadsDir
+    dir: string = this.uploadsDir,
+    context: { uploadId?: string; sessionId?: string } = {}
   ): Promise<unknown> {
-    return assertDiskAdmission(dir, 'upload', {
-      neededBytes,
-      statfs: this.options.statfs,
-      reserveBytes: this.options.diskReserveBytes,
-    });
+    try {
+      return await assertDiskAdmission(dir, 'upload', {
+        neededBytes,
+        statfs: this.options.statfs,
+        reserveBytes: this.options.diskReserveBytes,
+      });
+    } catch (error) {
+      if (error instanceof InsufficientStorageError) {
+        this.reportDiskFull(error, context);
+      }
+      throw error;
+    }
+  }
+
+  /** Last time a disk-full alert was written (one per minute at most). */
+  private diskFullAlertedAt = 0;
+
+  /**
+   * Tell the operator (inbox, deduped) that data was refused for lack of
+   * disk. Never awaited and never throws: the refusal itself must go back to
+   * the device at once.
+   */
+  private reportDiskFull(
+    error: InsufficientStorageError,
+    context: { uploadId?: string; sessionId?: string }
+  ): void {
+    const now = Date.now();
+    if (!this.alerts?.diskFull || now - this.diskFullAlertedAt < 60_000) return;
+    this.diskFullAlertedAt = now;
+    this.alerts
+      .diskFull({
+        reason: error.message,
+        uploadId: context.uploadId,
+        sessionId: context.sessionId,
+      })
+      .catch(() => undefined);
   }
 
   /** The storage service, when it can stage a local upload (P1-B). */
@@ -1106,7 +1140,7 @@ export class UploadProcessor {
 
     try {
       // D3: refuse new upload bytes above the watermark (Retry-After).
-      await this.admission(chunk.length);
+      await this.admission(chunk.length, undefined, { uploadId });
 
       // Update status to uploading if first chunk (CAS: never resurrects a
       // row that moved on meanwhile).
@@ -1711,7 +1745,8 @@ export class UploadProcessor {
       const staging = this.stagingStorage();
       await this.admission(
         upload.fileSize,
-        (staging && this.localStorageRoot()) || this.uploadsDir
+        (staging && this.localStorageRoot()) || this.uploadsDir,
+        { uploadId, sessionId: upload.sessionId }
       );
 
       const inv = await this.inventory(
