@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import { useRecordStatuses } from '~/composables/useRecordStatuses';
 import { useTypedI18n } from '~/composables/useTypedI18n';
+import { useRecordUtils } from '~/composables/useRecordUtils';
 
 const { t, tPlural } = useTypedI18n();
 
@@ -15,6 +16,11 @@ interface Props {
   lastSaved?: Date | null;
   disabled?: boolean;
   allowedTransitions?: string[];
+  /**
+   * The version the public reads, when this draft is a change to a record
+   * that was published (null: never published). See S11.
+   */
+  publishedVersion?: { status: string; updatedAt: string | null } | null;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -24,6 +30,7 @@ const props = withDefaults(defineProps<Props>(), {
   autosaveStatus: 'idle',
   disabled: false,
   allowedTransitions: () => [],
+  publishedVersion: null,
 });
 
 const emit = defineEmits<{
@@ -164,6 +171,35 @@ const isArchived = computed(() => {
   return props.status.toLowerCase() === 'archived';
 });
 
+// S11: a person who saved a change to a published record believed it was
+// published. Saving only writes the draft; say plainly that the public still
+// reads the old version, and put Publish in sight instead of behind the arrow.
+const { formatDate } = useRecordUtils();
+const publicSeesOlderVersion = computed(
+  () =>
+    props.isEditing &&
+    props.isDraft &&
+    !!props.publishedVersion &&
+    isPublicStatus(props.publishedVersion.status.toLowerCase())
+);
+const publishedVersionDate = computed(() =>
+  props.publishedVersion?.updatedAt
+    ? formatDate(props.publishedVersion.updatedAt, {
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : ''
+);
+
+// "Save and Publish" (menu) and "Publish changes" (S11 notice).
+const openSaveAndPublish = () => {
+  publishingInOwnStatus.value = true;
+  selectedPublishStatus.value = offerPublicStatus.value
+    ? publicTargets.value[0]!.value
+    : props.status;
+  showPublishModal.value = true;
+};
+
 // Build dropdown menu items (grouped by sections)
 const dropdownItems = computed(() => {
   const sections: DropdownItem[][] = [];
@@ -175,13 +211,7 @@ const dropdownItems = computed(() => {
     firstSection.push({
       label: t('records.editor.saveAndPublish'),
       icon: 'i-lucide-send',
-      onClick: () => {
-        publishingInOwnStatus.value = true;
-        selectedPublishStatus.value = offerPublicStatus.value
-          ? publicTargets.value[0]!.value
-          : props.status;
-        showPublishModal.value = true;
-      },
+      onClick: openSaveAndPublish,
     });
   }
 
@@ -463,6 +493,35 @@ const formatTime = (date: Date) => {
           />
         </UDropdownMenu>
       </div>
+    </div>
+
+    <!-- S11: the public still reads the published version -->
+    <div
+      v-if="publicSeesOlderVersion"
+      data-testid="public-sees-older-version"
+      role="status"
+      class="flex flex-wrap items-center gap-3 mb-3 px-4 py-2.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 text-sm text-amber-800 dark:text-amber-200"
+    >
+      <UIcon name="i-lucide-eye-off" class="w-4 h-4 flex-shrink-0" />
+      <span class="flex-1 min-w-0">
+        {{
+          publishedVersionDate
+            ? t('records.editor.publicSeesOlderVersion', {
+                date: publishedVersionDate,
+              })
+            : t('records.editor.publicSeesOlderVersionNoDate')
+        }}
+      </span>
+      <UButton
+        data-testid="publish-changes"
+        color="primary"
+        size="xs"
+        icon="i-lucide-send"
+        :disabled="disabled"
+        @click="openSaveAndPublish"
+      >
+        {{ t('records.editor.publishChanges') }}
+      </UButton>
     </div>
 
     <!-- Publish Confirmation Modal -->
