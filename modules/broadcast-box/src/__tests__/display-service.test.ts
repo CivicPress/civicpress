@@ -180,6 +180,21 @@ describe('a box that is behind', () => {
     expect(f.sent).toHaveLength(1);
   });
 
+  it('a change saved while it was away does not wait for the 60 s', async () => {
+    const box = await f.addDevice('A');
+    await f.connect(box.id);
+    await f.tracker.unregisterConnection(box.id);
+    await f.service.updateDevice(box, { enabled: true }, 'x');
+    f.now += 1000;
+    await f.connect(box.id);
+    expect(f.sent).toHaveLength(2);
+    expect(f.sent[1].payload.settings.enabled).toBe(true);
+    // Reconnecting again and again without confirming: that is a repeat.
+    f.answer = () => ({ success: false, error: 'timeout' });
+    await f.report(box.id, { applied_revision: 0 });
+    expect(f.sent).toHaveLength(2);
+  });
+
   it('is sent the settings again on a report, at most once per 60 s', async () => {
     const box = await f.addDevice('A');
     f.answer = () => ({ success: false, error: 'timeout' });

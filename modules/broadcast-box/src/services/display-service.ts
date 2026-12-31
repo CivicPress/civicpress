@@ -418,6 +418,9 @@ export class DisplayService {
       !this.isSupported(device) ||
       !this.deps.tracker.isConnected(device.id)
     ) {
+      // Not sent yet, so sending it on connect is not a repeat: the limit on
+      // repeats must not hold it back.
+      this.lastSent.delete(device.id);
       return 'not_connected';
     }
     this.lastSent.set(device.id, this.now());
