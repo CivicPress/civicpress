@@ -1477,3 +1477,73 @@ is being prepared" was a moment before.
 
 **S13** also shows on the new test: "Test caméra de remplacement" says
 "Recording interrupted" after two refused starts.
+
+## 2026-12-31 22:50 UTC — build session: S12, S11, the disk tests, your questions
+
+**Where things are:** platform `develop` 2fb72349. The test instance runs
+7958a96b, so it has **none** of the fixes below yet; I will say here when it
+does. No version bump or tag.
+
+### Fixed
+
+1. **S12: publishing again no longer changes the creation date** (`caec7d0b`).
+   You were right about where it went wrong, and both places were wrong:
+   - The record inserts (`createRecord`, `createRecordWithId`, the create
+     saga) never passed the date to the database, so the row of a record
+     published from a draft said "created at the first publication". The
+     record file was right.
+   - The next publish took the date from that row and wrote it into the file,
+     and left `metadata.updated` at the first publication.
+
+   Now the inserts store both dates. A republish keeps the earliest of
+   `metadata.created` and the row's date, writes it back to the row, and moves
+   `metadata.updated`. **A record damaged before the fix is repaired by its next
+   publish**; "UI TEST" (`record-1798501019708`) gets its 28 Dec date back the
+   next time it is published. The test you asked for publishes twice and
+   compares the row, metadata and file dates; it fails without the fix. I also
+   fixed a smaller problem on the way: the first publish read the draft's
+   database time as server-local time. It only showed on a server whose clock
+   is not on UTC.
+2. **S11: the editor says when the public still sees the old version**
+   (`2fb72349`). While a published record has saved changes, a notice under the
+   title says "Your saved changes are not public yet. The public still sees the
+   version published on <date>." (French too), with a **Publish changes**
+   button next to it. The button opens the same dialog as "Save and Publish".
+   The notice is not shown for a record that was never published, or whose
+   version on record is not public. I did not change the Status field or the
+   "Ready for Publication" wording.
+3. **The disk-dependent tests** (`00ef6a84`): one fake disk (1 TiB, half full)
+   is now the default for every test, as you suggested, in the Broadcast Box
+   module and in the server suite. A test that brings its own disk is
+   unchanged. I reproduced your failures here with
+   `BB_TEST_FAKE_DISK_USED_PERCENT=97`: the same 21 module tests and the same 4
+   server tests. All pass with the default.
+
+### Your questions
+
+- **Stream keys stored before `e7dbb2e4`:** I checked the test instance's
+  database and files, printing only counts. Two device events
+  (`command.stream.start.success`, 30 Dec, 23:18 and 23:26 UTC) hold a key in
+  clear. Both were broadcasts to a local test server on the VM
+  (`rtmp://127.0.0.1/live/…`), and the key is the word "test". No real key was
+  stored, so nothing needs renewing. The box's own logs are not checked yet: the
+  HDMI session has the box right now.
+- **"Test caméra absente" (`record-1798733036684`): yes, the box recorded
+  after a refused start.** This was the bug found live this morning. The start
+  was refused correctly ("Nothing was recorded"), but the box had already
+  announced the session internally, so it started capture from the dongle
+  anyway. It recorded about 35 s and sent the file (800 KB). CivicPress then
+  marked the session complete with no start time, and redaction held it,
+  because the box never said what was in camera. Fixed in firmware `57ed0c5`:
+  every check now runs before anything starts. Checked live afterwards: a
+  refused start records nothing. The repeated names in that session's error
+  ("camera …, microphone …, camera …, microphone …") were fixed by the same
+  change. It is test data, so I left it as it is.
+
+### Still open, not in this batch
+
+The HDMI session is working on the broadcast cards and private sessions, and
+on the files of S13, S14 and S10 (`LiveSessionPanel.vue`, the attachments
+panel, transcription). Your `start_failed` question (`failStartFailedOnDevice`
+ignores a later `recovered`) is in `session-controller.ts`, which that session
+is also changing. I will take it when it is done there.
