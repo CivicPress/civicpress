@@ -92,12 +92,14 @@ const DEFAULT_PIP_SIZE = 0.25;
  * One camera of a picture-in-picture layout, as the status report names it:
  * a string identifier (older firmware) or `{id, identifier[, name]}` (current
  * firmware, where `id` is the identifier again). Resolved against the cameras
- * the device listed; kept by its identifier when it is not among them. Anything
- * else is no camera (null), never an error.
+ * the device listed; kept by its identifier when it is not among them, with the
+ * name it had while it was connected. Anything else is no camera (null), never
+ * an error.
  */
 function pipSourceFromStatus(
   value: unknown,
-  known: SourceInfo[] | undefined
+  known: SourceInfo[] | undefined,
+  previous: PiPConfiguration | undefined
 ): SourceInfo | null {
   let identifier: string | undefined;
   let name: string | undefined;
@@ -121,6 +123,9 @@ function pipSourceFromStatus(
         (typeof s.name === 'string' && s.name.toLowerCase() === wanted))
   );
   if (match) return match;
+  name ||= [previous?.mainSource, previous?.pipSource].find(
+    (s) => s?.identifier === identifier
+  )?.name;
   return { id: -1, identifier, name: name || identifier, available: true };
 }
 
@@ -132,7 +137,8 @@ function pipSourceFromStatus(
  */
 function pipConfigFromStatus(
   pip: Record<string, unknown>,
-  knownVideoSources: SourceInfo[] | undefined
+  knownVideoSources: SourceInfo[] | undefined,
+  previous: PiPConfiguration | undefined
 ): PiPConfiguration {
   const position = PIP_POSITIONS.find((p) => p === pip.position);
   const size =
@@ -145,8 +151,12 @@ function pipConfigFromStatus(
   return {
     supported: pip.supported !== undefined ? Boolean(pip.supported) : true,
     configured: Boolean(pip.configured ?? pip.enabled ?? false),
-    pipSource: pipSourceFromStatus(pip.pip_source, knownVideoSources),
-    mainSource: pipSourceFromStatus(pip.main_source, knownVideoSources),
+    pipSource: pipSourceFromStatus(pip.pip_source, knownVideoSources, previous),
+    mainSource: pipSourceFromStatus(
+      pip.main_source,
+      knownVideoSources,
+      previous
+    ),
     position: position ?? 'top_right',
     size,
   };
@@ -1238,6 +1248,13 @@ export function createDefaultEventHandlers(
             }
           }
 
+          // Not connected: the name it had while it was, or the operator is
+          // told that "razer_kiyo_pro" is missing.
+          const last = device.activeSources?.[sourceType];
+          if (last?.name && last.identifier === source.identifier) {
+            return { ...source, name: last.name };
+          }
+
           // If we can't enrich, return what we have (at least id and identifier)
           return source;
         };
@@ -1303,7 +1320,8 @@ export function createDefaultEventHandlers(
 
         const pipConfig = pipConfigFromStatus(
           pipPayload,
-          device.capabilities?.videoSourceObjects
+          device.capabilities?.videoSourceObjects,
+          device.pipConfig
         );
 
         // The box repeats its layout in every status report: write it only

@@ -14,6 +14,7 @@ import {
   realCameras,
   refusedRecordOf,
   sourceMissingOf,
+  useSourceReadiness,
   REDACTION_HELD_STATUSES,
   type BroadcastDevice,
   type BroadcastSession,
@@ -215,32 +216,10 @@ const openSources = (d: BroadcastDevice) => {
 };
 
 // --- Is the chosen camera and microphone connected? ---
-// Only this is taken from the answer: right after a save the server still has
-// the sources of the last report (see onSourcesSaved).
-const refreshReadiness = async () => {
-  if (!canViewDevices.value) return;
-  const fresh = await bb
-    .listDevices({ suppressErrorToast: true })
-    .catch(() => []);
-  for (const f of fresh) {
-    const d = devices.value.find((x) => x.id === f.id);
-    if (d) d.sourceReadiness = f.sourceReadiness;
-  }
-};
-// While a warning is on screen, or a meeting is about to start, plugging the
-// device in must show without a click on Refresh.
-let readinessTimer: ReturnType<typeof setInterval> | undefined;
-onMounted(() => {
-  readinessTimer = setInterval(() => {
-    if (
-      startOpen.value ||
-      devices.value.some((d) => d.sourceReadiness?.ready === false)
-    ) {
-      void refreshReadiness();
-    }
-  }, 10_000);
-});
-onUnmounted(() => clearInterval(readinessTimer));
+const refreshReadiness = useSourceReadiness(
+  devices,
+  () => canViewDevices.value
+);
 
 // --- Picture settings of a device's cameras ---
 const pictureOpen = ref(false);
@@ -415,6 +394,8 @@ const startDevice = computed(() =>
 // Why the last try was refused: a camera or microphone, or something else.
 const refusal = ref<SourceMissing | null>(null);
 const startError = ref('');
+// What the last try asked for instead of the saved choice.
+const override = ref<SourceOverride>();
 const clearRefusal = () => {
   refusal.value = null;
   startError.value = '';
@@ -433,7 +414,7 @@ const openStart = async () => {
   refusedDraft.value = undefined;
   clearRefusal();
   startOpen.value = true;
-  void refreshReadiness();
+  if (canViewDevices.value) void refreshReadiness();
   sessionDrafts.value = await bb.listRecordableSessionDrafts();
 };
 
@@ -443,6 +424,7 @@ const submitStart = async (sourceOverride?: SourceOverride) => {
   if (!startDeviceId.value || busySession.value || startBusy.value) return;
   startBusy.value = true;
   startError.value = '';
+  override.value = sourceOverride;
   try {
     let civicpressSessionId: string;
     const draft =
@@ -1486,6 +1468,7 @@ onMounted(refresh);
               :refusal="refusal"
               :device="startDevice"
               :busy="startBusy"
+              :previous="override"
               @start="submitStart"
             />
             <UAlert

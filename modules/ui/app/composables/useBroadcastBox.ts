@@ -1,3 +1,4 @@
+import type { Ref } from 'vue';
 import type { ApiResponse } from '~/utils/api-response';
 
 /**
@@ -894,4 +895,38 @@ export function useBroadcastBox() {
     abandonSession,
     retryUploads,
   };
+}
+
+const READINESS_POLL_MS = 10_000;
+
+/**
+ * Keeps `sourceReadiness` of the listed devices up to date while `active`:
+ * unplugging a camera, or plugging it back, must show without a click on
+ * Refresh. Nothing else is taken from the answer: right after a save the
+ * server still has the sources of the last report. Returns the refresh.
+ */
+export function useSourceReadiness(
+  devices: Ref<BroadcastDevice[]>,
+  active: () => boolean
+): () => Promise<void> {
+  const bb = useBroadcastBox();
+  const refresh = async () => {
+    const fresh = await bb
+      .listDevices({ suppressErrorToast: true })
+      .catch(() => []);
+    for (const f of fresh) {
+      const d = devices.value.find((x) => x.id === f.id);
+      if (d) d.sourceReadiness = f.sourceReadiness;
+    }
+  };
+  let timer: ReturnType<typeof setInterval> | undefined;
+  onMounted(() => {
+    timer = setInterval(() => {
+      if (active() && devices.value.length > 0 && !document.hidden) {
+        void refresh();
+      }
+    }, READINESS_POLL_MS);
+  });
+  onUnmounted(() => clearInterval(timer));
+  return refresh;
 }

@@ -86,7 +86,12 @@ describe('the devices API', () => {
   let tracker: DeviceConnectionTracker;
   let registry: EventHandlerRegistry;
   const executeCommand = vi.fn();
-  const device = { id: ID, deviceUuid: ID, name: 'Box', status: 'active' };
+  const device: any = {
+    id: ID,
+    deviceUuid: ID,
+    name: 'Box',
+    status: 'active',
+  };
   const deviceManager = {
     getDeviceByUuid: vi.fn(async () => device),
     getDevice: vi.fn(async () => device),
@@ -94,6 +99,9 @@ describe('the devices API', () => {
     getEnrollmentCodeStatus: vi.fn(async () => ({ exists: false })),
     activateDevice: vi.fn(),
     updateLastSeen: vi.fn(),
+    updateDevice: vi.fn(async (_id: string, change: object) =>
+      Object.assign(device, change)
+    ),
   } as any;
   const deviceEventModel = { create: vi.fn(async () => undefined) } as any;
 
@@ -195,6 +203,28 @@ describe('the devices API', () => {
     // …nor right after it comes back, before it has reported.
     await tracker.registerConnection(ID, 'client-2', 'cloud');
     expect(await seen()).toBeUndefined();
+  });
+
+  it('keeps the name of a camera that is no longer connected', async () => {
+    const cam = { id: 2, identifier: 'cam_a', name: 'Razer Kiyo Pro' };
+    const other = { id: 0, identifier: 'cam_b', name: 'Webcam' };
+    const sources = (video: object[]) => ({
+      sources: {
+        video,
+        audio: [],
+        active: { video: { id: null, identifier: 'cam_a' }, audio: null },
+        pip: {
+          configured: true,
+          main_source: { id: 'cam_a', identifier: 'cam_a' },
+          pip_source: { id: 'cam_b', identifier: 'cam_b' },
+        },
+      },
+    });
+    await status(sources([cam, other]));
+    await status(sources([cam, other]));
+    for (let i = 0; i < 3; i++) await status(sources([other]));
+    expect(device.activeSources.video.name).toBe('Razer Kiyo Pro');
+    expect(device.pipConfig.mainSource.name).toBe('Razer Kiyo Pro');
   });
 
   const command = (action: string, payload: unknown) =>

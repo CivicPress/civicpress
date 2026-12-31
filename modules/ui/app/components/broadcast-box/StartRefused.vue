@@ -13,6 +13,8 @@ const props = defineProps<{
   refusal: SourceMissing;
   device: BroadcastDevice | null | undefined;
   busy?: boolean;
+  /** The replacements the refused try already used; they still count. */
+  previous?: SourceOverride;
 }>();
 const emit = defineEmits<{ start: [override: SourceOverride] }>();
 const { t } = useI18n();
@@ -88,7 +90,7 @@ watch(
             color="primary"
             :loading="busy"
             data-testid="start-refused-start"
-            @click="emit('start', { ...choice })"
+            @click="emit('start', { ...previous, ...choice })"
           >
             {{ k('start') }}
           </UButton>

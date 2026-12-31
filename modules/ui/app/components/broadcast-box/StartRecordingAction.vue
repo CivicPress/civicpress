@@ -6,6 +6,7 @@
 // start a broadcast session and see the devices to start it on.
 import {
   useBroadcastBox,
+  useSourceReadiness,
   isRecordable,
   sourceMissingOf,
   type BroadcastDevice,
@@ -56,6 +57,7 @@ const shown = computed(
 const open = ref(false);
 const devices = ref<BroadcastDevice[]>([]);
 const deviceId = ref<string | undefined>(undefined);
+useSourceReadiness(devices, () => open.value);
 const busy = ref(false);
 const deviceOptions = computed(() =>
   devices.value.map((d) => ({ label: d.name, value: d.id }))
@@ -67,6 +69,8 @@ const device = computed(() =>
 // Why the last try was refused: a camera or microphone, or something else.
 const refusal = ref<SourceMissing | null>(null);
 const startError = ref('');
+// What the last try asked for instead of the saved choice.
+const override = ref<SourceOverride>();
 const clearRefusal = () => {
   refusal.value = null;
   startError.value = '';
@@ -91,6 +95,7 @@ const submit = async (sourceOverride?: SourceOverride) => {
   if (!deviceId.value || busy.value) return;
   busy.value = true;
   startError.value = '';
+  override.value = sourceOverride;
   try {
     await bb.startSessionOnRecord({
       deviceId: deviceId.value,
@@ -181,6 +186,7 @@ onMounted(async () => {
           :refusal="refusal"
           :device="device"
           :busy="busy"
+          :previous="override"
           @start="submit"
         />
         <UAlert

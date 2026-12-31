@@ -209,10 +209,14 @@ describe('a missing camera or microphone, before the meeting', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(w.find(id('missing-sources')).exists()).toBe(false);
 
-    // Nothing to wait for any more: no more asking. Nor after leaving.
-    const calls = civicApiMock.mock.calls.length;
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(civicApiMock.mock.calls.length).toBe(calls);
+    // Lost again, with an answer in between that knows nothing (the box was
+    // reconnecting): said again.
+    readiness = undefined;
+    await vi.advanceTimersByTimeAsync(10_000);
+    readiness = notReady([missingCamera]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(w.find(id('missing-sources')).exists()).toBe(true);
+
     w.unmount();
   });
 });
@@ -251,6 +255,24 @@ describe('a start refused for a missing source', () => {
     expect(starts()[0]![1].body.sourceOverride).toBeUndefined();
     expect(starts()[1]![1].body.sourceOverride).toEqual({ video: 'cam_c' });
     expect(navigateTo).toHaveBeenCalledWith('/records/session/rec-1');
+  });
+
+  it('keeps the camera already chosen when the microphone is refused next', async () => {
+    const mic = { kind: 'audio', role: null, configured: 'mic_a' };
+    refusals = [
+      refusal([missingCamera], [cams[1]]),
+      refusal([mic], [cams[1]], [{ identifier: 'mic_2', name: 'Mic' }]),
+    ];
+    const w = await mountPage();
+    await openStart(w);
+    await submit(w);
+    await submit(w, 'start-refused-start');
+    await submit(w, 'start-refused-start');
+    expect(starts().map((c) => c[1].body.sourceOverride)).toEqual([
+      undefined,
+      { video: 'cam_b' },
+      { video: 'cam_b', audio: 'mic_2' },
+    ]);
   });
 
   it('tries again into the draft the refused start made, never a second one', async () => {
@@ -339,6 +361,22 @@ describe('a start refused for a missing source', () => {
     await submit(w);
     await openStart(w);
     expect(w.find(id('start-refused')).exists()).toBe(false);
+  });
+
+  it("clears the warning on a record's own page once it is plugged in", async () => {
+    vi.useFakeTimers();
+    readiness = { ready: false, checkedAt: '', missing: [missingCamera] };
+    const w = mount(StartRecordingAction, {
+      props: { record: { id: 'rec-9', type: 'session', status: 'draft' } },
+      global: { stubs },
+    });
+    await flushPromises();
+    await submit(w, 'start-recording-open');
+    expect(w.find(id('missing-sources')).exists()).toBe(true);
+    readiness = { ready: true, checkedAt: '', missing: [] };
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(w.find(id('missing-sources')).exists()).toBe(false);
+    w.unmount();
   });
 
   it("works the same on a session record's own page", async () => {
