@@ -300,10 +300,11 @@ const cameraLabel = computed(
   <UModal v-model:open="open" :title="k('title')" :description="device?.name">
     <template #body>
       <div class="space-y-4" data-testid="picture-settings">
-        <!-- Stays in view while the settings scroll under it. -->
+        <!-- Stays in view while the settings scroll under it. The negative top
+             is the padding of the dialog: else they show above the picture. -->
         <div
           v-if="camera && previewState !== 'unsupported'"
-          class="sticky top-0 z-10 flex aspect-video max-h-[40vh] w-full items-center justify-center overflow-hidden rounded-md bg-black"
+          class="sticky -top-4 z-10 flex aspect-video max-h-[40vh] w-full items-center justify-center overflow-hidden rounded-md bg-black sm:-top-6"
           data-testid="picture-preview"
         >
           <img

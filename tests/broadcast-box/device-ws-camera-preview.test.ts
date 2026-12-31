@@ -192,7 +192,7 @@ describe('camera preview: a simulated box (real realtime + mounted module)', () 
     const commands: any[] = [];
     let seq = 0;
     const box = {
-      answer: (): object => ({
+      answer: (): object | Promise<object> => ({
         success: true,
         payload: {
           camera: 'cam_a',
@@ -203,12 +203,11 @@ describe('camera preview: a simulated box (real realtime + mounted module)', () 
         },
       }),
     };
-    const sock = await connect(token, (m) => {
+    const sock = await connect(token, async (m) => {
       if (m.type !== 'command') return;
       commands.push(m);
-      sock.send(
-        JSON.stringify({ type: 'ack', commandId: m.id, ...box.answer() })
-      );
+      const answer = await box.answer();
+      sock.send(JSON.stringify({ type: 'ack', commandId: m.id, ...answer }));
     });
     const observed: any[] = [];
     await connect(session.token, (m) => observed.push(m));
@@ -265,7 +264,11 @@ describe('camera preview: a simulated box (real realtime + mounted module)', () 
     );
     // An answer after the command was given up is nobody's either.
     t.sock.send(
-      JSON.stringify({ type: 'ack', commandId: 'late', ...t.box.answer() })
+      JSON.stringify({
+        type: 'ack',
+        commandId: 'late',
+        ...(await t.box.answer()),
+      })
     );
 
     // Another ack does reach the observer, after all of the above.
@@ -332,6 +335,28 @@ describe('camera preview: a simulated box (real realtime + mounted module)', () 
     },
     40000
   );
+
+  it('shows no picture when a session started while it was on its way', async () => {
+    const t = await mount();
+    const picture = await t.box.answer();
+    let send!: (answer: object) => void;
+    t.box.answer = () => new Promise<object>((resolve) => (send = resolve));
+    const pending = t.frame();
+    await vi.waitFor(() => expect(t.commands).toHaveLength(1));
+    await t.sessions.create({
+      id: 'b-1',
+      deviceId: t.device.id,
+      civicpressSessionId: 'r-1',
+      status: 'recording',
+      metadata: {},
+    });
+    send(picture);
+    const res = await pending;
+    expect(res.status).toBe(409);
+    const body = await res.text();
+    expect(body).toContain('ERR_PREVIEW_UNAVAILABLE');
+    expect(body).not.toContain(JPEG);
+  }, 40000);
 
   it("passes on the box's refusal, without a row for each try", async () => {
     const t = await mount();

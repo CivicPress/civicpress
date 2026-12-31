@@ -474,6 +474,14 @@ describe('the picture in the dialog', () => {
     expect(image(w).attributes('src')).toBe('data:image/jpeg;base64,pic3');
   });
 
+  it('sticks to the edge of the dialog, over its padding', async () => {
+    const w = await open();
+    // The padding of the UModal body is p-4 sm:p-6.
+    expect(w.find(field('preview')).classes()).toEqual(
+      expect.arrayContaining(['sticky', '-top-4', 'sm:-top-6'])
+    );
+  });
+
   it('goes on when the same picture comes twice', async () => {
     frame = () => 'same';
     const w = await open();

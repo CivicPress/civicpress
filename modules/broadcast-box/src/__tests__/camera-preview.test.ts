@@ -12,7 +12,8 @@ import { carriesPicture } from '../utils/camera-preview.js';
 const logger = { info() {}, warn() {}, error() {}, debug() {} } as any;
 
 function make(list: () => Promise<any[]> = async () => []) {
-  const sendToDevice = vi.fn(() => true);
+  const sendToDevice = vi.fn((_command: any) => true);
+  const create = vi.fn(async (_event: any): Promise<any> => undefined);
   const device = { id: 'dev-1', deviceUuid: 'uuid-1' };
   const service = new DeviceCommandService(
     {
@@ -23,7 +24,7 @@ function make(list: () => Promise<any[]> = async () => []) {
       }),
     } as any,
     { isConnected: () => true, getCurrentClientId: () => 'c-1' } as any,
-    { create: vi.fn(async () => undefined) } as any,
+    { create } as any,
     { getDeviceByUuid: async () => device } as any,
     logger,
     { resolve: () => ({ getRoom: () => ({ sendToDevice }) }) } as any,
@@ -36,7 +37,7 @@ function make(list: () => Promise<any[]> = async () => []) {
       payload: { camera: 'cam_a' },
       source: { type: 'user', userId: 7 },
     });
-  return { frame, sendToDevice };
+  return { service, frame, sendToDevice, create };
 }
 
 afterEach(() => {
@@ -61,6 +62,23 @@ describe('camera preview commands', () => {
     });
     expect((await frame()).success).toBe(false);
     expect(sendToDevice).not.toHaveBeenCalled();
+  });
+
+  it('tries again to log who watches when that failed', async () => {
+    const { service, frame, sendToDevice, create } = make();
+    sendToDevice.mockImplementation(({ id }) => {
+      queueMicrotask(() =>
+        service.handleAckResponse({ commandId: id, success: true } as any)
+      );
+      return true;
+    });
+    create.mockRejectedValueOnce(new Error('SQLITE_BUSY'));
+    for (let i = 0; i < 4; i++) expect((await frame()).success).toBe(true);
+    // The one that failed and the one that worked; none for the frames after.
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(create.mock.lastCall?.[0]).toMatchObject({
+      eventType: 'camera.preview.started',
+    });
   });
 
   it.each([

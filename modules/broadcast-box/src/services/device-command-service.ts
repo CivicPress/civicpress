@@ -348,6 +348,11 @@ export class DeviceCommandService {
         this.connectionTracker.getCurrentClientId?.(deviceDatabaseId)
       );
 
+      // A session may have started while the picture was on its way.
+      if (request.action === 'camera.preview.frame') {
+        await this.refusePreviewDuringSession(deviceDatabaseId);
+      }
+
       // Log successful response (using database ID for logging)
       if (!quiet) {
         await this.logCommand(
@@ -768,6 +773,8 @@ export class DeviceCommandService {
         eventData: { camera, source, timestamp: new Date(now).toISOString() },
       });
     } catch (error) {
+      // Not logged yet: the next frame tries again.
+      this.watching.delete(key);
       coreWarn('Failed to log the start of a camera preview', {
         operation: 'broadcast-box:command:log-failed',
         deviceId,
