@@ -143,6 +143,17 @@ export function parseSourceFallbacks(ackPayload: unknown): SourceFallback[] {
  * device finishes and hashes the file before it queues the upload.
  */
 export const UPLOAD_MISSING_GRACE_MS = 60_000;
+/** Error stored on a session whose capture never started on the device. */
+export const NEVER_STARTED_ON_DEVICE =
+  'The recording never started on the device (camera or microphone ' +
+  'could not be opened); nothing was recorded.';
+
+/** The device reported `start_failed` for this session (P2 follow-up). */
+function startNeverCaptured(session: BroadcastSession): boolean {
+  return (session.metadata?.captureAlerts ?? []).some(
+    (a) => a?.kind === 'start_failed'
+  );
+}
 
 /**
  * Stop reconciliation (P0 contract section 7). Only for devices that
@@ -2298,7 +2309,13 @@ export class SessionController {
         }
         continue;
       }
-      if (flagged) continue;
+      if (flagged) {
+        // Flagged earlier; the device also said it never started: done.
+        if (startNeverCaptured(session)) {
+          await this.failNeverStarted(session);
+        }
+        continue;
+      }
       if (await this.hasStoredRecording(session.id)) continue; // P1-G
       const firstSeen = this.uploadAbsentSince.get(session.id);
       if (firstSeen === undefined) {
@@ -2308,6 +2325,12 @@ export class SessionController {
       if (now - firstSeen < UPLOAD_MISSING_GRACE_MS) continue;
 
       this.uploadAbsentSince.delete(session.id);
+      if (startNeverCaptured(session)) {
+        // Nothing is coming AND the device reported the capture never
+        // started: say so (failed) instead of "finishing" for ever.
+        await this.failNeverStarted(session);
+        continue;
+      }
       await this.sessionModel.update(session.id, {
         metadata: {
           ...session.metadata,
@@ -2388,6 +2411,40 @@ export class SessionController {
       sessionId: session.id,
       recorded,
       deviceReports: reported,
+    });
+  }
+
+  /**
+   * A stopped session whose capture never started on the device (it sent
+   * `capture.alert start_failed`) and that has nothing left to send: failed,
+   * with the reason. The operator already got the "could not start" alert.
+   * A late upload is still accepted (handleSessionComplete ignores status).
+   */
+  private async failNeverStarted(session: BroadcastSession): Promise<void> {
+    const failed = await withSessionLock(session.id, async () => {
+      const fresh = await this.sessionModel.getById(session.id);
+      if (!fresh || fresh.status !== 'stopping') return false;
+      if (await this.hasStoredRecording(fresh.id)) return false;
+      // Not handleSessionFailed: that also marks the device idle, and the
+      // device may already be recording the next session.
+      const { uploadMissing: _cleared, ...metadata } = fresh.metadata ?? {};
+      await this.sessionModel.update(fresh.id, {
+        status: 'failed',
+        error: NEVER_STARTED_ON_DEVICE,
+        metadata,
+      });
+      return true;
+    });
+    if (!failed) return;
+    await this.deviceEventModel.create({
+      id: uuidv4(),
+      deviceId: session.deviceId,
+      eventType: 'session.never_started',
+      eventData: { sessionId: session.id },
+    });
+    coreWarn('Stopped session: the device never started capturing it', {
+      operation: 'broadcast-box:session:never-started',
+      sessionId: session.id,
     });
   }
 
