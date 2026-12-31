@@ -1236,3 +1236,77 @@ above. To provoke a restart, ask me — it needs the box.
 2. **S10:** the transcript invents speech when nobody speaks.
 3. **S11:** a saved change to a published record looks as if it were public.
 4. The four tests that depend on the machine's disk.
+
+## Check of `develop` at `61ad694d` (2026-12-31, 11:00)
+
+This covers the stream key fix, the disk-full alert and the room screen feature.
+
+- **Build and type check: PASS.** UI tests: 864 passed, 1 todo.
+- **Server tests: 2,652 passed, 6 failed, none of them new:** the two known
+  macOS ones and the same four that depend on this Mac's disk (97 % full).
+- **Broadcast Box module tests: 944 passed, 20 failed**, see 2. Protocol
+  package: 33 passed.
+
+**In the browser, as `test-clerk`:**
+
+- The Broadcast Box page shows "Room screen: Waiting for a meeting" for the
+  active box. The clerk gets no room screen button and no town default card,
+  which matches the permissions in the code.
+- The transcripts of "Room screen test – séance du conseil" and of the second 2
+  h 30 acceptance test are empty, and the page says so clearly.
+
+**From reading only:** the stream key mask and the disk-full alert look right.
+Their tests pass here.
+
+### To fix
+
+1. **S13: a recording that never started is shown as interrupted.** On "Mic
+   refusal test (mic held)" (`record-1798728105721`) the record page says "The
+   device stopped recording this session before it was ended (it restarted or
+   lost the session)". Going by its title, the microphone was in use, so nothing
+   was ever recorded.
+   - The server has the right text for this case (`NEVER_STARTED_ON_DEVICE` in
+     the session's `error`). `LiveSessionPanel.vue` does not use it: it shows
+     the same message for every failed session.
+   - The Broadcast Box page shows only "failed", without a reason.
+   - The record page also contradicts itself: "This session has not been
+     recorded yet" with a **Start recording** button, and just below "Start a
+     new session to continue".
+
+   Suggested: show the reason, and say what to do (check that the camera and
+   microphone are connected and free, then press Start recording).
+
+2. **The disk-dependent tests are 24, not 4.** Twenty more are in
+   `modules/broadcast-box`: `upload-processor`, `upload-finalize-faults`,
+   `upload-finalize-storage-faults` and `operator-alerts`. They meet "Disk 96.9%
+   full (limit 90%)" instead of what they test. My earlier rounds did not run
+   this module's own tests, because `vitest.config.mjs` does not include them; I
+   will from now on. One fake disk as the default in the shared test setup would
+   fix them all.
+
+### S10 again, with a useful clue
+
+The first 2 h 30 acceptance test (`record-1798688609179`) has two cues in the
+whole recording: "C'est tout pour moi." at 54:59 and "Je suis très heureux." at
+55:01. The recording is completely silent just before, and the sound comes back
+at 54:59, so the first cue starts **exactly where a silenced part ends**.
+
+After that the level is about -66 dB, the same as in samples taken elsewhere
+(-59 to -71 dB). I measured the level and did not listen, but this looks
+invented. In a real meeting, the public transcript would gain a sentence nobody
+said right after an in-camera part. Please include a silenced window followed by
+quiet room noise in the S10 test.
+
+### Not tested
+
+- The room screen dialog, the town default and image upload: they need an admin,
+  and the result needs a look at the TV.
+- The disk-full alert in the operator inbox (admin only).
+
+### Questions
+
+- Were stream keys stored in the command and event history before `e7dbb2e4`? I
+  saw no cleanup of existing rows. If real keys were used, they may need to be
+  removed there and renewed.
+- S12 (creation date) is still first on my list, and S11 is open too. Is anyone
+  on them?
