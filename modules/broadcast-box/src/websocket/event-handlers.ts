@@ -21,6 +21,7 @@ import {
   parseProtocolFlags,
   type RecordingStatusService,
 } from '../services/recording-status.js';
+import { parseSourceReadiness } from '../services/source-readiness.js';
 import { v4 as uuidv4 } from 'uuid';
 
 export interface EventHandlerContext {
@@ -1126,8 +1127,10 @@ export function createDefaultEventHandlers(
       });
     }
 
-    // Extract and store extended status sections (storage, upload, connection, streaming)
-    const extendedSections: Record<string, Record<string, unknown>> = {};
+    // Extract and store extended status sections (storage, upload, connection, streaming, source readiness)
+    const extendedSections: Parameters<
+      DeviceConnectionTracker['updateExtendedStatus']
+    >[1] = {};
     if (payload.storage && typeof payload.storage === 'object') {
       extendedSections.storage = payload.storage;
     }
@@ -1139,6 +1142,13 @@ export function createDefaultEventHandlers(
     }
     if (payload.streaming && typeof payload.streaming === 'object') {
       extendedSections.streaming = payload.streaming;
+    }
+    if (payload.sources && typeof payload.sources === 'object') {
+      // A report without readiness (the box could not list its devices) also
+      // ends the previous one: it is no longer known to be true.
+      extendedSections.sourceReadiness = parseSourceReadiness(
+        payload.sources.readiness
+      );
     }
     if (Object.keys(extendedSections).length > 0) {
       context.connectionTracker.updateExtendedStatus(

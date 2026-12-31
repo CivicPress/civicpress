@@ -9,6 +9,7 @@ import { coreInfo, coreWarn } from '@civicpress/core';
 import type { DeviceManager } from './device-manager.js';
 import type { DeviceEventModel } from '../models/device-event.js';
 import type { DeviceDisplayStatus } from './display-settings.js';
+import type { SourceReadiness } from './source-readiness.js';
 import { v4 as uuidv4 } from 'uuid';
 
 export type ConnectionHealthState = 'online' | 'degraded' | 'offline';
@@ -32,6 +33,8 @@ export interface DeviceConnectionState {
   upload?: Record<string, unknown>;
   connectionInfo?: Record<string, unknown>;
   streaming?: Record<string, unknown>;
+  /** Whether the chosen camera/microphone is connected; null = not known. */
+  sourceReadiness?: SourceReadiness | null;
   /**
    * Capability flags the device advertised on THIS connection (P0 contract
    * section 1). `undefined`: nothing heard yet on this connection. `null`:
@@ -507,7 +510,8 @@ export class DeviceConnectionTracker {
   }
 
   /**
-   * Update extended status sections (storage, upload, connection info, streaming).
+   * Update extended status sections (storage, upload, connection info, streaming,
+   * source readiness).
    */
   updateExtendedStatus(
     deviceId: string,
@@ -516,6 +520,7 @@ export class DeviceConnectionTracker {
       upload?: Record<string, unknown>;
       connectionInfo?: Record<string, unknown>;
       streaming?: Record<string, unknown>;
+      sourceReadiness?: SourceReadiness | null;
     }
   ): void {
     const connection = this.connections.get(deviceId);
@@ -526,6 +531,8 @@ export class DeviceConnectionTracker {
       connection.connectionInfo = sections.connectionInfo;
     if (sections.streaming !== undefined)
       connection.streaming = sections.streaming;
+    if (sections.sourceReadiness !== undefined)
+      connection.sourceReadiness = sections.sourceReadiness;
     this.connections.set(deviceId, connection);
   }
 

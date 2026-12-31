@@ -126,11 +126,11 @@ export interface CommandResponse {
 /**
  * Default command timeout (5 seconds)
  * Preview commands need more time for WebRTC offer creation (20 seconds)
- * Source commands can take longer on some devices (re-enumeration, driver latency)
+ * Source and camera commands can take longer on some devices (re-enumeration, driver latency)
  */
 const DEFAULT_COMMAND_TIMEOUT = 5000;
 const PREVIEW_COMMAND_TIMEOUT = 20000; // 20 seconds for preview.start/stop (WebRTC setup + network latency)
-const SOURCE_COMMAND_TIMEOUT = 15000; // 15 seconds for sources.set / switch_source (device re-enumeration)
+const SOURCE_COMMAND_TIMEOUT = 15000; // 15 seconds for sources.set / switch_source / camera.controls.* (device re-enumeration)
 
 /**
  * Device Command Service
@@ -286,7 +286,9 @@ export class DeviceCommandService {
       const isPreviewCommand =
         request.action === 'preview.start' || request.action === 'preview.stop';
       const isSourceCommand =
-        request.action === 'sources.set' || request.action === 'switch_source';
+        request.action === 'sources.set' ||
+        request.action === 'switch_source' ||
+        request.action.startsWith('camera.controls.');
       const commandTimeout =
         request.timeout ||
         (isPreviewCommand
