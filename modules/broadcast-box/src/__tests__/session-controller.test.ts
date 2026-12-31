@@ -1911,6 +1911,70 @@ describe('SessionController', () => {
         expect(sm.update).not.toHaveBeenCalled();
       });
 
+      describe('the device said the capture never started (start_failed)', () => {
+        const neverStarted = (extra: any = {}) =>
+          stopped({
+            captureAlerts: [{ kind: 'start_failed', part: null }],
+            ...extra,
+          });
+        const primeNever = (session: any) => {
+          const sm = primeStopped(session);
+          sm.getById.mockResolvedValue(session);
+          return sm;
+        };
+
+        it('is failed (not left "finishing") once nothing came past the grace', async () => {
+          const session = neverStarted({ quality: 'high' });
+          const sm = primeNever(session);
+          const events = (sessionController as any).deviceEventModel;
+          events.create.mockClear();
+          const controller = buildController();
+          const tracker = (controller as any).connectionTracker;
+          const spy = vi.spyOn(tracker, 'updateDeviceState');
+          await report(controller, idle, T0);
+          await report(controller, idle, T0 + 60_000);
+
+          expect(sm.update).toHaveBeenCalledTimes(1);
+          const [id, patch] = sm.update.mock.calls[0];
+          expect(id).toBe('bsid');
+          expect(patch.status).toBe('failed');
+          expect(patch.error).toMatch(/never started/);
+          expect(patch.metadata.uploadMissing).toBeUndefined();
+          expect(events.create).toHaveBeenCalledWith(
+            expect.objectContaining({ eventType: 'session.never_started' })
+          );
+          // The device may be recording the next session: not touched.
+          expect(spy).not.toHaveBeenCalled();
+        });
+
+        it('an already-flagged one is failed on the next report', async () => {
+          const session = neverStarted({ uploadMissing: { since: 'x' } });
+          const sm = primeNever(session);
+          const controller = buildController();
+          await report(controller, idle, T0);
+          expect(sm.update).toHaveBeenCalledTimes(1);
+          expect(sm.update.mock.calls[0][1].status).toBe('failed');
+        });
+
+        it('is left alone while an upload is on its way', async () => {
+          const sm = primeNever(neverStarted());
+          const controller = buildController();
+          for (const t of [T0, T0 + 60_000, T0 + 600_000]) {
+            await report(controller, { sessionId: null, uploadsPending: 1 }, t);
+          }
+          expect(sm.update).not.toHaveBeenCalled();
+        });
+
+        it('is not failed if it is no longer stopping when re-read', async () => {
+          const session = neverStarted({ uploadMissing: { since: 'x' } });
+          const sm = primeNever(session);
+          sm.getById.mockResolvedValue({ ...session, status: 'complete' });
+          const controller = buildController();
+          await report(controller, idle, T0);
+          expect(sm.update).not.toHaveBeenCalled();
+        });
+      });
+
       it('loses the flag if the device starts sending after all', async () => {
         const sm = primeStopped(
           stopped({ quality: 'high', uploadMissing: { since: 'x' } })
