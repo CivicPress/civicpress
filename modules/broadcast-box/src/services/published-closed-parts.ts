@@ -15,12 +15,17 @@
  *    through the normal path.
  *
  * The private original is never touched. A recording without a declared
- * closed part is never touched either. Withdrawing clears `all_public`, so a
- * second pass finds nothing to do.
+ * closed part is never touched either. Withdrawing clears `all_public` and
+ * `published_by_hand_at`, so a second pass finds nothing to do.
  */
 
 import { coreInfo, coreWarn } from '@civicpress/core';
-import { declaresClosedPart, type CaptureSegment } from '@civicpress/transcription';
+import {
+  declaresClosedPart,
+  DEFAULT_LEAD_PAD_S,
+  DEFAULT_TRAIL_PAD_S,
+  type CaptureSegment,
+} from '@civicpress/transcription';
 import type { BroadcastBoxAlerts } from './operator-alerts.js';
 import {
   CLOSED_PARTS_RULE,
@@ -37,9 +42,75 @@ export const CLOSED_PARTS_SWEEP_RETRY_MS = 60_000;
 const isObj = (v: unknown): v is Obj =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/**
+ * May what is public have been made under a manual publish? `all_public` says
+ * whether one counts NOW (a Retry clears it); `published_by_hand_at` stays
+ * until what it made has been withdrawn.
+ */
+export function publishedByHand(capture: Obj): boolean {
+  return capture.all_public === true || !!capture.published_by_hand_at;
+}
+
 /** A manual publish of a recording with a declared closed part. */
 export function publishedOverClosedPart(capture: Obj): boolean {
-  return capture.all_public === true && declaresClosedPart(capture.segments);
+  return publishedByHand(capture) && declaresClosedPart(capture.segments);
+}
+
+/** Does this line of a transcript fall in a declared closed segment? */
+function touchesClosed(
+  line: { start?: number; end?: number } | null | undefined,
+  segments: unknown,
+  leadS = 0,
+  trailS = 0
+): boolean {
+  if (!Array.isArray(segments)) return false;
+  return (segments as CaptureSegment[]).some(
+    (s) =>
+      s?.visibility !== 'public' &&
+      // Written so that a time that is not a number counts as touching.
+      !(line?.end! <= s?.start - leadS || line?.start! >= s?.end + trailS)
+  );
+}
+
+/**
+ * Topics without the generated descriptions that hold text from a closed
+ * part: a description that is still, word for word, a run of transcript lines
+ * is transcript. One a clerk wrote or changed is left as it is.
+ */
+function withoutClosedText(
+  topics: unknown[],
+  lines: unknown,
+  segments: unknown
+): unknown[] {
+  if (!Array.isArray(lines)) return topics;
+  const said = lines
+    .map((line) => ({
+      text: typeof line?.text === 'string' ? line.text.trim() : '',
+      closed: touchesClosed(
+        line,
+        segments,
+        DEFAULT_LEAD_PAD_S,
+        DEFAULT_TRAIL_PAD_S
+      ),
+    }))
+    .filter((line) => line.text);
+  const holdsClosedText = (description: string): boolean =>
+    said.some((first, i) => {
+      if (!description.startsWith(first.text)) return false;
+      let text = '';
+      let closed = false;
+      for (let j = i; j < said.length; j++) {
+        text += (text ? ' ' : '') + said[j]!.text;
+        closed ||= said[j]!.closed;
+        if (text.length >= description.length) break;
+      }
+      return closed && text === description;
+    });
+  return topics.map((topic) => {
+    if (!isObj(topic) || typeof topic.description !== 'string') return topic;
+    const { description, ...rest } = topic;
+    return holdsClosedText((description as string).trim()) ? rest : topic;
+  });
 }
 
 /** Does the transcript hold text from a declared closed segment? */
@@ -49,13 +120,7 @@ function transcriptTouchesClosedPart(capture: Obj, metadata: Obj): boolean {
   const lines = (media.transcript_data as { segments?: unknown } | undefined)
     ?.segments;
   if (!Array.isArray(lines)) return true; // cannot tell
-  const closed = (capture.segments as CaptureSegment[]).filter(
-    (s) => s?.visibility !== 'public'
-  );
-  return lines.some((line) =>
-    // Written so that a time that is not a number counts as touching.
-    closed.some((c) => !(line?.end <= c?.start || line?.start >= c?.end))
-  );
+  return lines.some((line) => touchesClosed(line, capture.segments));
 }
 
 /** Is something public that is not known to leave the closed parts out? */
@@ -71,6 +136,7 @@ export function needsWithdrawal(capture: Obj, metadata: Obj): boolean {
 export function withdrawnCapture(now: Date = new Date()): Obj {
   return {
     all_public: null,
+    published_by_hand_at: null,
     public_file: null,
     closed_parts_rule: null,
     redaction_status: 'pending',
@@ -85,10 +151,11 @@ export function withdrawnCapture(now: Date = new Date()): Obj {
 
 /**
  * The metadata that takes the transcript off, so that it is made again.
- * Draft minutes were derived from the transcript text and go with it;
- * minutes a clerk has adopted are the clerk's and stay.
+ * Draft minutes were derived from the transcript text and go with it.
+ * Minutes a clerk has adopted are the clerk's and stay, except generated text
+ * from a part closed by `segments`; the alert asks for them to be checked.
  */
-export function withdrawnTranscript(metadata: Obj): Obj {
+export function withdrawnTranscript(metadata: Obj, segments: unknown): Obj {
   const patch: Obj = { transcript_status: undefined };
   if (isObj(metadata.media)) {
     const {
@@ -101,8 +168,27 @@ export function withdrawnTranscript(metadata: Obj): Obj {
   if (metadata.minutes_status === 'draft' && metadata.transcript_status) {
     patch.topics = undefined;
     patch.minutes_status = undefined;
+  } else if (Array.isArray(metadata.topics) && isObj(metadata.media)) {
+    const data = metadata.media.transcript_data;
+    patch.topics = withoutClosedText(
+      metadata.topics,
+      isObj(data) ? data.segments : undefined,
+      segments
+    );
   }
   return patch;
+}
+
+/** What a withdrawal does with minutes that may hold transcript text. */
+export function minutesAfterWithdrawal(
+  metadata: Obj
+): 'kept' | 'removed' | undefined {
+  if (!Array.isArray(metadata.topics) || metadata.topics.length === 0) {
+    return undefined;
+  }
+  return metadata.minutes_status === 'draft' && metadata.transcript_status
+    ? 'removed'
+    : 'kept';
 }
 
 /**
@@ -238,7 +324,7 @@ export class PublishedClosedPartsSweep {
           return true; // unreadable: ask the record itself
         }
         const capture = isObj(meta) ? meta.capture : undefined;
-        return !isObj(capture) || capture.all_public === true;
+        return !isObj(capture) || publishedByHand(capture);
       })
       .map((row) => row.id);
   }
@@ -259,6 +345,7 @@ export class PublishedClosedPartsSweep {
         recordId: id,
         title: typeof record.title === 'string' ? record.title : undefined,
         canRemake: await originalInStorage(storage, capture),
+        minutes: minutesAfterWithdrawal(metadata),
       })
       .catch(() => null);
 
@@ -275,7 +362,7 @@ export class PublishedClosedPartsSweep {
             : [],
         patchMetadata: (current) => {
           files = generatedFiles(capture, current);
-          return withdrawnTranscript(current);
+          return withdrawnTranscript(current, capture.segments);
         },
       }
     );

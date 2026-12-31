@@ -557,6 +557,8 @@ export interface SessionVisibilityState {
   current: SessionVisibility;
   /** ISO timestamp of the last device-confirmed change. */
   changedAt: string;
+  /** When the operator asked for it; absent when nobody did (a resume). */
+  requestedAt?: string;
   /** Every device-confirmed change, oldest first. */
   transitions: Array<{ visibility: SessionVisibility; at: string }>;
 }

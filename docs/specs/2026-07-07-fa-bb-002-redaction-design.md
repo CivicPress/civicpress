@@ -72,7 +72,10 @@ UNKNOWN, no stream-copy of the raw, no whole-file transcript), mid-way failure
   unreadable segments hold. A manifest that declares a closed part after a
   manual publish takes the public video and transcript offline and queues both
   again; at start-up the same is done for recordings published before this rule
-  (`closed_parts_rule` marks variants made with it).
+  (`closed_parts_rule` marks variants made with it). `published_by_hand_at`
+  outlives `all_public` (a Retry clears that) until what the publish made has
+  been withdrawn. Another recording for the same record starts without either
+  the attestation or segments declared for the earlier one.
 
 ## Storage (LANDED — Commit A, `a046f73`)
 

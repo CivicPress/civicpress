@@ -39,10 +39,11 @@ export function withClosePress(
   at: string
 ): SessionMetadata {
   if (openClose(metadata)) return metadata;
-  // The return to public was confirmed after this press, before it was noted.
+  // A return to public asked for after this press was confirmed before the
+  // press was noted. One asked for earlier, or a resume, does not end it.
   const current = metadata.visibility;
   const until =
-    current?.current === 'public' && current.changedAt > at
+    current?.current === 'public' && (current.requestedAt ?? '') > at
       ? current.changedAt
       : undefined;
   return {
@@ -64,13 +65,21 @@ export function withoutClosePress(
   return kept.length ? { ...rest, unconfirmedCloses: kept } : rest;
 }
 
-/** The device confirmed a visibility: settle the open press accordingly. */
+/**
+ * The device confirmed a visibility: settle the open press accordingly.
+ * `requestedAt`: when the operator asked for it. A return to public asked for
+ * before the press does not end it, however late it is confirmed.
+ */
 export function settleClosePress(
   metadata: SessionMetadata,
   visibility: 'public' | 'in_camera',
-  at: string
+  at: string,
+  requestedAt: string = at
 ): SessionMetadata {
-  if (!openClose(metadata)) return metadata;
+  const open = openClose(metadata);
+  if (!open || (visibility === 'public' && requestedAt < open.at)) {
+    return metadata;
+  }
   return {
     ...metadata,
     unconfirmedCloses: metadata.unconfirmedCloses!.map((c) =>
@@ -83,10 +92,24 @@ export function settleClosePress(
   };
 }
 
+/**
+ * Every press that closes time. One still kept for a resume counts from when
+ * it was made: the device may have resumed without telling us.
+ */
+function closePresses(
+  metadata: SessionMetadata | undefined
+): UnconfirmedClose[] {
+  const kept = metadata?.visibilityPendingResume;
+  return [
+    ...(metadata?.unconfirmedCloses ?? []),
+    ...(kept?.visibility === 'in_camera' ? [{ at: kept.at }] : []),
+  ];
+}
+
 /** Did this session have closed time, confirmed or only asked for? */
 export function hadClosedTime(metadata: SessionMetadata | undefined): boolean {
   return (
-    !!metadata?.unconfirmedCloses?.length ||
+    closePresses(metadata).length > 0 ||
     metadata?.visibility?.current === 'in_camera' ||
     !!metadata?.visibility?.transitions?.some(
       (t) => t.visibility === 'in_camera'
@@ -124,7 +147,7 @@ export function closedWindows(
   const startMs = session.startedAt?.getTime() ?? NaN;
   const stopMs = session.stoppedAt?.getTime() ?? NaN;
   return mergeRanges(
-    (metadata.unconfirmedCloses ?? []).map((c) => {
+    closePresses(metadata).map((c) => {
       const atMs = Date.parse(c.at);
       const positions = [
         (atMs - startMs) / 1000 - knownGapsBefore(metadata, atMs),

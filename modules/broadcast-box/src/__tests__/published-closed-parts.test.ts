@@ -1,8 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
+  minutesAfterWithdrawal,
   needsWithdrawal,
   PublishedClosedPartsSweep,
+  withdrawnTranscript,
 } from '../services/published-closed-parts.js';
+import { BroadcastBoxAlerts } from '../services/operator-alerts.js';
 
 const CLOSED = [
   { start: 0, end: 20, visibility: 'public' },
@@ -29,8 +32,68 @@ describe('needsWithdrawal', () => {
     ['no declared closed part', { public_file: 'p', segments: [CLOSED[0]] }, {}, false],
     ['no segments at all', { public_file: 'p', segments: undefined }, {}, false],
     ['not published by hand', { public_file: 'p', all_public: null }, {}, false],
+    [
+      'published by hand, then retried',
+      { all_public: null, published_by_hand_at: 'then' },
+      line(25, 30),
+      true,
+    ],
   ])('%s', (_what, capture, metadata, expected) => {
     expect(needsWithdrawal({ ...base, ...capture }, metadata)).toBe(expected);
+  });
+});
+
+describe('minutes made from the transcript', () => {
+  const said = [
+    { start: 1, end: 5, text: 'welcome' },
+    { start: 6, end: 9, text: 'all present' },
+    { start: 25, end: 30, text: 'the legal matter' },
+    { start: 50, end: 55, text: 'back in public' },
+  ];
+  const metadata = {
+    transcript_status: 'automated',
+    media: { transcript_data: { segments: said } },
+    topics: [
+      { title: 'Opening', description: 'welcome all present' },
+      { title: 'Legal', description: 'the legal matter', votes: [] },
+      { title: 'Written', description: 'The clerk on the legal matter' },
+      { title: 'Closing', description: 'back in public' },
+    ],
+  };
+
+  it('adopted: only untouched text from the closed part is removed', () => {
+    const adopted = { ...metadata, minutes_status: 'approved' };
+    const patch = withdrawnTranscript(adopted, CLOSED);
+    expect(patch).not.toHaveProperty('minutes_status');
+    expect(patch.topics).toEqual([
+      metadata.topics[0],
+      { title: 'Legal', votes: [] },
+      metadata.topics[2],
+      metadata.topics[3],
+    ]);
+    expect(minutesAfterWithdrawal(adopted)).toBe('kept');
+  });
+
+  it('draft: removed as a whole', () => {
+    const draft = { ...metadata, minutes_status: 'draft' };
+    const patch = withdrawnTranscript(draft, CLOSED);
+    expect('topics' in patch && patch.topics === undefined).toBe(true);
+    expect(minutesAfterWithdrawal(draft)).toBe('removed');
+    expect(minutesAfterWithdrawal({ minutes_status: 'draft' })).toBeUndefined();
+  });
+
+  it.each([
+    ['kept' as const, 'CHECK THE MINUTES NOW'],
+    ['removed' as const, 'open draft'],
+  ])('%s: the alert says what to check', async (minutes, text) => {
+    const systemError = vi.fn(async () => 1);
+    const alerts = new BroadcastBoxAlerts(() => ({ systemError }) as any);
+    await alerts.closedPartWithdrawn({ recordId: 'a', canRemake: true, minutes });
+    expect(systemError).toHaveBeenCalledWith(
+      expect.objectContaining({ body: expect.stringContaining(text) })
+    );
+    await alerts.closedPartWithdrawn({ recordId: 'a', canRemake: true });
+    expect((systemError.mock.calls as any)[1][0].body).not.toContain(text);
   });
 });
 
@@ -96,6 +159,24 @@ describe('PublishedClosedPartsSweep', () => {
 
     expect(await t.sweep.runOnce()).toEqual({ withdrawn: 0, failed: 0 });
     expect(t.alerts.closedPartWithdrawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('finds one that was retried since, and says its minutes are kept', async () => {
+    const r = record('a', {
+      public_file: 'pub-a',
+      all_public: null,
+      published_by_hand_at: 'then',
+    });
+    Object.assign(r.metadata, {
+      minutes_status: 'approved',
+      topics: [{ title: 'Legal' }],
+    });
+    const t = setup([r]);
+    expect(await t.sweep.runOnce()).toMatchObject({ withdrawn: 1 });
+    expect(t.alerts.closedPartWithdrawn).toHaveBeenCalledWith(
+      expect.objectContaining({ minutes: 'kept' })
+    );
+    expect(await t.sweep.runOnce()).toEqual({ withdrawn: 0, failed: 0 });
   });
 
   it('keeps the variant in storage when the original is missing', async () => {

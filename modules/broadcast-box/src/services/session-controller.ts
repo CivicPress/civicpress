@@ -60,6 +60,8 @@ import {
   removeWithdrawnFiles,
   withdrawnCapture,
   withdrawnTranscript,
+  minutesAfterWithdrawal,
+  publishedByHand,
 } from './published-closed-parts.js';
 import type { RedactionBlobStore } from './redaction-worker.js';
 import {
@@ -162,6 +164,47 @@ function publishRefusal(
   const segments = capture.segments;
   const declared = Array.isArray(segments) && segments.length > 0;
   return !declared && hadClosed ? 'CLOSED_PART_UNKNOWN' : null;
+}
+
+/** What a manifest that declares a closed part took offline. */
+interface Withdrawn {
+  capture: SessionCapture;
+  files: string[];
+  minutes?: 'kept' | 'removed';
+}
+
+/** `published_by_hand_at` for a publish made before it was recorded. */
+function keepPublishedByHand(
+  existing: Record<string, unknown>
+): Record<string, unknown> {
+  return publishedByHand(existing) && !existing.published_by_hand_at
+    ? { published_by_hand_at: new Date().toISOString() }
+    : {};
+}
+
+/**
+ * The capture fields to change when `session`'s recording replaces another
+ * one: nobody has vouched for the new file. The declared segments count for
+ * it only if their manifest can be this session's (applied since it started,
+ * and not about a recording that ended before); otherwise they are dropped,
+ * with the digest, so that the right manifest is applied when it comes.
+ */
+function forAnotherRecording(
+  session: BroadcastSession,
+  existing: Record<string, unknown>
+): Record<string, unknown> {
+  const startedMs = session.startedAt?.getTime() ?? NaN;
+  const declaredForIt =
+    Date.parse(String(existing.manifest_applied_at)) >= startedMs &&
+    !(Date.parse(String(existing.ended_at)) <= startedMs);
+  return {
+    ...keepPublishedByHand(existing),
+    all_public: null,
+    closed_parts_rule: null,
+    ...(declaredForIt
+      ? {}
+      : { segments: [], manifest_digest: null, manifest_content_digest: null }),
+  };
 }
 
 /**
@@ -1230,10 +1273,11 @@ export class SessionController {
         // Confirmed at once: the device's own record of the switch is exact.
         metadata = withoutClosePress(metadata, pressedAt);
       }
-      metadata = settleClosePress(metadata, visibility, at);
+      metadata = settleClosePress(metadata, visibility, at, pressedAt);
       metadata.visibility = {
         current: visibility,
         changedAt: at,
+        requestedAt: pressedAt,
         transitions: [
           ...(metadata.visibility?.transitions ?? []),
           { visibility, at },
@@ -2074,7 +2118,7 @@ export class SessionController {
         input.visibility === 'in_camera' ||
         (input.visibility === 'public' && kept?.visibility === 'public')
       ) {
-        metadata = settleClosePress(metadata, input.visibility, at);
+        metadata = settleClosePress(metadata, input.visibility, at, kept?.at);
       }
       if (input.visibility) {
         // The device acked recording with this visibility.
@@ -2083,6 +2127,9 @@ export class SessionController {
           metadata.visibility = {
             current: input.visibility,
             changedAt: at,
+            ...(kept?.visibility === input.visibility
+              ? { requestedAt: kept.at }
+              : {}),
             transitions: [
               ...(prev?.transitions ?? []),
               { visibility: input.visibility, at },
@@ -3192,27 +3239,42 @@ export class SessionController {
     // transcription service (W2) scans for — `capture.av_file` present and no
     // `transcript_status`. Precondition = idempotency: the raw is linked
     // exactly once per file.
+    const patch: Record<string, unknown> = {
+      device: session.deviceId,
+      av_file: storageFileId,
+      redaction_status: 'pending',
+      // Re-audit (FA-BB-002 invariant): a new av_file means the previously
+      // published public variant no longer corresponds to the current
+      // recording. Clear it (and the retry counter) so nothing public is
+      // served until the worker verifies a redacted variant of THIS file —
+      // otherwise a re-recorded session kept serving the OLD recording.
+      public_file: null,
+      redaction_attempts: 0,
+      ...(options.recovered ? { recording_recovered: true } : {}),
+    };
     const merged = await this.recordManager.mergeCapture(
       session.civicpressSessionId,
-      {
-        device: session.deviceId,
-        av_file: storageFileId,
-        redaction_status: 'pending',
-        // Re-audit (FA-BB-002 invariant): a new av_file means the previously
-        // published public variant no longer corresponds to the current
-        // recording. Clear it (and the retry counter) so nothing public is
-        // served until the worker verifies a redacted variant of THIS file —
-        // otherwise a re-recorded session kept serving the OLD recording.
-        public_file: null,
-        redaction_attempts: 0,
-        ...(options.recovered ? { recording_recovered: true } : {}),
-      },
+      patch,
       {
         id: 1, // System user
         username: 'system',
         role: 'admin',
       } as any,
-      { precondition: (c) => c.av_file !== storageFileId }
+      {
+        precondition: (existing) => {
+          if (existing.av_file === storageFileId) return false;
+          if (existing.av_file) {
+            Object.assign(patch, forAnotherRecording(session, existing));
+          }
+          return true;
+        },
+        // Nothing else would find it again if a closed part of the earlier
+        // recording is declared later.
+        removeAttachedFileIds: (existing) =>
+          publishedByHand(existing) && typeof existing.public_file === 'string'
+            ? [existing.public_file]
+            : [],
+      }
     );
 
     // `merged` is false when the record already pointed at this file: a
@@ -3343,7 +3405,7 @@ export class SessionController {
     let previousDigest: string | null = null;
     // Published by hand before this manifest declared a closed part.
     let reopened = false;
-    let withdrawn: { capture: SessionCapture; files: string[] } | null = null;
+    let withdrawn: Withdrawn | null = null;
     await this.recordManager.mergeCapture(
       civicpressSessionId,
       overlay,
@@ -3362,12 +3424,14 @@ export class SessionController {
           // A manual publish vouched for time nobody had declared. This
           // manifest declares a closed part (or cannot be read): the publish
           // no longer counts, and what it made goes offline.
+          // A Retry since then does not change what it made.
           reopened =
-            existing.all_public === true &&
+            publishedByHand(existing) &&
             'segments' in overlay &&
             resolveVisibility({
               ...(existing as SessionCapture),
               ...(overlay as SessionCapture),
+              all_public: true,
             }).kind !== 'all_public';
           if (reopened) {
             Object.assign(overlay, withdrawnCapture());
@@ -3422,9 +3486,10 @@ export class SessionController {
             withdrawn = {
               capture: before,
               files: generatedFiles(before as Record<string, unknown>, current),
+              minutes: minutesAfterWithdrawal(current),
             };
           }
-          return withdrawnTranscript(current);
+          return withdrawnTranscript(current, overlay.segments);
         },
       }
     );
@@ -3529,7 +3594,7 @@ export class SessionController {
   private async finishWithdrawal(
     recordId: string,
     title: string | undefined,
-    withdrawn: { capture: SessionCapture; files: string[] }
+    withdrawn: Withdrawn
   ): Promise<void> {
     const capture = withdrawn.capture as Record<string, unknown>;
     coreWarn('Published recording taken offline: a closed part was declared', {
@@ -3543,6 +3608,7 @@ export class SessionController {
         canRemake: this.publicFiles
           ? await originalInStorage(this.publicFiles, capture)
           : true,
+        minutes: withdrawn.minutes,
       })
       .catch(() => null);
     if (this.publicFiles) {
@@ -3604,6 +3670,9 @@ export class SessionController {
       // A Retry after a corrected manifest: the re-run replaces the variant.
       manifest_changed_after_redaction_at: null,
       all_public: action === 'publish_public' ? true : null,
+      ...(action === 'publish_public'
+        ? { published_by_hand_at: new Date().toISOString() }
+        : {}),
     };
     const systemUser = { id: 1, username: 'system', role: 'admin' } as any;
     let merged: Record<string, unknown> | null;
@@ -3630,7 +3699,15 @@ export class SessionController {
       merged = await this.recordManager.mergeCapture(
         recordId,
         patch,
-        systemUser
+        systemUser,
+        {
+          // What an earlier manual publish made stays public until a new
+          // variant replaces it: remember that it was made that way.
+          precondition: (existing) => {
+            Object.assign(patch, keepPublishedByHand(existing));
+            return true;
+          },
+        }
       );
     }
 

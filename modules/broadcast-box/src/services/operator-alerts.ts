@@ -327,7 +327,19 @@ export class BroadcastBoxAlerts {
     title?: string;
     /** The private original is in storage, so both can be made again. */
     canRemake: boolean;
+    /** Minutes that may hold transcript text: left in the record, or not. */
+    minutes?: 'kept' | 'removed';
   }): Promise<number | null> {
+    const minutes =
+      input.minutes === 'kept'
+        ? 'CHECK THE MINUTES NOW: the topics in this record are kept and may ' +
+          'contain text from the closed part. Check any open draft of the ' +
+          'record too. '
+        : input.minutes === 'removed'
+          ? 'The draft minutes made from the transcript are removed with it. ' +
+            'An open draft of the record may still contain them: check its ' +
+            'topics before it is published. '
+          : '';
     return this.raise({
       title: `Public recording taken offline: ${input.title || input.recordId}`,
       body:
@@ -338,10 +350,15 @@ export class BroadcastBoxAlerts {
           ? 'CivicPress makes them again without the closed part. '
           : 'The original recording was not found in storage, so they cannot ' +
             'be made again automatically. ') +
+        minutes +
         'The original recording is not changed. Check whether anyone ' +
         'downloaded the published version. Earlier versions of the record in ' +
         'its history may still hold the old transcript text.',
-      data: { recordId: input.recordId, canRemake: input.canRemake },
+      data: {
+        recordId: input.recordId,
+        canRemake: input.canRemake,
+        ...(input.minutes ? { minutes: input.minutes } : {}),
+      },
       dedupeKey: closedPartWithdrawnKey(input.recordId),
       severity: 'critical',
     });

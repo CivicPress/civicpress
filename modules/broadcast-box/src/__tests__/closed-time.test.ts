@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   closedWindows,
   closeWindows,
+  hadClosedTime,
   openClose,
   settleClosePress,
   withClosePress,
@@ -36,16 +37,56 @@ describe('unconfirmed presses', () => {
 
   it('a press noted after a later confirmed return to public is already over', () => {
     const m = withClosePress(
-      { visibility: { current: 'public', changedAt: at(12), transitions: [] } },
+      {
+        visibility: {
+          current: 'public',
+          changedAt: at(12),
+          requestedAt: at(11),
+          transitions: [],
+        },
+      },
       at(10)
     );
     expect(m.unconfirmedCloses).toEqual([{ at: at(10), until: at(12) }]);
+  });
+
+  it.each([
+    ['asked for before the press', { requestedAt: at(9) }],
+    ['that nobody asked for', {}],
+  ])('a return to public %s does not end it', (_w, asked) => {
+    const visibility = {
+      current: 'public' as const,
+      changedAt: at(12),
+      transitions: [],
+      ...asked,
+    };
+    expect(withClosePress({ visibility }, at(10)).unconfirmedCloses).toEqual([
+      { at: at(10) },
+    ]);
+    const pressed = withClosePress({}, at(10));
+    expect(settleClosePress(pressed, 'public', at(12), at(9))).toBe(pressed);
   });
 
   it('a press confirmed at once leaves nothing; an earlier one stays', () => {
     expect(withoutClosePress(withClosePress({}, at(10)), at(10))).toEqual({});
     const earlier = withClosePress({}, at(10));
     expect(withoutClosePress(earlier, at(20))).toEqual(earlier);
+  });
+});
+
+describe('a press kept for a resume', () => {
+  const kept = (visibility: 'public' | 'in_camera') => ({
+    visibilityPendingResume: { visibility, at: at(200) },
+  });
+  it('closes the recording from then on', () => {
+    expect(closedWindows(session(kept('in_camera')), 600)).toEqual([
+      { start: 195, end: 600 },
+    ]);
+    expect(hadClosedTime(kept('in_camera'))).toBe(true);
+  });
+  it('one on public closes nothing', () => {
+    expect(closedWindows(session(kept('public')), 600)).toEqual([]);
+    expect(hadClosedTime(kept('public'))).toBe(false);
   });
 });
 

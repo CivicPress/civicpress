@@ -379,5 +379,55 @@ describe('closed session', () => {
       expect(m.unconfirmedCloses![0]!.confirmedAt).toBeDefined();
       expect(m.unconfirmedCloses![0]!.until).toBeUndefined();
     });
+
+    it('pressed while a public resume is on its way: closed from the press', async () => {
+      tracker.setProtocol(DEVICE, { resume_capture: 1 });
+      answer = async () => ack();
+      await close();
+      const held = (clientId: string) =>
+        controller.handleHeldSession(
+          DEVICE,
+          { session_id: ID, visibility: 'in_camera' },
+          // Confirmed after the press below.
+          { clientId, now: Date.now() + 5_000 }
+        );
+      answer = async () => ({ success: false, error: 'no camera yet' });
+      expect(await held('client-1')).toBe('resume_failed');
+      await open(); // kept: the device holds the session
+
+      let pressedAt = '';
+      answer = async (req) => {
+        if (req.action === 'set_visibility') {
+          return { success: false, error: 'Command timeout' };
+        }
+        expect(req.payload.visibility).toBe('public');
+        await close(); // kept for the resume that is on its way
+        pressedAt = (await meta()).visibilityPendingResume!.at;
+        return ack();
+      };
+      expect(await held('client-2')).toBe('resumed');
+
+      const m = await meta();
+      expect(m.visibility?.current).toBe('public');
+      expect(m.visibility!.changedAt > pressedAt).toBe(true);
+      expect(m.unconfirmedCloses).toEqual([{ at: pressedAt }]);
+    });
+
+    it('a public switch asked for before it, confirmed after it, does not end it', async () => {
+      let confirmOpen!: () => void;
+      answer = (req) =>
+        req.payload.visibility === 'public'
+          ? new Promise((r) => (confirmOpen = () => r(ack())))
+          : Promise.resolve({ success: false, error: 'Command timeout' });
+      const opening = open();
+      await vi.waitFor(() => expect(confirmOpen).toBeDefined());
+      await new Promise((r) => setTimeout(r, 5));
+      await close().catch(() => {});
+      confirmOpen();
+      await opening;
+      const m = await meta();
+      expect(m.visibility?.current).toBe('public');
+      expect(m.unconfirmedCloses).toEqual([{ at: expect.any(String) }]);
+    });
   });
 });
