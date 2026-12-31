@@ -21,6 +21,7 @@ export default defineConfig({
     fileParallelism: 1,
     maxConcurrency: 1,
     include: ['src/**/__tests__/**/*.test.ts', 'src/**/__tests__/**/*.spec.ts'],
+    setupFiles: ['src/__tests__/setup/fake-disk.ts'],
     exclude: ['**/node_modules/**', '**/dist/**'],
     testTimeout: 30000,
     alias: {

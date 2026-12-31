@@ -1040,6 +1040,49 @@ describe('API Records Integration', () => {
       expect(editResponse.body.data.title).toBe('Updated Title');
     });
 
+    it('S11: a draft says which version the public reads (or that none is published)', async () => {
+      const created = await request(context.api.getApp())
+        .post('/api/v1/records')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          type: 'policy',
+          title: 'Never published',
+          content: '# Never\n\nNot published.',
+        });
+      expect(created.status).toBe(201);
+      const neverId = created.body.data.id;
+      const never = await request(context.api.getApp())
+        .get(`/api/v1/records/${neverId}?edit=true`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(never.body.data.isDraft).toBe(true);
+      expect(never.body.data.publishedVersion).toBeNull();
+
+      await request(context.api.getApp())
+        .post(`/api/v1/records/${neverId}/publish`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ status: 'published' });
+      await request(context.api.getApp())
+        .put(`/api/v1/records/${neverId}/draft`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          title: 'Never published',
+          type: 'policy',
+          markdownBody: '# Changed\n\nA saved change.',
+        });
+      const changed = await request(context.api.getApp())
+        .get(`/api/v1/records/${neverId}?edit=true`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(changed.body.data.isDraft).toBe(true);
+      expect(changed.body.data.publishedVersion).toMatchObject({
+        status: 'published',
+      });
+      expect(
+        Number.isFinite(
+          Date.parse(changed.body.data.publishedVersion.updatedAt)
+        )
+      ).toBe(true);
+    });
+
     it('should return published record when edit=false', async () => {
       // Create draft, then publish to create published record
       // Create draft first

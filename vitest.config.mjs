@@ -27,6 +27,9 @@ export default defineConfig({
       // Keeps a test that boots core without an instance of its own from
       // writing into the repository's .system-data. Read the file.
       './tests/fixtures/ambient-instance-guard.ts',
+      // A healthy fake disk for the Broadcast Box module's disk admission:
+      // results must not depend on how full this machine's disk is.
+      './tests/fixtures/fake-disk.ts',
     ],
     // forks, not threads: `process.chdir()` throws ERR_WORKER_UNSUPPORTED_OPERATION
     // in a worker thread, and tests/cli/sync.test.ts,

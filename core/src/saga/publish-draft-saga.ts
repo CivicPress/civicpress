@@ -131,15 +131,30 @@ class MoveToRecordsStep extends BaseSagaStep<PublishDraftContext, RecordData> {
             : undefined,
         }
       );
+      const now = new Date().toISOString();
+      // S12: the creation date never changes on a publish. Before the fix,
+      // the row of a record published from a draft held the time of its
+      // FIRST publication, while metadata.created kept the real date; take
+      // the earliest of the two, which also repairs such a record.
+      const createdAt =
+        earliestDate(
+          metadataCreated(existingRecord.metadata),
+          existingRecord.created_at
+        ) ?? now;
+      kept.metadata = {
+        ...kept.metadata,
+        created: createdAt,
+        updated: now,
+      };
       const updatedRecord: RecordData = {
         ...existingRecord,
         author: existingRecord.author || draft.author || '',
-        created_at: existingRecord.created_at || new Date().toISOString(),
+        created_at: createdAt,
         title: draft.title,
         content: draft.markdown_body,
         status: finalStatus,
         workflowState: null, // Clear editorial state (published records have no workflowState)
-        updated_at: new Date().toISOString(),
+        updated_at: now,
         metadata: kept.metadata,
         geography: draft.geography ? JSON.parse(draft.geography) : undefined,
         attachedFiles: kept.attachedFiles as RecordData['attachedFiles'],
@@ -169,6 +184,9 @@ class MoveToRecordsStep extends BaseSagaStep<PublishDraftContext, RecordData> {
         status: updatedRecord.status,
         workflow_state: null, // Clear editorial state
         updated_at: updatedRecord.updated_at,
+        ...(createdAt !== existingRecord.created_at && {
+          created_at: createdAt,
+        }),
         geography: updatedRecord.geography
           ? JSON.stringify(updatedRecord.geography)
           : undefined,
@@ -214,7 +232,9 @@ class MoveToRecordsStep extends BaseSagaStep<PublishDraftContext, RecordData> {
           : undefined,
         status: finalStatus,
         workflowState: null, // Clear editorial state (published records have no workflowState)
-        createdAt: draft.created_at,
+        // The draft row's CURRENT_TIMESTAMP form has no zone: read as UTC
+        // (new Date() alone would take it as server-local time).
+        createdAt: earliestDate(draft.created_at) ?? undefined,
         updatedAt: new Date().toISOString(),
         skipFileGeneration: true, // Saga will handle file creation separately
       };
@@ -659,6 +679,43 @@ class EmitHooksStep extends BaseSagaStep<PublishDraftContext, RecordData> {
 /**
  * Publish Draft Saga
  */
+/** `metadata.created` of a record row (its metadata is stored as JSON). */
+function metadataCreated(metadata: unknown): unknown {
+  let value = metadata;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  }
+  return value && typeof value === 'object'
+    ? (value as Record<string, unknown>).created
+    : undefined;
+}
+
+/**
+ * The earliest of the given dates as an ISO string, or null when none is a
+ * date. SQLite's CURRENT_TIMESTAMP form (`2026-12-28 23:36:59`) is UTC.
+ */
+export function earliestDate(...values: unknown[]): string | null {
+  let best: number | null = null;
+  for (const value of values) {
+    let ms = NaN;
+    if (value instanceof Date) ms = value.getTime();
+    else if (typeof value === 'string' && value.trim()) {
+      const v = value.trim();
+      ms = Date.parse(
+        /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(v)
+          ? `${v.replace(' ', 'T')}Z`
+          : v
+      );
+    }
+    if (Number.isFinite(ms) && (best === null || ms < best)) best = ms;
+  }
+  return best === null ? null : new Date(best).toISOString();
+}
+
 export class PublishDraftSaga implements Saga<PublishDraftContext, RecordData> {
   name = 'PublishDraft';
   version = '1.0.0';

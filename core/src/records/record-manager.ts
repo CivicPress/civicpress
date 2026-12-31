@@ -331,6 +331,8 @@ export class RecordManager {
         : undefined,
       path: record.path,
       author: record.author,
+      created_at: record.created_at,
+      updated_at: record.updated_at,
     });
 
     // Create file in git repository (unless explicitly skipped)
@@ -477,6 +479,8 @@ export class RecordManager {
         : undefined,
       path: record.path,
       author: record.author,
+      created_at: record.created_at,
+      updated_at: record.updated_at,
     });
 
     // Create file in git repository unless explicitly skipped

@@ -121,6 +121,12 @@ const allowedTransitions = ref<string[]>([]);
 const savedStatus = ref<string>(form.status);
 const isDraft = ref(false);
 const hasUnpublishedChanges = ref(false); // Track if there's an unpublished draft for a published record
+// The version the public reads while this draft is edited (S11); null when
+// the record was never published.
+const publishedVersion = ref<{
+  status: string;
+  updatedAt: string | null;
+} | null>(null);
 const showSidebar = ref(false);
 
 // Responsive state
@@ -232,6 +238,8 @@ const applyServerRecord = (data: any) => {
   isDraft.value = data.isDraft || false;
   // Track if there are unpublished changes (when viewing a published record with a draft)
   hasUnpublishedChanges.value = data.hasUnpublishedChanges || false;
+  publishedVersion.value =
+    data.isDraft && data.publishedVersion ? data.publishedVersion : null;
 
   form.id = data.id;
   form.type = data.type;
@@ -760,6 +768,7 @@ defineExpose({
         :status="form.status"
         :is-draft="isDraft"
         :has-unpublished-changes="hasUnpublishedChanges"
+        :published-version="publishedVersion"
         :is-editing="isEditing"
         :autosave-status="autosaveStatus"
         :last-saved="lastSaved"
