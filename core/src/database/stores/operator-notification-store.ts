@@ -57,6 +57,13 @@ export interface ListOperatorNotificationsOptions {
  * service initialization (`completeServiceInitialization`); a store that was
  * never configured writes plain rows, as it always did.
  */
+/**
+ * A deduped signal that fires again this long after the operator read its
+ * row makes the row unread again (an ongoing fault reminds at most this
+ * often, and only once read).
+ */
+export const REOPEN_AFTER_READ_MS = 60 * 60 * 1000;
+
 /** The severity ladder a deduped signal can climb. `action` is a task, not a level. */
 const SEVERITY_RANK: Partial<Record<OperatorNotificationSeverity, number>> = {
   info: 0,
@@ -210,23 +217,41 @@ export class OperatorNotificationStore {
       const existing = await this.adapter.query<{
         id: number;
         severity: OperatorNotificationSeverity;
+        status: OperatorNotificationStatus;
+        read_at: string | null;
       }>(
-        `SELECT id, severity FROM operator_notifications
+        `SELECT id, severity, status, read_at FROM operator_notifications
           WHERE dedupe_key = ? AND status != 'dismissed'
           ORDER BY id DESC LIMIT 1`,
         [input.dedupeKey]
       );
       if (existing.length > 0) {
         const open = existing[0];
-        // A repeat of the same signal at a HIGHER severity (a warning that
-        // has become critical) escalates the open row in place and makes it
-        // unread again, so the operator sees the change. Same or lower
-        // severity collapses into the open row, as before.
-        if (escalates(open.severity, input.severity)) {
+        // A repeat of the same signal collapses into the open row, so a fault
+        // that repeats does not flood the inbox. What the row says follows
+        // the repeat:
+        // - at a HIGHER severity (a warning that has become critical) the row
+        //   is escalated in place and made unread again;
+        // - at the same severity its text is brought up to date, and if the
+        //   operator READ it more than REOPEN_AFTER_READ_MS ago it is made
+        //   unread again: the signal is back after they had seen it, and a
+        //   read row would otherwise stay silent until dismissed (a failed
+        //   upload a week after the last one said nothing);
+        // - at a lower severity it is left alone.
+        const escalated = escalates(open.severity, input.severity);
+        const same = open.severity === input.severity;
+        if (escalated || same) {
+          const readAt = open.read_at ? Date.parse(open.read_at) : NaN;
+          const reopen =
+            escalated ||
+            (open.status === 'read' &&
+              Number.isFinite(readAt) &&
+              Date.now() - readAt >= REOPEN_AFTER_READ_MS);
           await this.adapter.execute(
             `UPDATE operator_notifications
-                SET severity = ?, title = ?, body = ?, data = ?,
-                    status = 'unread', read_at = NULL
+                SET severity = ?, title = ?, body = ?, data = ?${
+                  reopen ? ", status = 'unread', read_at = NULL" : ''
+                }
               WHERE id = ?`,
             [
               input.severity,
