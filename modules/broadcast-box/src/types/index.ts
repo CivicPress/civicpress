@@ -143,6 +143,12 @@ export interface DeviceCapabilities {
    * connection tracker; this persisted copy serves offline checks.
    */
   protocol?: Record<string, number>;
+
+  /**
+   * Version of the room screen feature last advertised by the device
+   * (`capabilities.display`). Absent or 0 = it has none.
+   */
+  display?: number;
 }
 
 export interface Size2D {
@@ -741,7 +747,7 @@ export interface UpdateDeviceRequest {
   name?: string;
   roomLocation?: string;
   config?: DeviceConfig;
-  capabilities?: DeviceCapabilities; // Allow updating capabilities (e.g., from device.connected event)
+  capabilities?: Partial<DeviceCapabilities>; // Merged over the stored ones (e.g., from device.connected event)
   activeSources?: ActiveSources; // Update active sources from status messages
   pipConfig?: PiPConfiguration; // Update PiP configuration from status messages
   status?: DeviceStatus;

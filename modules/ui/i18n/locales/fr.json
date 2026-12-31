@@ -968,6 +968,84 @@
         "needsAttention": "À vérifier",
         "metrics": "Processeur {cpu} % · Mémoire {memory} % · Disque {disk} %"
       },
+      "roomScreen": {
+        "title": "Écran de la salle",
+        "enabled": "Afficher l'écran de la salle sur le téléviseur",
+        "closedSessionNote": "L'image en direct reste sur cet écran pendant les séances à huis clos, avec la mention « Huis clos ». À utiliser seulement sur un téléviseur situé dans la salle de réunion.",
+        "midRecording": "Cet appareil enregistre. L'image en direct apparaîtra à l'écran à partir du prochain enregistrement.",
+        "follows": "Identique à l'écran de salle par défaut",
+        "followsHelp": "Désactivez pour donner à cet appareil sa propre image et ses propres réglages.",
+        "loadFailed": "Les réglages de l'écran de la salle n'ont pas pu être chargés.",
+        "notSaved": "Tout n'a pas été enregistré.",
+        "image": {
+          "label": "Image de fond",
+          "help": "PNG, JPEG ou WebP, 10 Mo au maximum. Idéalement 1920 × 1080 ou plus.",
+          "choose": "Choisir une image",
+          "replace": "Remplacer",
+          "remove": "Retirer",
+          "usesTown": "Utilise l'image par défaut.",
+          "wrongType": "Choisissez une image PNG, JPEG ou WebP.",
+          "tooLarge": "L'image dépasse 10 Mo."
+        },
+        "fit": {
+          "label": "Taille de l'image",
+          "fill": "Remplir l'écran (les bords peuvent être coupés)",
+          "fit": "Afficher l'image entière"
+        },
+        "widgets": {
+          "label": "Afficher à l'écran",
+          "clock": "Horloge",
+          "status": "État entre les réunions",
+          "title": "Titre de la réunion",
+          "elapsed": "Durée de l'enregistrement",
+          "always": "Les mentions d'enregistrement, de direct, de huis clos et d'erreur sont toujours affichées."
+        },
+        "endedText": "Texte après une réunion",
+        "endedTextHelp": "Laissez vide pour le texte standard.",
+        "endedSeconds": "Durée d'affichage (secondes)",
+        "endedSecondsInvalid": "Entrez un nombre entier de 0 à 600.",
+        "languages": {
+          "label": "Langue de l'écran",
+          "en": "Anglais",
+          "fr": "Français"
+        },
+        "preview": {
+          "waiting": "Entre les réunions",
+          "recording": "Pendant l'enregistrement",
+          "ready": "Prêt",
+          "title": "Réunion du conseil"
+        },
+        "defaults": {
+          "title": "Écran de salle par défaut",
+          "description": "Ce que montre le téléviseur de la salle de réunion, pour chaque appareil sans réglages propres.",
+          "change": "Modifier",
+          "saved": "L'écran de salle par défaut a été enregistré."
+        },
+        "delivery": {
+          "applied": "L'appareil utilise les nouveaux réglages de l'écran.",
+          "not_connected": "Enregistré. L'appareil recevra les réglages lorsqu'il sera en ligne.",
+          "not_confirmed": "Enregistré, mais l'appareil n'a pas encore confirmé les réglages. Ils lui seront renvoyés."
+        },
+        "notApplied": "Réglages pas encore appliqués",
+        "states": {
+          "off": "Éteint",
+          "no_tv": "Aucun téléviseur détecté",
+          "waiting": "En attente d'une réunion",
+          "starting": "Démarrage",
+          "recording": "Enregistrement",
+          "live": "En direct",
+          "recording_live": "Enregistrement et direct",
+          "interrupted": "Interrompu",
+          "no_camera": "Aucune caméra",
+          "ended": "Réunion terminée",
+          "error": "Erreur"
+        },
+        "errors": {
+          "image_download_failed": "Image non téléchargée",
+          "image_invalid": "Image inutilisable",
+          "screen_not_running": "Écran non démarré"
+        }
+      },
       "sources": {
         "rowPip": "{main} avec {inset} en médaillon",
         "button": "Sources",

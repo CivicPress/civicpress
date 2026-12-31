@@ -8,6 +8,7 @@ import type { Logger } from '@civicpress/core';
 import { coreInfo, coreWarn } from '@civicpress/core';
 import type { DeviceManager } from './device-manager.js';
 import type { DeviceEventModel } from '../models/device-event.js';
+import type { DeviceDisplayStatus } from './display-settings.js';
 import { v4 as uuidv4 } from 'uuid';
 
 export type ConnectionHealthState = 'online' | 'degraded' | 'offline';
@@ -38,6 +39,14 @@ export interface DeviceConnectionState {
    * exactly the old behaviour. Reset on every new connection.
    */
   protocol?: DeviceProtocolFlags | null;
+  /**
+   * Version of the room screen capability (`capabilities.display`) heard on
+   * THIS connection; 0 = the device reported its capabilities without it.
+   * `undefined`: nothing heard yet.
+   */
+  displayCapability?: number;
+  /** The room screen, as last reported on this connection. */
+  display?: DeviceDisplayStatus;
 }
 
 /**
@@ -406,6 +415,19 @@ export class DeviceConnectionTracker {
    */
   getProtocol(deviceId: string): DeviceProtocolFlags | null | undefined {
     return this.connections.get(deviceId)?.protocol;
+  }
+
+  /** Record what the device said on this connection about its room screen. */
+  setDisplay(
+    deviceId: string,
+    heard: { capability?: number; status?: DeviceDisplayStatus }
+  ): void {
+    const connection = this.connections.get(deviceId);
+    if (!connection) return;
+    if (heard.capability !== undefined) {
+      connection.displayCapability = heard.capability;
+    }
+    if (heard.status) connection.display = heard.status;
   }
 
   /**

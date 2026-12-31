@@ -56,9 +56,95 @@
       "additionalProperties": true
     },
 
+    "displayWidgets": {
+      "type": "object",
+      "description": "Parts of the room screen that can be switched off. REC, LIVE, closed-session and error signs are not listed: they are always shown.",
+      "required": ["clock", "status", "next_meeting", "title", "elapsed"],
+      "properties": {
+        "clock": { "type": "boolean" },
+        "status": { "type": "boolean" },
+        "next_meeting": { "type": "boolean" },
+        "title": { "type": "boolean" },
+        "elapsed": { "type": "boolean" }
+      },
+      "additionalProperties": true
+    },
+    "displaySettings": {
+      "type": "object",
+      "required": ["enabled", "image_fit", "widgets", "ended_text", "ended_seconds"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "image_fit": { "type": "string", "enum": ["fill", "fit"] },
+        "widgets": { "$ref": "#/$defs/displayWidgets" },
+        "ended_text": { "type": "string", "maxLength": 120, "description": "Plain text; empty = the device's built-in translated text." },
+        "ended_seconds": { "type": "integer", "minimum": 0, "maximum": 600 }
+      },
+      "additionalProperties": true
+    },
+    "displayImage": {
+      "type": "object",
+      "description": "Background image. The device downloads it from GET /api/v1/broadcast-box/device/display-image/:sha256 with its device token.",
+      "required": ["sha256", "size", "content_type"],
+      "properties": {
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "size": { "type": "integer", "minimum": 1, "maximum": 10485760 },
+        "content_type": { "type": "string", "enum": ["image/png", "image/jpeg", "image/webp"] }
+      },
+      "additionalProperties": true
+    },
+    "displayApplyPayload": {
+      "type": "object",
+      "description": "Payload of the command `display.apply` (CP → device): the room screen settings. Only sent to a device that advertises `capabilities.display` >= 1. Not enforced by the envelope: the device answers an invalid payload with an error ack.",
+      "required": ["revision", "language", "settings", "image"],
+      "properties": {
+        "revision": { "type": "integer", "minimum": 1, "description": "Grows with every change that affects this device; not necessarily by one." },
+        "language": { "type": "string", "enum": ["en", "fr"] },
+        "settings": { "$ref": "#/$defs/displaySettings" },
+        "image": { "anyOf": [{ "$ref": "#/$defs/displayImage" }, { "type": "null" }] }
+      },
+      "additionalProperties": true
+    },
+    "displayApplyAckPayload": {
+      "type": "object",
+      "description": "Payload of the success ack of `display.apply`. `pending`: settings applied, image still downloading.",
+      "required": ["applied_revision", "image"],
+      "properties": {
+        "applied_revision": { "type": "integer", "minimum": 0 },
+        "image": { "type": "string", "enum": ["ok", "none", "pending"] }
+      },
+      "additionalProperties": true
+    },
+    "displayStatus": {
+      "type": "object",
+      "description": "`payload.display` of a status message (device → CP): the room screen. A closed session is not reported as a state of its own.",
+      "required": ["connected", "resolution", "state", "applied_revision", "image_sha256", "error"],
+      "properties": {
+        "connected": { "type": "boolean" },
+        "resolution": { "type": ["string", "null"] },
+        "state": {
+          "type": "string",
+          "enum": ["off", "no_tv", "waiting", "starting", "recording", "live", "recording_live", "interrupted", "no_camera", "ended", "error"]
+        },
+        "applied_revision": { "type": "integer", "minimum": 0, "description": "0 = nothing applied yet." },
+        "image_sha256": { "type": ["string", "null"] },
+        "error": { "enum": ["image_download_failed", "image_invalid", "screen_not_running", null] }
+      },
+      "additionalProperties": true
+    },
+    "startSessionPayload": {
+      "type": "object",
+      "description": "Payload of the command `start_session` (CP → device), also when it resumes a held session. Only the fields described here are pinned; the rest is validated by the device.",
+      "required": ["sessionId"],
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200, "description": "The session's title, for the room screen. Plain text, never HTML. Absent = no title shown." }
+      },
+      "additionalProperties": true
+    },
+
     "command": {
       "type": "object",
-      "description": "CP → device. Imperative action the device executes; `action` names it (e.g. start_session, stop_session, get_sources, preview.start, preview.stop, sources.set, record.start, stream.configure, stream.start, stream.stop, quality.set, watermark.set) and `payload` carries its args. The action set is open — the device's dispatch table is the source of truth — and per-action payloads are validated by the device's handlers, not this envelope.",
+      "description": "CP → device. Imperative action the device executes; `action` names it (e.g. start_session, stop_session, get_sources, preview.start, preview.stop, sources.set, record.start, stream.configure, stream.start, stream.stop, quality.set, watermark.set, display.apply) and `payload` carries its args. The action set is open — the device's dispatch table is the source of truth — and per-action payloads are validated by the device's handlers, not this envelope.",
       "required": ["type", "id", "timestamp", "action"],
       "properties": {
         "type": { "const": "command" },
@@ -102,7 +188,7 @@
     },
     "status": {
       "type": "object",
-      "description": "device → CP. Periodic status snapshot (also serves as keepalive).",
+      "description": "device → CP. Periodic status snapshot (also serves as keepalive). A device with a room screen adds `payload.display`, see $defs/displayStatus.",
       "required": ["type", "id", "timestamp", "payload"],
       "properties": {
         "type": { "const": "status" },

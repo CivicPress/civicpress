@@ -317,6 +317,7 @@ describe('resume capture after a device restart (P2 contract section 5)', () => 
       sessionId: 's-1',
       civicpressSessionId: 'rec-s-1',
       config: { quality: 'high' },
+      title: 'Council',
       resume: true,
       visibility: 'in_camera',
     });

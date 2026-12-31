@@ -968,6 +968,84 @@
         "needsAttention": "Needs attention",
         "metrics": "CPU {cpu}% · Memory {memory}% · Disk {disk}%"
       },
+      "roomScreen": {
+        "title": "Room screen",
+        "enabled": "Show the room screen on the TV",
+        "closedSessionNote": "The live picture stays on this screen during closed sessions, with a \"Closed session\" sign. Use it only on a TV inside the meeting room.",
+        "midRecording": "This device is recording. The live picture appears on the screen from the next recording on.",
+        "follows": "Same as the default room screen",
+        "followsHelp": "Turn off to give this device its own image and settings.",
+        "loadFailed": "The room screen settings could not be loaded.",
+        "notSaved": "Not everything was saved.",
+        "image": {
+          "label": "Background image",
+          "help": "PNG, JPEG or WebP, up to 10 MB. Best at 1920 × 1080 or larger.",
+          "choose": "Choose an image",
+          "replace": "Replace",
+          "remove": "Remove",
+          "usesTown": "Uses the default image.",
+          "wrongType": "Choose a PNG, JPEG or WebP image.",
+          "tooLarge": "The image is larger than 10 MB."
+        },
+        "fit": {
+          "label": "Image size",
+          "fill": "Fill the screen (edges may be cut off)",
+          "fit": "Show the whole image"
+        },
+        "widgets": {
+          "label": "Show on the screen",
+          "clock": "Clock",
+          "status": "Status between meetings",
+          "title": "Meeting title",
+          "elapsed": "Recording time",
+          "always": "The recording, live, closed session and error signs are always shown."
+        },
+        "endedText": "Text after a meeting",
+        "endedTextHelp": "Leave empty for the standard text.",
+        "endedSeconds": "Show it for (seconds)",
+        "endedSecondsInvalid": "Enter a whole number from 0 to 600.",
+        "languages": {
+          "label": "Language on the screen",
+          "en": "English",
+          "fr": "French"
+        },
+        "preview": {
+          "waiting": "Between meetings",
+          "recording": "While recording",
+          "ready": "Ready",
+          "title": "Council meeting"
+        },
+        "defaults": {
+          "title": "Default room screen",
+          "description": "What the TV in the meeting room shows, for every device without its own settings.",
+          "change": "Change",
+          "saved": "The default room screen was saved."
+        },
+        "delivery": {
+          "applied": "The device uses the new room screen settings.",
+          "not_connected": "Saved. The device gets the settings when it is online.",
+          "not_confirmed": "Saved, but the device has not confirmed the settings yet. They will be sent again."
+        },
+        "notApplied": "Settings not applied yet",
+        "states": {
+          "off": "Off",
+          "no_tv": "No TV found",
+          "waiting": "Waiting for a meeting",
+          "starting": "Starting",
+          "recording": "Recording",
+          "live": "Live",
+          "recording_live": "Recording and live",
+          "interrupted": "Interrupted",
+          "no_camera": "No camera",
+          "ended": "Meeting ended",
+          "error": "Error"
+        },
+        "errors": {
+          "image_download_failed": "Image not downloaded",
+          "image_invalid": "Image not usable",
+          "screen_not_running": "Screen not running"
+        }
+      },
       "sources": {
         "rowPip": "{main} with {inset} as inset",
         "button": "Sources",

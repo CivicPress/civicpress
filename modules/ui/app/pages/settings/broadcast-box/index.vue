@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import SystemFooter from '~/components/SystemFooter.vue';
 import DeviceSourcesDialog from './_components/DeviceSourcesDialog.vue';
+import RoomScreenDialog from './_components/RoomScreenDialog.vue';
 // Import the composable explicitly (not via auto-import): pulling `type`s from
 // this file below would otherwise suppress the auto-import of useBroadcastBox.
 import {
@@ -11,6 +12,7 @@ import {
   type BroadcastSession,
   type CaptureSource,
   type PipLayout,
+  type DeviceDisplay,
   type DeviceLiveState,
   type RedactionState,
 } from '~/composables/useBroadcastBox';
@@ -69,6 +71,7 @@ const refresh = async () => {
     live.value = Object.fromEntries(
       d.map((dev: BroadcastDevice, i: number) => [dev.id, states[i]!])
     );
+    await loadScreens();
     const redactions = await Promise.all(
       s.map((sess: BroadcastSession) =>
         bb.getRedactionState(sess.civicpressSessionId)
@@ -201,6 +204,73 @@ const sourcesSummary = (d: BroadcastDevice) => {
 const openSources = (d: BroadcastDevice) => {
   sourcesDeviceId.value = d.id;
   sourcesOpen.value = true;
+};
+
+// --- Room screen (the appliance's HDMI output) ---
+// Only for appliances that have the feature; without any, nothing is shown.
+const hasScreen = (d: BroadcastDevice) =>
+  isManageable(d) && (d.capabilities?.display ?? 0) >= 1;
+const anyScreen = computed(() => devices.value.some(hasScreen));
+const canManageTown = computed(() => authStore.hasPermission('config:manage'));
+const screens = ref<Record<string, DeviceDisplay>>({});
+// Never fails the page: a screen that cannot be read shows no state.
+async function loadScreens() {
+  const found = await Promise.all(
+    devices.value
+      .filter(hasScreen)
+      .map(async (d) => [
+        d.id,
+        await bb.getDeviceDisplay(d.id).catch(() => null),
+      ])
+  );
+  screens.value = Object.fromEntries(found.filter(([, view]) => view));
+}
+type ScreenBadge = {
+  key: string;
+  color: 'neutral' | 'success' | 'warning' | 'error';
+};
+const SCREEN_COLORS: Record<string, ScreenBadge['color']> = {
+  recording: 'success',
+  live: 'success',
+  recording_live: 'success',
+  no_tv: 'warning',
+  interrupted: 'warning',
+  no_camera: 'warning',
+  error: 'error',
+};
+// What the screen shows, and whether the appliance still has to take over the
+// last change. Nothing while it is offline: what it shows is then not known.
+const screenBadges = (d: BroadcastDevice): ScreenBadge[] => {
+  const view = screens.value[d.id];
+  if (!view?.supported || !live.value[d.id]?.connected) return [];
+  const { status } = view;
+  const badges: ScreenBadge[] = [];
+  if (status?.state) {
+    badges.push({
+      key: `states.${status.state}`,
+      color: SCREEN_COLORS[status.state] ?? 'neutral',
+    });
+  }
+  if (status?.error) {
+    badges.push({ key: `errors.${status.error}`, color: 'error' });
+  }
+  if (!view.applied) badges.push({ key: 'notApplied', color: 'warning' });
+  return badges;
+};
+const screenOpen = ref(false);
+// No id: the town default.
+const screenDeviceId = ref<string | undefined>(undefined);
+const screenDevice = computed(
+  () => devices.value.find((d) => d.id === screenDeviceId.value) ?? null
+);
+const screenDeviceRecording = computed(() =>
+  sessions.value.some(
+    (s) => s.deviceId === screenDeviceId.value && s.status === 'recording'
+  )
+);
+const openScreen = (d?: BroadcastDevice) => {
+  screenDeviceId.value = d?.id;
+  screenOpen.value = true;
 };
 
 // --- Rename a device / say where it is ---
@@ -692,8 +762,27 @@ onMounted(refresh);
                     }}
                   </span>
                 </div>
+                <div
+                  v-if="screenBadges(d).length > 0"
+                  class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs"
+                  data-testid="device-screen"
+                >
+                  <span class="text-gray-500"
+                    >{{ t('settings.broadcastBox.roomScreen.title')
+                    }}{{ t('common.colon') }}</span
+                  >
+                  <UBadge
+                    v-for="badge in screenBadges(d)"
+                    :key="badge.key"
+                    :color="badge.color"
+                    variant="subtle"
+                    size="sm"
+                  >
+                    {{ t(`settings.broadcastBox.roomScreen.${badge.key}`) }}
+                  </UBadge>
+                </div>
               </div>
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
                 <UButton
                   v-if="canManageDevices && isManageable(d)"
                   size="xs"
@@ -715,12 +804,54 @@ onMounted(refresh);
                 >
                   {{ t('settings.broadcastBox.sources.button') }}
                 </UButton>
+                <UButton
+                  v-if="canManageDevices && hasScreen(d)"
+                  size="xs"
+                  color="neutral"
+                  variant="soft"
+                  icon="i-lucide-tv"
+                  data-testid="open-room-screen"
+                  @click="openScreen(d)"
+                >
+                  {{ t('settings.broadcastBox.roomScreen.title') }}
+                </UButton>
                 <UBadge :color="deviceColor(d.status)" variant="soft">
                   {{ statusLabel('device', d.status) }}
                 </UBadge>
               </div>
             </div>
           </div>
+        </UCard>
+
+        <!-- Room screen: what every appliance shows unless it has its own -->
+        <UCard
+          v-if="anyScreen && canManageTown"
+          class="mb-6 overflow-visible"
+          data-testid="room-screen-card"
+        >
+          <template #header>
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <h3 class="text-lg font-semibold">
+                  {{ t('settings.broadcastBox.roomScreen.defaults.title') }}
+                </h3>
+                <p class="text-sm text-gray-600 dark:text-gray-400">
+                  {{
+                    t('settings.broadcastBox.roomScreen.defaults.description')
+                  }}
+                </p>
+              </div>
+              <UButton
+                color="neutral"
+                variant="soft"
+                icon="i-lucide-tv"
+                data-testid="open-room-screen-defaults"
+                @click="openScreen()"
+              >
+                {{ t('settings.broadcastBox.roomScreen.defaults.change') }}
+              </UButton>
+            </div>
+          </template>
         </UCard>
 
         <!-- Recording delivery: stopped recordings on their way -->
@@ -1125,6 +1256,13 @@ onMounted(refresh);
         :device="sourcesDevice"
         :recording="sourcesDeviceRecording"
         @saved="onSourcesSaved"
+      />
+
+      <RoomScreenDialog
+        v-model:open="screenOpen"
+        :device="screenDevice"
+        :recording="screenDeviceRecording"
+        @saved="loadScreens"
       />
 
       <UModal

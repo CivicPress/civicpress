@@ -246,6 +246,17 @@ database guarantee rather than a convention.
 
 ### Added
 
+- **Room screen settings for the Broadcast Box.** Settings → Broadcast Box now
+  configures what a box shows on a TV in the meeting room: on or off, a
+  background image, which parts are shown, and the text after a meeting. A town
+  default applies to every box unless the box has its own settings. Changes are
+  sent to the box at once, and again when it reconnects or reports older
+  settings. Changing a box needs `broadcast-box:devices:manage`, the default
+  `config:manage`. Nothing is shown for a box that does not report the `display`
+  capability. Images are re-encoded with `sharp` (new dependency), which removes
+  their metadata; SVG is refused. The box is also told the session's title when
+  a recording starts or resumes.
+
 - **`resolveInstanceContext()`** (`@civicpress/core`) — resolves the instance
   root ONCE (an explicit argument, or a single `.civicrc` walk-up) and derives
   `dataDir` / `systemDataDir` / `modulesDir` / `storageRoot` from it. It

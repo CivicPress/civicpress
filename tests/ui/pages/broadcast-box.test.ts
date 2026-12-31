@@ -75,6 +75,7 @@ const stubs = {
   UFormField: { template: '<div><slot /></div>' },
   USelectMenu: { template: '<select />' },
   UInput: { template: '<input />' },
+  USwitch: { template: '<input type="checkbox" />' },
   UIcon: true,
 };
 
@@ -765,5 +766,82 @@ describe('broadcast-box operator page — device rows', () => {
     } finally {
       (global as any).useI18n = saved;
     }
+  });
+});
+
+describe('room screen on the operator page', () => {
+  const PREFIX = 'settings.broadcastBox.roomScreen';
+  const withScreen = (
+    view: Record<string, unknown> = {},
+    connected = true,
+    capabilities: object = { display: 1 }
+  ) =>
+    civicApiMock.mockImplementation((url: string) => {
+      if (url === '/api/v1/broadcast-box/devices')
+        return Promise.resolve({
+          success: true,
+          devices: [{ ...devices[0], capabilities }],
+        });
+      if (url.endsWith('/health'))
+        return Promise.resolve({ connection: { connected } });
+      if (url.endsWith('/display'))
+        return Promise.resolve({
+          success: true,
+          display: { supported: true, applied: true, status: null, ...view },
+        });
+      return routeApi(url);
+    });
+  const shown = async () => {
+    const w = mountPage();
+    await flushPromises();
+    return {
+      button: w.find('[data-testid="open-room-screen"]').exists(),
+      card: w.find('[data-testid="room-screen-card"]').exists(),
+      badges: w
+        .findAll('[data-testid="device-screen"] .badge')
+        .map((b) => b.text().replace(`${PREFIX}.`, '')),
+    };
+  };
+
+  it('without the capability nothing is shown or asked for', async () => {
+    withScreen({}, true, {});
+    expect(await shown()).toEqual({ button: false, card: false, badges: [] });
+    expect(
+      civicApiMock.mock.calls.some(([url]) => String(url).includes('display'))
+    ).toBe(false);
+  });
+
+  it('shows the state, a problem, and settings not applied yet', async () => {
+    withScreen({
+      applied: false,
+      status: { state: 'waiting', error: 'image_download_failed' },
+    });
+    expect(await shown()).toEqual({
+      button: true,
+      card: true,
+      badges: ['states.waiting', 'errors.image_download_failed', 'notApplied'],
+    });
+  });
+
+  it('shows no state for a device that is offline', async () => {
+    withScreen({ status: { state: 'live', error: null } }, false);
+    expect((await shown()).badges).toEqual([]);
+  });
+
+  it('a clerk sees the state and cannot change anything', async () => {
+    withScreen({ status: { state: 'no_tv', error: null } });
+    hasPerm = (p) =>
+      !['broadcast-box:devices:manage', 'config:manage'].includes(p);
+    expect(await shown()).toEqual({
+      button: false,
+      card: false,
+      badges: ['states.no_tv'],
+    });
+  });
+
+  it('the default needs config:manage, a device devices:manage', async () => {
+    withScreen();
+    hasPerm = (p) => p !== 'config:manage';
+    expect(await shown()).toMatchObject({ button: true, card: false });
   });
 });

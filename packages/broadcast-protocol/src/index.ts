@@ -52,3 +52,21 @@ export function validateMessage(message: unknown): ValidationResult {
   );
   return { valid: false, errors };
 }
+
+/**
+ * Validate a value against one named definition of the schema, e.g.
+ * `displayApplyPayload`: payloads the message envelope leaves open.
+ */
+export function validateDefinition(
+  name: string,
+  value: unknown
+): ValidationResult {
+  const ref = `${String(schema.$id)}#/$defs/${name}`;
+  const validate = ajv.getSchema(ref);
+  if (!validate) throw new Error(`Unknown protocol definition: ${name}`);
+  if (validate(value)) return { valid: true, errors: [] };
+  const errors = (validate.errors ?? []).map((e: ErrorObject) =>
+    `${e.instancePath || '/'} ${e.message ?? ''}`.trim()
+  );
+  return { valid: false, errors };
+}

@@ -35,7 +35,7 @@ export type Timestamp = string;
 export type Visibility = "public" | "in_camera";
 
 /**
- * CP → device. Imperative action the device executes; `action` names it (e.g. start_session, stop_session, get_sources, preview.start, preview.stop, sources.set, record.start, stream.configure, stream.start, stream.stop, quality.set, watermark.set) and `payload` carries its args. The action set is open — the device's dispatch table is the source of truth — and per-action payloads are validated by the device's handlers, not this envelope.
+ * CP → device. Imperative action the device executes; `action` names it (e.g. start_session, stop_session, get_sources, preview.start, preview.stop, sources.set, record.start, stream.configure, stream.start, stream.stop, quality.set, watermark.set, display.apply) and `payload` carries its args. The action set is open — the device's dispatch table is the source of truth — and per-action payloads are validated by the device's handlers, not this envelope.
  */
 export interface Command {
   type: "command";
@@ -78,7 +78,7 @@ export interface Event {
   };
 }
 /**
- * device → CP. Periodic status snapshot (also serves as keepalive).
+ * device → CP. Periodic status snapshot (also serves as keepalive). A device with a room screen adds `payload.display`, see $defs/displayStatus.
  */
 export interface Status {
   type: "status";
