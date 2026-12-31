@@ -132,7 +132,14 @@ function memoryRecords(records: Record<string, any>[]) {
           return null;
         }
         const merged = { ...existing, ...patch };
-        rec.metadata = { ...rec.metadata, capture: merged };
+        const patched = options.patchMetadata?.({ ...rec.metadata }) ?? {};
+        rec.metadata = { ...rec.metadata, ...patched, capture: merged };
+        if (options.removeAttachedFileIds) {
+          const gone = options.removeAttachedFileIds(existing);
+          rec.attachedFiles = (rec.attachedFiles ?? []).filter(
+            (f: any) => !gone.includes(f?.id)
+          );
+        }
         if (options.appendAttachedFile) {
           const attached: any[] = rec.attachedFiles ?? [];
           if (!attached.some((f) => f?.id === options.appendAttachedFile.id)) {
@@ -164,6 +171,8 @@ interface Harness {
   notifier: { systemError: ReturnType<typeof vi.fn> };
   frames: any[];
   owner: { deviceId: string } | null;
+  /** The record's broadcast sessions. */
+  sessions: any[];
   send(payload: unknown): Promise<void>;
 }
 
@@ -211,6 +220,7 @@ async function makeHarness(
     notifier,
     frames: [],
     owner: { deviceId: DEVICE },
+    sessions: [],
     handler: undefined as any,
     async send(payload: unknown) {
       await h.handler.onMessage({
@@ -234,6 +244,7 @@ async function makeHarness(
   };
   (controller as any).sessionModel = {
     getByCivicPressSessionId: vi.fn(async () => h.owner),
+    list: vi.fn(async () => h.sessions),
   };
   h.handler = createDeviceRoomHandler({
     deviceAuthService: {} as any,
@@ -706,5 +717,205 @@ describe('processSessionManifest', () => {
     const capture = { segments: SEGMENTS };
     await h.send({ session_id: RECORD, capture, digest: 'NOT-HEX' });
     expect(lastFrame(h).payload.digest).toBe(manifestContentDigest(capture));
+  });
+});
+
+describe('a manifest and a manual publish', () => {
+  const PUBLIC_FILE = '11111111-1111-4111-8111-111111111111';
+  const TRANSCRIPT = '22222222-2222-4222-8222-222222222222';
+  const published = {
+    all_public: true,
+    redaction_status: 'complete',
+    public_file: PUBLIC_FILE,
+  };
+
+  it('a closed part declared after a manual publish takes the video and the transcript offline', async () => {
+    const h = await makeHarness(published);
+    const rec = h.records.byId.get(RECORD);
+    rec.attachedFiles = [{ id: PUBLIC_FILE }, { id: 'agenda' }];
+    Object.assign(rec.metadata, {
+      transcript_status: 'automated',
+      media: {
+        poster: 'p',
+        transcript: `/api/v1/storage/files/${TRANSCRIPT}`,
+        transcript_data: { segments: [{ start: 1, end: 2, text: 'x' }] },
+      },
+      minutes_status: 'draft',
+      topics: [{ title: 't' }],
+    });
+    const deleteFile = vi.fn(async () => true);
+    h.controller.setPublicFiles({
+      getFileById: vi.fn(async (id: string) => ({ id })),
+      deleteFile,
+    } as any);
+
+    await h.send(signedPayload({ duration_s: 60, segments: SEGMENTS }));
+
+    expect(lastFrame(h).payload.status).toBe('applied');
+    expect(rec.metadata.capture).toMatchObject({
+      av_file: 'raw-1',
+      all_public: null,
+      public_file: null,
+      redaction_status: 'pending',
+      segments: SEGMENTS,
+    });
+    expect(rec.attachedFiles).toEqual([{ id: 'agenda' }]);
+    expect(JSON.parse(JSON.stringify(rec.metadata))).toEqual({
+      capture: expect.anything(),
+      media: { poster: 'p' },
+    });
+    expect(deleteFile.mock.calls.map((c: any[]) => c[0])).toEqual([
+      PUBLIC_FILE,
+      TRANSCRIPT,
+    ]);
+    expect(h.notifier.systemError).toHaveBeenCalledTimes(1);
+    expect(h.notifier.systemError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dedupeKey: `bb:closed-part-withdrawn:${RECORD}`,
+        severity: 'critical',
+      })
+    );
+  });
+
+  it('a manual publish still waiting no longer counts, without an alert', async () => {
+    const h = await makeHarness({
+      all_public: true,
+      redaction_status: 'pending',
+    });
+    await h.send(signedPayload({ duration_s: 60, segments: SEGMENTS }));
+    expect(h.records.byId.get(RECORD).metadata.capture).toMatchObject({
+      all_public: null,
+      redaction_status: 'pending',
+    });
+    expect(h.notifier.systemError).not.toHaveBeenCalled();
+  });
+
+  it('a wholly public manifest leaves the publication alone', async () => {
+    const h = await makeHarness(published);
+    await h.send(
+      signedPayload({
+        duration_s: 60,
+        segments: [{ start: 0, end: 60, visibility: 'public' }],
+      })
+    );
+    expect(h.records.byId.get(RECORD).metadata.capture).toMatchObject(
+      published
+    );
+  });
+
+  it.each([
+    ['NOTHING_PUBLIC', [{ start: 0, end: 60, visibility: 'in_camera' }], []],
+    ['SEGMENTS_UNREADABLE', [{ start: 9, end: 2, visibility: 'public' }], []],
+    [
+      'CLOSED_PART_UNKNOWN',
+      undefined,
+      [{ metadata: { unconfirmedCloses: [{ at: 'x' }] } }],
+    ],
+    [
+      'CLOSED_PART_UNKNOWN',
+      undefined,
+      [
+        {
+          metadata: {
+            visibility: {
+              current: 'public',
+              transitions: [{ visibility: 'in_camera', at: 'x' }],
+            },
+          },
+        },
+      ],
+    ],
+  ])('publish is refused with %s and changes nothing', async (code, segments, sessions) => {
+    const h = await makeHarness({
+      redaction_status: 'awaiting_visibility',
+      duration_s: 60,
+      ...(segments ? { segments } : {}),
+    });
+    h.sessions = sessions;
+    await expect(
+      h.controller.overrideRedaction(RECORD, 'publish_public', 'clerk')
+    ).rejects.toMatchObject({ name: 'PublishRefusedError', code });
+    expect(h.records.writes).toBe(0);
+  });
+
+  it('publish refuses when the closed manifest arrives just before the write', async () => {
+    const h = await makeHarness({ redaction_status: 'awaiting_visibility' });
+    const rec = h.records.byId.get(RECORD);
+    h.records.getRecord.mockImplementationOnce(async () => {
+      const before = structuredClone(rec);
+      rec.metadata.capture.segments = [
+        { start: 0, end: 60, visibility: 'in_camera' },
+      ];
+      return before;
+    });
+    await expect(
+      h.controller.overrideRedaction(RECORD, 'publish_public', 'clerk')
+    ).rejects.toMatchObject({ code: 'NOTHING_PUBLIC' });
+    expect(h.records.writes).toBe(0);
+  });
+
+  it('retry ends an earlier manual publish', async () => {
+    const h = await makeHarness({ ...published, segments: SEGMENTS });
+    await h.controller.overrideRedaction(RECORD, 'retry', 'clerk');
+    expect(h.records.byId.get(RECORD).metadata.capture.all_public).toBeNull();
+  });
+});
+
+describe('a switch to in camera that was never confirmed', () => {
+  const T0 = Date.parse('2026-06-01T10:00:00.000Z');
+  const session = (metadata: Record<string, unknown>) => ({
+    id: 's-1',
+    startedAt: new Date(T0),
+    stoppedAt: new Date(T0 + 600_000),
+    metadata,
+  });
+  const allPublic = {
+    duration_s: 600,
+    segments: [{ start: 0, end: 600, visibility: 'public' }],
+  };
+
+  it('closes the recording from the press to the confirmed return, and says so', async () => {
+    const h = await makeHarness({ redaction_status: 'pending' });
+    h.sessions = [
+      session({
+        unconfirmedCloses: [
+          {
+            at: new Date(T0 + 200_000).toISOString(),
+            until: new Date(T0 + 400_000).toISOString(),
+          },
+        ],
+      }),
+    ];
+    const payload = signedPayload(allPublic);
+    await h.send(payload);
+    expect(h.records.byId.get(RECORD).metadata.capture.segments).toEqual([
+      { start: 0, end: 195, visibility: 'public' },
+      { start: 195, end: 405, visibility: 'in_camera' },
+      { start: 405, end: 600, visibility: 'public' },
+    ]);
+    expect(h.notifier.systemError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dedupeKey: `bb:closed-on-request:${RECORD}`,
+        severity: 'warning',
+        body: expect.stringContaining('0:03:15 to 0:06:45'),
+      })
+    );
+    // The same manifest again is still a duplicate.
+    await h.send(payload);
+    expect(lastFrame(h).payload.status).toBe('duplicate');
+    expect(h.notifier.systemError).toHaveBeenCalledTimes(1);
+  });
+
+  it('a manifest is not applied while the sessions cannot be read', async () => {
+    const h = await makeHarness({ redaction_status: 'pending' });
+    (h.controller as any).sessionModel.list.mockRejectedValueOnce(
+      new Error('database is locked')
+    );
+    await h.send(signedPayload(allPublic));
+    expect(lastFrame(h).payload).toMatchObject({
+      code: 'ERR_TRANSIENT',
+      retryable: true,
+    });
+    expect(h.records.writes).toBe(0);
   });
 });

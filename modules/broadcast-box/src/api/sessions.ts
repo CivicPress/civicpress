@@ -20,6 +20,7 @@ interface AuthenticatedRequest extends Request {
 import {
   SessionLostOnDeviceError,
   SourceMissingError,
+  PublishRefusedError,
   VisibilityNotConfirmedError,
   cleanSourceOverride,
   type SessionController,
@@ -289,7 +290,8 @@ export function createSessionsRouter(
   /**
    * POST /api/v1/broadcast-box/sessions/:id/visibility
    * Switch a recording session between public and in-camera. Succeeds only
-   * once the device has confirmed the change (502 otherwise — nothing changed).
+   * once the device has confirmed the change. 502 otherwise: the visibility is
+   * unchanged, and the time of an unconfirmed switch to in camera is kept.
    */
   router.post(
     '/:id/visibility',
@@ -527,8 +529,9 @@ export function createSessionsRouter(
    * Gated on `storage:manage` — the same authority that governs storage
    * configuration. Actions:
    *   - retry           → re-queue the redaction (attempts reset)
-   *   - publish_public  → operator ATTESTS the recording is all-public
-   *                       (in-camera segments, if declared, still win)
+   *   - publish_public  → operator vouches for the time nobody declared;
+   *                       declared closed segments stay hidden. 409 with a
+   *                       code (PublishRefusal) when it cannot be done.
    * Publishing always flows through the worker's verified path.
    */
   router.post(
@@ -563,6 +566,12 @@ export function createSessionsRouter(
           recordId: req.params.recordId,
           error: error instanceof Error ? error.message : String(error),
         });
+        if (error instanceof PublishRefusedError) {
+          return res.status(409).json({
+            success: false,
+            error: { code: error.code, message: error.message },
+          });
+        }
         const statusCode =
           error instanceof Error && error.message.includes('not found')
             ? 404

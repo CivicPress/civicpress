@@ -33,6 +33,7 @@ import { UploadProcessor } from './services/upload-processor.js';
 import { TempSweeper, type SweeperStorage } from './services/temp-sweeper.js';
 import { UploadJobModel } from './models/upload-job.js';
 import { RedactionWorker } from './services/redaction-worker.js';
+import { PublishedClosedPartsSweep } from './services/published-closed-parts.js';
 import { FfmpegMediaProcessor } from './services/redaction-ffmpeg.js';
 import { MediaJobQueue } from './services/media-jobs.js';
 import { DeviceEventModel } from './models/device-event.js';
@@ -577,6 +578,44 @@ export async function registerBroadcastBoxServices(
         error,
       });
     }
+  }
+
+  // Broadcasts of closed sessions not proven ended before a restart. The rows
+  // are read now; its timers are unref'd.
+  try {
+    const controller = container.resolve<SessionController>(
+      'broadcastBoxSessionController'
+    );
+    controller.startBroadcastWatch();
+    container.registerInstance('broadcastBoxBroadcastWatch', {
+      stop: () => controller.stopBroadcastWatch(),
+    });
+  } catch (error) {
+    logger.warn('Failed to watch for broadcasts that are still ending', {
+      operation: 'broadcast-box:session:broadcast-watch-start-failed',
+      error,
+    });
+  }
+
+  // Manually published recordings with a declared closed part: taken offline
+  // and made again. Runs whether or not the redaction worker does.
+  try {
+    const storage = container.resolve<CloudUuidStorageService>('storage');
+    container
+      .resolve<SessionController>('broadcastBoxSessionController')
+      .setPublicFiles(storage as any);
+    const closedParts = new PublishedClosedPartsSweep({
+      records: container.resolve<RecordManager>('recordManager') as any,
+      storage: storage as any,
+      alerts: container.resolve<BroadcastBoxAlerts>('broadcastBoxAlerts'),
+    });
+    closedParts.start();
+    container.registerInstance('broadcastBoxClosedPartsSweep', closedParts);
+  } catch (error) {
+    logger.warn('Failed to start the check of published closed parts', {
+      operation: 'broadcast-box:closed-parts:start-failed',
+      error,
+    });
   }
 
   // P1-C: the media-job queue exists whenever the module mounts, so the

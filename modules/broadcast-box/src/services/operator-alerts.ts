@@ -26,6 +26,13 @@
  *   bb:recording-interrupted:<sessionId>   a restart ended the recording
  *   bb:recording-resume-failed:<sessionId> a resume failed, being retried
  *   bb:visibility-not-applied:<sessionId>  a switch kept for a resume failed
+ *   bb:closed-part-withdrawn:<recordId>    a public recording was taken offline
+ *                                          to hide a declared closed part
+ *   bb:closed-part-withdraw-failed:<recordId>  ... and that did not work (yet)
+ *   bb:closed-on-request:<recordId>        time kept closed because a switch
+ *                                          to in camera was never confirmed
+ *   bb:broadcast-not-ended:<sessionId>:<at> no proof that the broadcast ended
+ *                                          when the session was closed
  *
  * (`bb:recording-unconfirmed:*` and `bb:recording-needs-attention:*` are
  * raised by RecordingStatusService.)
@@ -77,6 +84,16 @@ export const visibilityNotAppliedKey = (sessionId: string) =>
 /** P2 section 5: the device no longer held the session it was asked to resume. */
 export const recordingInterruptedKey = (sessionId: string) =>
   `bb:recording-interrupted:${sessionId}`;
+
+export const closedPartWithdrawnKey = (recordId: string) =>
+  `bb:closed-part-withdrawn:${recordId}`;
+export const closedPartWithdrawFailedKey = (recordId: string) =>
+  `bb:closed-part-withdraw-failed:${recordId}`;
+export const closedOnRequestKey = (recordId: string) =>
+  `bb:closed-on-request:${recordId}`;
+/** `since`: when the box answered, so a second closed part gets its own entry. */
+export const broadcastNotEndedKey = (sessionId: string, since: string) =>
+  `bb:broadcast-not-ended:${sessionId}:${since}`;
 
 /** The slice of core's OperatorNotifier used here. */
 export interface AlertNotifier {
@@ -300,6 +317,108 @@ export class BroadcastBoxAlerts {
         digest: input.digest,
       },
       dedupeKey: manifestChangedAfterRedactionKey(input.recordId),
+      severity: 'critical',
+    });
+  }
+
+  /** A published recording with a declared closed part is taken offline. */
+  closedPartWithdrawn(input: {
+    recordId: string;
+    title?: string;
+    /** The private original is in storage, so both can be made again. */
+    canRemake: boolean;
+  }): Promise<number | null> {
+    return this.raise({
+      title: `Public recording taken offline: ${input.title || input.recordId}`,
+      body:
+        'This recording was published by hand, and the device declared a part ' +
+        'of the meeting as closed. The public video and transcript did not ' +
+        'leave that part out for certain, so both are taken offline. ' +
+        (input.canRemake
+          ? 'CivicPress makes them again without the closed part. '
+          : 'The original recording was not found in storage, so they cannot ' +
+            'be made again automatically. ') +
+        'The original recording is not changed. Check whether anyone ' +
+        'downloaded the published version. Earlier versions of the record in ' +
+        'its history may still hold the old transcript text.',
+      data: { recordId: input.recordId, canRemake: input.canRemake },
+      dedupeKey: closedPartWithdrawnKey(input.recordId),
+      severity: 'critical',
+    });
+  }
+
+  /** Taking it offline failed; it is tried again every minute. */
+  closedPartWithdrawFailed(input: {
+    recordId: string;
+    error: unknown;
+  }): Promise<number | null> {
+    const error = errorText(input.error);
+    return this.raise({
+      title: `A closed part may still be public: ${input.recordId}`,
+      body:
+        `CivicPress could not take this public recording offline: ${error}. ` +
+        `It tries again every minute. Until it works, change the record's ` +
+        `status so that it is not public.`,
+      data: { recordId: input.recordId, error },
+      dedupeKey: closedPartWithdrawFailedKey(input.recordId),
+      severity: 'critical',
+    });
+  }
+
+  /**
+   * Parts of a recording are kept closed because the operator asked for it
+   * and the device never confirmed: public time may be hidden with them.
+   */
+  closedOnRequest(input: {
+    recordId: string;
+    windows: Array<{ start: number; end: number }>;
+  }): Promise<number | null> {
+    const clock = (s: number) => {
+      const t = Math.round(s);
+      const mm = String(Math.floor((t % 3600) / 60)).padStart(2, '0');
+      const ss = String(t % 60).padStart(2, '0');
+      return `${Math.floor(t / 3600)}:${mm}:${ss}`;
+    };
+    const parts = input.windows
+      .map((w) => `${clock(w.start)} to ${clock(w.end)}`)
+      .join(', ');
+    return this.raise({
+      title: `Part of a recording kept closed: ${input.recordId}`,
+      body:
+        `The switch to in camera was asked for, but the device did not ` +
+        `confirm it at the time and recorded that part as public. CivicPress ` +
+        `treats it as closed until the confirmed return to public: ${parts} ` +
+        `in the recording. It is left out of the public video and transcript. ` +
+        `The times are estimated on the safe side, so some public minutes may ` +
+        `be hidden too; the original recording is complete.`,
+      data: { recordId: input.recordId, windows: input.windows },
+      dedupeKey: closedOnRequestKey(input.recordId),
+      severity: 'warning',
+    });
+  }
+
+  /** The session was closed and nothing proves that the broadcast ended. */
+  broadcastNotEnded(input: {
+    sessionId: string;
+    deviceId: string;
+    civicpressSessionId?: string;
+    label: string;
+    since: string;
+  }): Promise<number | null> {
+    return this.raise({
+      title: `The broadcast may still be on during a closed session: ${input.label}`,
+      body:
+        `The session was switched to in camera at ${input.since}, and the ` +
+        `device has not confirmed that its live broadcast ended. Viewers may ` +
+        `still see and hear the room. Stop the event on the broadcast ` +
+        `service, or disconnect the box from the network.`,
+      data: {
+        sessionId: input.sessionId,
+        deviceId: input.deviceId,
+        civicpressSessionId: input.civicpressSessionId,
+        since: input.since,
+      },
+      dedupeKey: broadcastNotEndedKey(input.sessionId, input.since),
       severity: 'critical',
     });
   }

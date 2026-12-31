@@ -694,6 +694,13 @@ export class DeviceRoomHandler implements RoomTypeHandler {
     deviceAuth: NonNullable<AuthResult['deviceAuth']>
   ): Promise<void> {
     const payload = message.payload;
+    const status = payload?.eventData ?? payload;
+    const reportedAt = Number(status?.timestamp) * 1000;
+    void this.config.sessionController?.noteBroadcastStatus?.(
+      deviceAuth.deviceId,
+      status?.streaming?.streaming,
+      Number.isFinite(reportedAt) ? reportedAt : undefined
+    );
 
     // Create event context for the status handler
     const eventContext = {
@@ -747,6 +754,7 @@ export class DeviceRoomHandler implements RoomTypeHandler {
             sessionId: reported.session_id ?? null,
             visibility: reported.visibility ?? null,
             state: typeof reported.state === 'string' ? reported.state : null,
+            streaming: body?.streaming?.streaming === true,
             heldSessionId:
               typeof held?.session_id === 'string' ? held.session_id : null,
             uploadsPending: pendingUploads(
@@ -772,6 +780,14 @@ export class DeviceRoomHandler implements RoomTypeHandler {
     clientId: string,
     deviceAuth: NonNullable<AuthResult['deviceAuth']>
   ): Promise<void> {
+    if (message?.event === 'streaming.rtmp.stopped') {
+      const body = message.payload?.eventData ?? message.payload;
+      const id = body?.session_id ?? body?.sessionId;
+      void this.config.sessionController?.noteBroadcastStopped?.(
+        deviceAuth.deviceId,
+        typeof id === 'string' && id ? id : undefined
+      );
+    }
     const eventContext = {
       deviceId: deviceAuth.deviceId,
       clientId,

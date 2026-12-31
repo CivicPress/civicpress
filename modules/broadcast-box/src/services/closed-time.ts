@@ -1,0 +1,189 @@
+/**
+ * Time that must stay closed because the operator asked for it, although the
+ * device never confirmed the switch to in camera.
+ *
+ * The device's manifest calls that time public. Everything from the press
+ * until a CONFIRMED return to public is treated as closed. The recording has
+ * no wall clock, so a press is placed in it from both ends (session start and
+ * stop) and the earlier position is used: closed time may be a little too
+ * long, never too short.
+ */
+
+import {
+  mergeRanges,
+  subtractRanges,
+  type CaptureSegment,
+  type TimeRange,
+} from '@civicpress/transcription';
+import type {
+  BroadcastSession,
+  SessionMetadata,
+  UnconfirmedClose,
+} from '../types/index.js';
+
+/** Clock and command latency allowed for around a press, in seconds. */
+export const CLOSE_MARGIN_S = 5;
+
+const isOpen = (c: UnconfirmedClose) => !c.until;
+
+/** A press still waiting for a confirmed return to public. */
+export function openClose(
+  metadata: SessionMetadata | undefined
+): UnconfirmedClose | undefined {
+  return metadata?.unconfirmedCloses?.find(isOpen);
+}
+
+/** Add a press; one that is already open (earlier) covers it. */
+export function withClosePress(
+  metadata: SessionMetadata,
+  at: string
+): SessionMetadata {
+  if (openClose(metadata)) return metadata;
+  // The return to public was confirmed after this press, before it was noted.
+  const current = metadata.visibility;
+  const until =
+    current?.current === 'public' && current.changedAt > at
+      ? current.changedAt
+      : undefined;
+  return {
+    ...metadata,
+    unconfirmedCloses: [
+      ...(metadata.unconfirmedCloses ?? []),
+      until ? { at, until } : { at },
+    ],
+  };
+}
+
+/** Forget a press the device confirmed at once: its own record is exact. */
+export function withoutClosePress(
+  metadata: SessionMetadata,
+  at: string
+): SessionMetadata {
+  const { unconfirmedCloses, ...rest } = metadata;
+  const kept = (unconfirmedCloses ?? []).filter((c) => c.at !== at || !isOpen(c));
+  return kept.length ? { ...rest, unconfirmedCloses: kept } : rest;
+}
+
+/** The device confirmed a visibility: settle the open press accordingly. */
+export function settleClosePress(
+  metadata: SessionMetadata,
+  visibility: 'public' | 'in_camera',
+  at: string
+): SessionMetadata {
+  if (!openClose(metadata)) return metadata;
+  return {
+    ...metadata,
+    unconfirmedCloses: metadata.unconfirmedCloses!.map((c) =>
+      !isOpen(c)
+        ? c
+        : visibility === 'public'
+          ? { ...c, until: at }
+          : { ...c, confirmedAt: c.confirmedAt ?? at }
+    ),
+  };
+}
+
+/** Did this session have closed time, confirmed or only asked for? */
+export function hadClosedTime(metadata: SessionMetadata | undefined): boolean {
+  return (
+    !!metadata?.unconfirmedCloses?.length ||
+    metadata?.visibility?.current === 'in_camera' ||
+    !!metadata?.visibility?.transitions?.some(
+      (t) => t.visibility === 'in_camera'
+    )
+  );
+}
+
+/** Seconds the device did not record before `atMs`, as far as it is known. */
+function knownGapsBefore(metadata: SessionMetadata, atMs: number): number {
+  let gaps = 0;
+  for (const r of metadata.resumes ?? []) {
+    if (Date.parse(r.at) <= atMs) gaps += r.gapSeconds ?? 0;
+  }
+  let lostAt: number | null = null;
+  for (const a of metadata.captureAlerts ?? []) {
+    const t = Date.parse(a.receivedAt ?? a.at);
+    if (!Number.isFinite(t) || t > atMs) continue;
+    if (a.kind === 'device_lost' || a.kind === 'process_exited') {
+      lostAt ??= t;
+    } else if (a.kind === 'recovered' && lostAt !== null) {
+      gaps += (t - lostAt) / 1000;
+      lostAt = null;
+    }
+  }
+  // Still lost at the press: nothing was recorded since.
+  return lostAt === null ? gaps : gaps + (atMs - lostAt) / 1000;
+}
+
+/** The asked-for closed time in seconds of a recording of `durationS`. */
+export function closedWindows(
+  session: Pick<BroadcastSession, 'startedAt' | 'stoppedAt' | 'metadata'>,
+  durationS: number
+): TimeRange[] {
+  const metadata = session.metadata ?? {};
+  const startMs = session.startedAt?.getTime() ?? NaN;
+  const stopMs = session.stoppedAt?.getTime() ?? NaN;
+  return mergeRanges(
+    (metadata.unconfirmedCloses ?? []).map((c) => {
+      const atMs = Date.parse(c.at);
+      const positions = [
+        (atMs - startMs) / 1000 - knownGapsBefore(metadata, atMs),
+        durationS - (stopMs - atMs) / 1000,
+      ].filter(Number.isFinite);
+      const from = positions.length ? Math.min(...positions) : 0;
+      // Beyond the end: the press cannot be placed, so all of it is closed.
+      const start = from >= durationS ? 0 : Math.max(0, from - CLOSE_MARGIN_S);
+      const back = c.until
+        ? (Date.parse(c.until) - startMs) / 1000 + CLOSE_MARGIN_S
+        : NaN;
+      const end = Number.isFinite(back) ? Math.min(durationS, back) : durationS;
+      return { start, end: Math.max(end, start) };
+    })
+  );
+}
+
+/** Length of the recording a manifest describes, in seconds. */
+export function declaredDuration(
+  segments: CaptureSegment[],
+  durationS: unknown
+): number {
+  return Math.max(
+    typeof durationS === 'number' && Number.isFinite(durationS) ? durationS : 0,
+    ...segments.map((s) => (Number.isFinite(s?.end) ? s.end : 0))
+  );
+}
+
+/**
+ * Close `windows` in the declared segments. `hidden` is the time the device
+ * called public that this takes away. Segments that cannot be read are
+ * returned as they are: they hold the recording anyway.
+ */
+export function closeWindows(
+  segments: CaptureSegment[],
+  windows: TimeRange[]
+): { segments: CaptureSegment[]; hidden: TimeRange[] } {
+  const readable = segments.every(
+    (s) => s && Number.isFinite(s.start) && Number.isFinite(s.end)
+  );
+  if (!readable || windows.length === 0) return { segments, hidden: [] };
+
+  const open = segments.filter((s) => s.visibility === 'public');
+  const closed = segments.filter((s) => s.visibility !== 'public');
+  const range = ({ start, end }: TimeRange) => ({ start, end });
+  const stillPublic = open.flatMap((s) => subtractRanges([range(s)], windows));
+  const hidden = subtractRanges(
+    mergeRanges(open.map(range)),
+    mergeRanges([...stillPublic, ...closed.map(range)])
+  );
+  return {
+    segments: [
+      ...stillPublic.map((r) => ({ ...r, visibility: 'public' as const })),
+      ...closed,
+      ...subtractRanges(windows, mergeRanges(closed.map(range))).map((r) => ({
+        ...r,
+        visibility: 'in_camera' as const,
+      })),
+    ].sort((a, b) => a.start - b.start),
+    hidden,
+  };
+}

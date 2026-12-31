@@ -1,0 +1,432 @@
+/**
+ * Closing a session over the real wire: a real in-process realtime server,
+ * the mounted broadcast-box module and a device WebSocket (no hardware).
+ * What the device says in its ack, events, status reports and manifest must
+ * end up in the session, the record and the operator inbox.
+ *
+ * (Setup copied from device-ws-resume.test.ts.)
+ */
+
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import * as crypto from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
+import * as os from 'node:os';
+import { execSync } from 'node:child_process';
+import yaml from 'js-yaml';
+import WebSocket from 'ws';
+
+import { CivicPress } from '@civicpress/core';
+import { CentralConfigManager } from '../../core/dist/config/central-config.js';
+import {
+  RecordSchemaBuilder,
+  setModuleResolver,
+} from '../../core/dist/records/record-schema-builder.js';
+import { ModuleResolver } from '../../core/dist/modules/module-resolver.js';
+import { startInProcessRealtime } from '../../modules/api/src/realtime-bootstrap.js';
+import { startInProcessBroadcastBox } from '../../modules/api/src/broadcast-box-bootstrap.js';
+
+const SYSTEM_USER = { id: 1, username: 'system', role: 'admin' };
+const silentLogger = {
+  info() {},
+  warn() {},
+  error() {},
+  debug() {},
+} as any;
+
+function frontmatter(md: string): Record<string, any> {
+  const m = md.match(/^---\n([\s\S]*?)\n---/);
+  if (!m) throw new Error('no frontmatter found');
+  return yaml.load(m[1]) as Record<string, any>;
+}
+
+// A free-ish port for the realtime WS server (range avoids common collisions).
+function pickPort(): number {
+  return 4900 + Math.floor(Date.now() % 800);
+}
+
+describe('a closed session over the real wire (real realtime + mounted module)', () => {
+  let testDir: string;
+  let dataDir: string;
+  let civic: any;
+  let recordManager: any;
+  let realtime: { server: any; started: boolean } | null = null;
+  let bbMount: { started: boolean; stop: () => void } | null = null;
+  let ws: WebSocket | null = null;
+  const port = pickPort();
+
+  beforeEach(async () => {
+    testDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bb-ws-closed-'));
+    dataDir = path.join(testDir, 'data');
+    const systemDataDir = path.join(testDir, '.system-data'); // = dirname(dataDir)/.system-data
+    await fs.mkdir(dataDir, { recursive: true });
+    await fs.mkdir(path.join(dataDir, '.civic'), { recursive: true });
+    await fs.mkdir(path.join(dataDir, 'records'), { recursive: true });
+    await fs.mkdir(systemDataDir, { recursive: true });
+    execSync('git init', { cwd: dataDir, stdio: 'ignore' });
+    execSync('git config user.name "Test"', { cwd: dataDir, stdio: 'ignore' });
+    execSync('git config user.email "t@e.com"', {
+      cwd: dataDir,
+      stdio: 'ignore',
+    });
+
+    // realtime.yml so the WS server binds a known, non-colliding loopback port.
+    await fs.writeFile(
+      path.join(systemDataDir, 'realtime.yml'),
+      yaml.dump({
+        realtime: {
+          enabled: true,
+          port,
+          host: '127.0.0.1',
+          path: '/realtime',
+          rate_limiting: { messages_per_second: 10 },
+        },
+      })
+    );
+
+    civic = new CivicPress({
+      dataDir,
+      database: {
+        type: 'sqlite',
+        sqlite: { file: path.join(systemDataDir, 'test.db') },
+      },
+    });
+    await civic.initialize();
+    recordManager = civic.getRecordManager();
+
+    setModuleResolver(new ModuleResolver(path.join(process.cwd(), 'modules')));
+    vi.spyOn(CentralConfigManager, 'getModules').mockReturnValue([
+      'broadcast-box',
+    ]);
+    RecordSchemaBuilder.clearCache();
+  });
+
+  afterEach(async () => {
+    try {
+      ws?.close();
+    } catch {
+      /* ignore */
+    }
+    try {
+      bbMount?.stop();
+    } catch {
+      /* ignore */
+    }
+    try {
+      await realtime?.server?.shutdown();
+    } catch {
+      /* ignore */
+    }
+    ws = null;
+    bbMount = null;
+    realtime = null;
+    vi.restoreAllMocks();
+    RecordSchemaBuilder.clearCache();
+    try {
+      await civic?.shutdown();
+    } catch {
+      /* ignore */
+    }
+    await new Promise((r) => setTimeout(r, 150));
+    await fs.rm(testDir, { recursive: true, force: true }).catch(() => {});
+  });
+
+  async function seedSessionRecord(): Promise<string> {
+    await recordManager.createRecord(
+      {
+        title: 'Regular Council Meeting',
+        type: 'session',
+        content: '# Meeting',
+        status: 'published',
+        metadata: {},
+      },
+      SYSTEM_USER
+    );
+    const { records } = await recordManager.listRecords({ type: 'session' });
+    return records[0].id;
+  }
+
+  async function mount() {
+    realtime = await startInProcessRealtime(civic, silentLogger, true);
+    const express = (await import('express')).default;
+    const app = express();
+    app.use(express.json());
+    bbMount = await startInProcessBroadcastBox(civic, app, silentLogger, {
+      enabled: true,
+      realtimeServer: realtime.server,
+    });
+    const container = civic.getContainer();
+    const deviceManager = container.resolve('broadcastBoxDeviceManager');
+    const deviceAuth = container.resolve('broadcastBoxDeviceAuth');
+    const enrollment = await deviceManager.enrollDevice({ name: 'Cam' });
+    const device = await deviceManager.registerDevice({
+      deviceUuid: enrollment.deviceUuid,
+      enrollmentCode: enrollment.enrollmentCode,
+      name: 'Cam',
+    });
+    const { token } = await deviceAuth.generateToken({
+      deviceId: device.id,
+      deviceUuid: device.deviceUuid,
+      organizationId: device.organizationId,
+    });
+    return { container, deviceManager, device, token };
+  }
+
+  function connectDevice(
+    deviceUuid: string,
+    token: string,
+    onFrame: (m: any, sock: WebSocket) => void = () => {}
+  ) {
+    const inbound: any[] = [];
+    const sock = new WebSocket(
+      `ws://127.0.0.1:${port}/realtime/devices/${deviceUuid}`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    const closed = new Promise<{ code: number; reason: string }>((r) =>
+      sock.on('close', (code, reason) => r({ code, reason: String(reason) }))
+    );
+    sock.on('message', (d) => {
+      const m = JSON.parse(d.toString());
+      inbound.push(m);
+      onFrame(m, sock);
+    });
+    sock.on('error', () => {});
+    const waitFor = async (
+      pred: (m: any) => boolean,
+      ms: number,
+      what: string
+    ) => {
+      const deadline = Date.now() + ms;
+      while (Date.now() < deadline) {
+        const m = inbound.find(pred);
+        if (m) return m;
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      throw new Error(`timed out waiting for ${what}`);
+    };
+    return { sock, inbound, closed, waitFor };
+  }
+
+  /** A recording session on a connected device that answers `answer(m)`. */
+  async function recording(answer: (m: any) => Record<string, unknown> | null) {
+    const { container, device, token } = await mount();
+    const controller: any = container.resolve('broadcastBoxSessionController');
+    const recordId = await seedSessionRecord();
+    const dev = connectDevice(device.deviceUuid, token, (m, sock) => {
+      if (m.type !== 'command' || !m.id) return;
+      const reply =
+        m.action === 'set_visibility' ? answer(m) : { success: true };
+      if (reply) {
+        sock.send(
+          JSON.stringify({
+            type: 'ack',
+            commandId: m.id,
+            timestamp: new Date().toISOString(),
+            ...reply,
+          })
+        );
+      }
+    });
+    ws = dev.sock;
+    await dev.waitFor(
+      (m) => m.type === 'control' && m.event === 'connection.ack',
+      5000,
+      'connection.ack'
+    );
+    const session = await controller.startSession({
+      deviceId: device.id,
+      civicpressSessionId: recordId,
+    });
+    const send = (frame: any) => dev.sock.send(JSON.stringify(frame));
+    const metadata = async () =>
+      (await controller.sessionModel.getById(session.id)).metadata;
+    return { controller, session, recordId, device, send, metadata };
+  }
+  const inbox = () =>
+    civic
+      .getDatabaseService()
+      .getAdapter()
+      .query('SELECT dedupe_key, severity FROM operator_notifications');
+  const settle = () => new Promise((r) => setTimeout(r, 300));
+
+  it('ack "stopping": marked until streaming.rtmp.stopped of this session', async () => {
+    const { controller, session, send, metadata } = await recording(() => ({
+      success: true,
+      result: { status: 'ok', broadcast: 'stopping' },
+    }));
+    await controller.setSessionVisibility(session.id, 'in_camera');
+    const status = (streaming: boolean, timestamp: number) =>
+      send({
+        type: 'status',
+        payload: {
+          timestamp,
+          session: {
+            session_id: session.id,
+            visibility: 'in_camera',
+            state: 'capturing',
+          },
+          streaming: { configured: true, streaming },
+        },
+      });
+    status(true, Date.now() / 1000 + 1);
+    status(false, Date.now() / 1000 - 60); // older than the ack
+    await settle();
+    expect(await metadata()).toMatchObject({
+      visibility: { current: 'in_camera' },
+      broadcastEnding: { deviceAckAt: expect.any(String) },
+    });
+
+    send({
+      type: 'event',
+      event: 'streaming.rtmp.stopped',
+      payload: { platform: 'x', session_id: session.id },
+    });
+    await vi.waitFor(async () =>
+      expect((await metadata()).broadcastEnding).toBeUndefined()
+    );
+    expect(await inbox()).toEqual([]);
+  }, 30000);
+
+  it('ack "stopping": a newer status without a broadcast is proof too', async () => {
+    const { controller, session, send, metadata } = await recording(() => ({
+      success: true,
+      result: { broadcast: 'stopping' },
+    }));
+    await controller.setSessionVisibility(session.id, 'in_camera');
+    expect((await metadata()).broadcastEnding).toBeDefined();
+    send({
+      type: 'status',
+      payload: {
+        timestamp: Date.now() / 1000 + 1,
+        streaming: { configured: true, streaming: false },
+      },
+    });
+    await vi.waitFor(async () =>
+      expect((await metadata()).broadcastEnding).toBeUndefined()
+    );
+  }, 30000);
+
+  it('no ack: the recording is closed from the press when the manifest arrives', async () => {
+    const { controller, session, recordId, device, send } = await recording(
+      () => null
+    );
+    await expect(
+      controller.setSessionVisibility(session.id, 'in_camera')
+    ).rejects.toMatchObject({ name: 'VisibilityNotConfirmedError' });
+
+    // The meeting had run for ten minutes at the press, and goes on for five.
+    const stored = await controller.sessionModel.getById(session.id);
+    const pressed = Date.parse(stored.metadata.unconfirmedCloses[0].at);
+    await controller.sessionModel.update(session.id, {
+      status: 'stopping',
+      startedAt: new Date(pressed - 600_000),
+      stoppedAt: new Date(pressed + 300_000),
+    });
+    send({
+      type: 'session.manifest',
+      payload: {
+        session_id: recordId,
+        digest: 'a'.repeat(64),
+        capture: {
+          device: device.id,
+          duration_s: 900,
+          segments: [{ start: 0, end: 900, visibility: 'public' }],
+        },
+      },
+    });
+    await vi.waitFor(async () => {
+      const rec = await recordManager.getRecord(recordId);
+      expect(rec.metadata.capture?.segments).toEqual([
+        { start: 0, end: 595, visibility: 'public' },
+        { start: 595, end: 900, visibility: 'in_camera' },
+      ]);
+    }, 5000);
+    await vi.waitFor(async () =>
+      expect(await inbox()).toEqual([
+        {
+          dedupe_key: `bb:closed-on-request:${recordId}`,
+          severity: 'warning',
+        },
+      ])
+    );
+  }, 30000);
+
+  it('a manifest with a closed part after a manual publish takes the public file offline', async () => {
+    const { recordId, device, send } = await recording(() => null);
+    const publicFile = {
+      id: '11111111-1111-4111-8111-111111111111',
+      path: '/api/v1/storage/files/11111111-1111-4111-8111-111111111111',
+      original_name: 'public.mp4',
+      category: 'Recording',
+    };
+    await recordManager.mergeCapture(
+      recordId,
+      {
+        device: device.id,
+        av_file: '22222222-2222-4222-8222-222222222222',
+        all_public: true,
+        redaction_status: 'complete',
+        public_file: publicFile.id,
+        closed_parts_rule: 1,
+      },
+      SYSTEM_USER,
+      { appendAttachedFile: publicFile }
+    );
+    const segments = [
+      { start: 0, end: 20, visibility: 'public' },
+      { start: 20, end: 40, visibility: 'in_camera' },
+    ];
+    send({
+      type: 'session.manifest',
+      payload: {
+        session_id: recordId,
+        digest: 'b'.repeat(64),
+        capture: { device: device.id, duration_s: 40, segments },
+      },
+    });
+    await vi.waitFor(async () => {
+      const rec = await recordManager.getRecord(recordId);
+      expect(rec.metadata.capture).toMatchObject({ segments, all_public: null });
+      expect(rec.metadata.capture.public_file).toBeNull();
+      expect(rec.attachedFiles ?? []).toEqual([]);
+    }, 5000);
+    await vi.waitFor(async () =>
+      expect(await inbox()).toEqual([
+        {
+          dedupe_key: `bb:closed-part-withdrawn:${recordId}`,
+          severity: 'critical',
+        },
+      ])
+    );
+  }, 30000);
+
+  it('start-up: a recording published over a closed part goes offline', async () => {
+    const recordId = await seedSessionRecord();
+    await recordManager.mergeCapture(
+      recordId,
+      {
+        device: 'bb-001',
+        av_file: '22222222-2222-4222-8222-222222222222',
+        all_public: true,
+        redaction_status: 'complete',
+        public_file: '11111111-1111-4111-8111-111111111111',
+        segments: [{ start: 0, end: 20, visibility: 'in_camera' }],
+      },
+      SYSTEM_USER
+    );
+    const { container } = await mount();
+    expect(container.isRegistered('broadcastBoxBroadcastWatch')).toBe(true);
+    await vi.waitFor(async () => {
+      const { capture } = (await recordManager.getRecord(recordId)).metadata;
+      expect(capture).toMatchObject({ all_public: null, public_file: null });
+      expect(capture.redaction_status).toBe('pending');
+    }, 8000);
+    expect(await inbox()).toEqual([
+      {
+        dedupe_key: `bb:closed-part-withdrawn:${recordId}`,
+        severity: 'critical',
+      },
+    ]);
+  }, 30000);
+});

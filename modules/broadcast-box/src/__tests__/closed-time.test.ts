@@ -1,0 +1,128 @@
+import { describe, it, expect } from 'vitest';
+import {
+  closedWindows,
+  closeWindows,
+  openClose,
+  settleClosePress,
+  withClosePress,
+  withoutClosePress,
+} from '../services/closed-time.js';
+
+const T0 = Date.parse('2026-06-01T10:00:00.000Z');
+const at = (s: number) => new Date(T0 + s * 1000).toISOString();
+const session = (metadata: any, stopS: number | null = 600) => ({
+  startedAt: new Date(T0),
+  stoppedAt: stopS === null ? undefined : new Date(T0 + stopS * 1000),
+  metadata,
+});
+
+describe('unconfirmed presses', () => {
+  it('the first open press counts, a second changes nothing', () => {
+    const once = withClosePress({ quality: 'high' }, at(10));
+    expect(withClosePress(once, at(20))).toBe(once);
+    expect(once.unconfirmedCloses).toEqual([{ at: at(10) }]);
+  });
+
+  it('only a confirmed return to public ends it', () => {
+    const pressed = withClosePress({}, at(10));
+    const closed = settleClosePress(pressed, 'in_camera', at(20));
+    expect(openClose(closed)).toEqual({ at: at(10), confirmedAt: at(20) });
+    const back = settleClosePress(closed, 'public', at(30));
+    expect(openClose(back)).toBeUndefined();
+    expect(back.unconfirmedCloses).toEqual([
+      { at: at(10), confirmedAt: at(20), until: at(30) },
+    ]);
+  });
+
+  it('a press noted after a later confirmed return to public is already over', () => {
+    const m = withClosePress(
+      { visibility: { current: 'public', changedAt: at(12), transitions: [] } },
+      at(10)
+    );
+    expect(m.unconfirmedCloses).toEqual([{ at: at(10), until: at(12) }]);
+  });
+
+  it('a press confirmed at once leaves nothing; an earlier one stays', () => {
+    expect(withoutClosePress(withClosePress({}, at(10)), at(10))).toEqual({});
+    const earlier = withClosePress({}, at(10));
+    expect(withoutClosePress(earlier, at(20))).toEqual(earlier);
+  });
+});
+
+describe('closedWindows', () => {
+  const press = (over = {}) => ({ unconfirmedCloses: [{ at: at(200), ...over }] });
+
+  it('runs to the end without a confirmed return to public', () => {
+    expect(closedWindows(session(press()), 600)).toEqual([
+      { start: 195, end: 600 },
+    ]);
+  });
+
+  it('time the device did not record moves the start earlier, not later', () => {
+    const resumes = [{ at: at(100), interruptedAt: at(40), gapSeconds: 60 }];
+    expect(
+      closedWindows(session({ ...press(), resumes }, null), 540)
+    ).toEqual([{ start: 135, end: 540 }]);
+    // A gap nobody told us about shows in the length of the recording.
+    expect(closedWindows(session(press()), 500)[0]!.start).toBe(95);
+  });
+
+  it('closes everything when the press cannot be placed', () => {
+    const lost = { startedAt: undefined, stoppedAt: undefined };
+    expect(closedWindows({ ...lost, metadata: press() }, 600)).toEqual([
+      { start: 0, end: 600 },
+    ]);
+    expect(closedWindows(session(press(), null), 100)).toEqual([
+      { start: 0, end: 100 },
+    ]);
+  });
+});
+
+describe('closeWindows', () => {
+  const pub = (start: number, end: number) => ({
+    start,
+    end,
+    visibility: 'public' as const,
+  });
+  const cam = (start: number, end: number) => ({
+    start,
+    end,
+    visibility: 'in_camera' as const,
+  });
+
+  it('cuts the window out and reports only time the device called public', () => {
+    expect(
+      closeWindows(
+        [pub(0, 100), cam(100, 200), pub(200, 300)],
+        [{ start: 80, end: 210 }]
+      )
+    ).toEqual({
+      segments: [
+        pub(0, 80),
+        cam(80, 100),
+        cam(100, 200),
+        cam(200, 210),
+        pub(210, 300),
+      ],
+      hidden: [
+        { start: 80, end: 100 },
+        { start: 200, end: 210 },
+      ],
+    });
+  });
+
+  it('hides nothing when the device had it closed already', () => {
+    const segments = [pub(0, 100), cam(100, 200)];
+    expect(closeWindows(segments, [{ start: 120, end: 150 }])).toEqual({
+      segments,
+      hidden: [],
+    });
+  });
+
+  it('leaves segments it cannot read as they are', () => {
+    const segments = [{ start: NaN, end: 5, visibility: 'public' as const }];
+    expect(closeWindows(segments, [{ start: 0, end: 5 }]).segments).toBe(
+      segments
+    );
+  });
+});

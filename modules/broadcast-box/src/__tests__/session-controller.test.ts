@@ -1549,7 +1549,7 @@ describe('SessionController', () => {
       const patch = mockRecordManager.mergeCapture.mock.calls[0][1];
       expect(patch.redaction_status).toBe('pending');
       expect(patch.redaction_attempts).toBe(0);
-      expect(patch.all_public).toBeUndefined(); // retry attests NOTHING
+      expect(patch.all_public).toBeNull(); // an earlier attestation ends
       // P0-E: back on the automatic path, the hold reason no longer applies.
       expect(patch.redaction_hold_reason).toBeNull();
       expect(patch.redaction_last_error).toBeNull();
@@ -1658,7 +1658,9 @@ describe('SessionController', () => {
       ]);
       // Unrelated metadata survives the write.
       expect(result.metadata.quality).toBe('high');
-      expect(sm.update).toHaveBeenCalledTimes(1);
+      // Confirmed at once: nothing is left of the press itself.
+      expect(result.metadata.unconfirmedCloses).toBeUndefined();
+      expect(sm.update).toHaveBeenCalledTimes(2);
     });
 
     it('a confirmed switch drops an earlier disagreement flag', async () => {
@@ -1706,7 +1708,7 @@ describe('SessionController', () => {
       ).toEqual(['in_camera', 'public']);
     });
 
-    it('leaves the stored state untouched when the device does not ack', async () => {
+    it('keeps only the time of the press when the device does not ack', async () => {
       const executeCommand = vi
         .fn()
         .mockResolvedValue({ success: false, error: 'Device not connected' });
@@ -1721,6 +1723,22 @@ describe('SessionController', () => {
         name: 'VisibilityNotConfirmedError',
         message: 'Device not connected',
       });
+      expect(sm.update).toHaveBeenCalledTimes(1);
+      expect(sm.update).toHaveBeenCalledWith('bsid', {
+        metadata: {
+          quality: 'high', // no visibility: it did not change
+          unconfirmedCloses: [{ at: expect.any(String) }],
+        },
+      });
+    });
+
+    it('a public switch that is not confirmed stores nothing', async () => {
+      const sm = primeSession();
+      await expect(
+        buildController(
+          vi.fn().mockResolvedValue({ success: false, error: 'timeout' })
+        ).setSessionVisibility('bsid', 'public')
+      ).rejects.toMatchObject({ name: 'VisibilityNotConfirmedError' });
       expect(sm.update).not.toHaveBeenCalled();
     });
 
@@ -1730,7 +1748,12 @@ describe('SessionController', () => {
       await expect(
         buildController().setSessionVisibility('bsid', 'in_camera')
       ).rejects.toMatchObject({ name: 'VisibilityNotConfirmedError' });
-      expect(sm.update).not.toHaveBeenCalled();
+      expect(sm.update).toHaveBeenCalledWith('bsid', {
+        metadata: {
+          quality: 'high',
+          unconfirmedCloses: [{ at: expect.any(String) }],
+        },
+      });
       expect(mockProtocol.createCommand).not.toHaveBeenCalled();
     });
 

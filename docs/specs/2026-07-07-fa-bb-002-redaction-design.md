@@ -66,6 +66,13 @@ UNKNOWN, no stream-copy of the raw, no whole-file transcript), mid-way failure
   timeline so they describe the redacted file equally.
 - attestation for all-public: a full-timeline all-public `segments` cover (no
   device change) now; upgrade to a signed `all_public` when device signing lands.
+- `all_public` (a manual publish) vouches only for time nobody declared: no
+  segments, gaps, an undeclared tail. A segment declared anything but `public`
+  stays hidden with its padding, in the video and in the transcript, and
+  unreadable segments hold. A manifest that declares a closed part after a
+  manual publish takes the public video and transcript offline and queues both
+  again; at start-up the same is done for recordings published before this rule
+  (`closed_parts_rule` marks variants made with it).
 
 ## Storage (LANDED — Commit A, `a046f73`)
 

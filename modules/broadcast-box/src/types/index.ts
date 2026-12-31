@@ -465,6 +465,28 @@ export interface SessionMetadata {
    * Numbers each resume's inbox entry, so a second gap gets its own.
    */
   resumeCount?: number;
+
+  /**
+   * The device switched to in camera but could not say yet that its live
+   * broadcast has ended (`broadcast: "stopping"` in the ack). Removed only on
+   * proof: `streaming.rtmp.stopped`, or a newer status saying it is not
+   * streaming. `deviceAckAt` is the device's clock.
+   */
+  broadcastEnding?: { since: string; deviceAckAt?: string; alertedAt?: string };
+
+  /**
+   * Switches to in camera the device did not confirm (offline, timeout),
+   * oldest first. `at`: when the operator pressed. `confirmedAt`: a later
+   * confirmation. `until`: the confirmed return to public. The recording is
+   * treated as closed from `at` until `until` (closed-time.ts).
+   */
+  unconfirmedCloses?: UnconfirmedClose[];
+}
+
+export interface UnconfirmedClose {
+  at: string;
+  confirmedAt?: string;
+  until?: string;
 }
 
 /** Kinds of `capture.alert` (P0 contract section 3, P1 section 8). */
