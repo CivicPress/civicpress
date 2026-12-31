@@ -24,6 +24,7 @@ import {
 } from '../types/errors.js';
 import type { DeviceManager } from './device-manager.js';
 import { sessionTitleForDevice } from './display-settings.js';
+import { cleanSourceOverride } from './session-controller.js';
 import type { DeviceConnectionTracker } from './device-connection-tracker.js';
 import type { DeviceEventModel } from '../models/device-event.js';
 
@@ -600,10 +601,13 @@ export class DeviceCommandService {
     }
     if (action === 'start_session') {
       const title = sessionTitleForDevice(payload?.title);
+      // The camera/microphone chosen for this session only.
+      const sourceOverride = cleanSourceOverride(payload?.source_override);
       return {
         sessionId: payload?.sessionId,
         civicpressSessionId: payload?.civicpressSessionId,
         ...(title ? { title } : {}),
+        ...(sourceOverride ? { source_override: sourceOverride } : {}),
         config: { quality: payload?.config?.quality },
         // P2 contract section 5: a resume of a held session carries the
         // server's current visibility. Absent on every other start.
