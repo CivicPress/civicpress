@@ -257,6 +257,15 @@ database guarantee rather than a convention.
   shows no warning, and one that does not know the `camera.controls.*` commands
   gets a message to update it.
 
+- **Live preview in the picture settings of a Broadcast Box.** The dialog shows
+  the chosen camera's picture, so the effect of each setting is visible without
+  starting a recording. There is never a picture while the box records or
+  broadcasts, and none is stored: who starts watching which camera is logged,
+  the pictures are not. Frame requests have their own rate limit
+  (`RATE_LIMIT_CAMERA_PREVIEW_MAX`, 10,000 per 15 minutes per address), apart
+  from the general one. It needs `broadcast-box:devices:manage` and a box that
+  knows `camera.preview.frame`; with an older one the dialog has no picture.
+
 - **Room screen settings for the Broadcast Box.** Settings → Broadcast Box now
   configures what a box shows on a TV in the meeting room: on or off, a
   background image, which parts are shown, and the text after a meeting. A town

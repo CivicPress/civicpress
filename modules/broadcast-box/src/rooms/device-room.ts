@@ -5,7 +5,7 @@
  */
 
 import type { Logger } from '@civicpress/core';
-import { coreInfo, coreWarn } from '@civicpress/core';
+import { coreDebug, coreInfo, coreWarn } from '@civicpress/core';
 import type {
   RealtimeServer,
   RoomConfig,
@@ -14,6 +14,7 @@ import type {
   Room,
   RoomFactory,
 } from '@civicpress/realtime';
+import { isCameraPreview } from '../utils/camera-preview.js';
 
 // Type for WebSocket connection (compatible with ws package)
 type WebSocketConnection = {
@@ -326,7 +327,9 @@ export class DeviceRoom implements Room {
           );
         }
 
-        coreInfo('Attempting to send command to connection', {
+        // Preview frames are asked for several times per second.
+        const log = isCameraPreview(message.action) ? coreDebug : coreInfo;
+        log('Attempting to send command to connection', {
           operation: 'broadcast-box:device-room:command-send-attempt',
           roomId: this.roomId,
           deviceId: this.deviceId,
@@ -359,7 +362,7 @@ export class DeviceRoom implements Room {
           usedFallback: attemptCount > 1,
         };
 
-        coreInfo(
+        log(
           '📤 Command sent directly to device via WebSocket',
           commandDetails
         );

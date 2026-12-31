@@ -338,7 +338,8 @@ export async function registerBroadcastBoxServices(
         deviceEventModel,
         deviceManager,
         logger,
-        containerRef // Pass container for lazy resolution
+        containerRef, // Pass container for lazy resolution
+        new BroadcastSessionModel(db, logger)
       );
     }
   );

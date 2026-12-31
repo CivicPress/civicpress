@@ -38,6 +38,7 @@ import type {
 } from '../types/index.js';
 import { BroadcastBoxErrorCode } from '../types/errors.js';
 import { clientIp } from '../utils/client-ip.js';
+import { isCameraPreview } from '../utils/camera-preview.js';
 
 const getClientIp = clientIp;
 
@@ -849,6 +850,10 @@ export function createDevicesRouter(
     requirePermission('broadcast-box:devices:manage', logger),
     async (req: AuthenticatedRequest, res: Response) => {
       try {
+        // A camera picture is not kept anywhere.
+        if (isCameraPreview(req.body?.action)) {
+          res.setHeader('Cache-Control', 'no-store');
+        }
         const errors = validationResult(req);
         if (!errors.isEmpty()) {
           return res.status(400).json({
@@ -924,6 +929,8 @@ export function createDevicesRouter(
           'camera.controls.get',
           'camera.controls.set',
           'camera.controls.reset',
+          'camera.preview.frame',
+          'camera.preview.stop',
         ];
         if (!allowedActions.includes(req.body.action)) {
           return res.status(400).json({
@@ -1031,11 +1038,15 @@ export function createDevicesRouter(
             timestamp: commandResponse.timestamp.toISOString(),
           });
         } else {
+          const isUnavailable =
+            commandResponse.errorCode ===
+            BroadcastBoxErrorCode.ERR_PREVIEW_UNAVAILABLE;
           const isTimeout =
-            commandResponse.errorCode === 'TIMEOUT' ||
-            (commandResponse.error &&
-              /timeout|timed out/i.test(commandResponse.error));
-          const status = isTimeout ? 504 : 500;
+            !isUnavailable &&
+            (commandResponse.errorCode === 'TIMEOUT' ||
+              (commandResponse.error &&
+                /timeout|timed out/i.test(commandResponse.error)));
+          const status = isUnavailable ? 409 : isTimeout ? 504 : 500;
           const message = isTimeout
             ? 'Device did not respond in time. Try again or check that the device is connected.'
             : commandResponse.error || 'Command execution failed';

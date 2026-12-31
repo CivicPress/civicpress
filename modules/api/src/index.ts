@@ -64,6 +64,10 @@ import systemRouter from './routes/system.js';
 import { createGeographyRouter } from './routes/geography.js';
 import { createCacheRouter } from './routes/cache.js';
 import { apiPath } from './constants.js';
+import {
+  cameraPreviewLimit,
+  isCameraFrameRequest,
+} from './middleware/camera-preview-limit.js';
 
 // Import middleware
 import {
@@ -209,8 +213,10 @@ export class CivicPressAPI {
           limit: Number(process.env.RATE_LIMIT_MAX) || 1000,
           standardHeaders: 'draft-7',
           legacyHeaders: false,
+          skip: isCameraFrameRequest,
         })
       );
+      this.app.use(cameraPreviewLimit());
       this.app.use(
         ['/api/v1/auth', '/api/v1/users/register'],
         rateLimit({

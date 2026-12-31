@@ -34,6 +34,7 @@ export enum BroadcastBoxErrorCode {
   // Preview
   ERR_PREVIEW_NOT_ACTIVE = 'ERR_PREVIEW_NOT_ACTIVE',
   ERR_WEBRTC_FAILED = 'ERR_WEBRTC_FAILED',
+  ERR_PREVIEW_UNAVAILABLE = 'ERR_PREVIEW_UNAVAILABLE',
 
   // Storage
   ERR_STORAGE_FULL = 'ERR_STORAGE_FULL',
@@ -114,6 +115,8 @@ export function getErrorMessage(code: BroadcastBoxErrorCode): string {
 
     [BroadcastBoxErrorCode.ERR_PREVIEW_NOT_ACTIVE]: 'Preview is not active',
     [BroadcastBoxErrorCode.ERR_WEBRTC_FAILED]: 'WebRTC negotiation failed',
+    [BroadcastBoxErrorCode.ERR_PREVIEW_UNAVAILABLE]:
+      'No camera preview while the device is recording or broadcasting',
 
     [BroadcastBoxErrorCode.ERR_STORAGE_FULL]: 'Storage full',
     [BroadcastBoxErrorCode.ERR_FILE_NOT_FOUND]: 'File not found',

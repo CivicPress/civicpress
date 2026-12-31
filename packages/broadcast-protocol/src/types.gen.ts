@@ -35,7 +35,7 @@ export type Timestamp = string;
 export type Visibility = "public" | "in_camera";
 
 /**
- * CP → device. Imperative action the device executes; `action` names it (e.g. start_session, stop_session, get_sources, preview.start, preview.stop, sources.set, record.start, stream.configure, stream.start, stream.stop, quality.set, watermark.set, display.apply) and `payload` carries its args. The action set is open — the device's dispatch table is the source of truth — and per-action payloads are validated by the device's handlers, not this envelope.
+ * CP → device. Imperative action the device executes; `action` names it (e.g. start_session, stop_session, get_sources, preview.start, preview.stop, sources.set, record.start, stream.configure, stream.start, stream.stop, quality.set, watermark.set, display.apply, camera.controls.get, camera.preview.frame, camera.preview.stop) and `payload` carries its args. The action set is open — the device's dispatch table is the source of truth — and per-action payloads are validated by the device's handlers, not this envelope.
  */
 export interface Command {
   type: "command";
@@ -47,7 +47,7 @@ export interface Command {
   };
 }
 /**
- * device → CP. Acknowledges a command by id.
+ * device → CP. Acknowledges a command by id. The ack of camera.preview.frame carries a picture (`payload.jpeg`, base64): it goes to the caller only, never to observers or logs.
  */
 export interface Ack {
   type: "ack";
