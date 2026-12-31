@@ -294,6 +294,21 @@ describe('resume capture after a device restart (P2 contract section 5)', () => 
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it("a resume sends the session's own source_override again", async () => {
+    await makeSession('s-1', {
+      metadata: { title: 'Council', sourceOverride: { video: 'usb3_video' } },
+    });
+    device.held = 's-1';
+    await controller.handleHeldSession(DEVICE, heldPayload('s-1'), {
+      clientId: 'client-1',
+    });
+    const starts = device.commands.filter((c) => c.action === 'start_session');
+    expect(starts[0]!.payload).toMatchObject({
+      resume: true,
+      source_override: { video: 'usb3_video' },
+    });
+  });
+
   it('recording, same device, young: start_session resume with the same ids, config and current visibility; stays recording; resumed alert with the gap', async () => {
     await makeSession('s-1', {
       metadata: {

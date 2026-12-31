@@ -21,6 +21,7 @@ import type {
   BroadcastSession,
   SessionStatus,
   SessionMetadata,
+  SourceOverride,
   SessionVisibility,
   SourceFallback,
   StartSessionRequest,
@@ -47,6 +48,37 @@ import { withSessionLock } from './session-metadata-lock.js';
  * The device did not confirm a visibility change. The stored state was NOT
  * changed; the caller must tell the operator the switch did not happen.
  */
+/**
+ * The device refused start_session: the chosen camera or microphone is not
+ * connected (maintainer decision 2026-12-31: refuse, offer another input).
+ * `details` is the device's {missing, available}; after a quick-start,
+ * `civicpressSessionId` names the draft record a retry can start into.
+ */
+export class SourceMissingError extends Error {
+  readonly code = 'ERR_SOURCE_MISSING';
+  civicpressSessionId?: string;
+  constructor(
+    message: string,
+    readonly details: unknown
+  ) {
+    super(message);
+    this.name = 'SourceMissingError';
+  }
+}
+
+/** Keep only a well-formed {video?, audio?} of device identifiers. */
+export function cleanSourceOverride(raw: unknown): SourceOverride | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const out: SourceOverride = {};
+  for (const kind of ['video', 'audio'] as const) {
+    const v = (raw as Record<string, unknown>)[kind];
+    if (typeof v === 'string' && v.trim() && v.trim().length <= 200) {
+      out[kind] = v.trim();
+    }
+  }
+  return out.video || out.audio ? out : undefined;
+}
+
 export class VisibilityNotConfirmedError extends Error {
   constructor(message: string) {
     super(message);
@@ -387,6 +419,8 @@ export class SessionController {
     title?: string;
     meetingId?: string;
     user?: { id: number; username: string; role: string };
+    /** This session's own camera/microphone (see SourceOverride). */
+    sourceOverride?: SourceOverride;
   }): Promise<{ session: BroadcastSession; civicpressSessionId: string }> {
     // Pre-flight the device BEFORE creating the record so an offline/busy device
     // doesn't leave an orphan draft (startSession re-checks authoritatively).
@@ -454,13 +488,23 @@ export class SessionController {
       meetingId: request.meetingId,
     });
 
-    const session = await this.startSession({
-      deviceId: request.deviceId,
-      civicpressSessionId: record.id,
-      // Kept on the session too, so lists of sessions can show a name
-      // instead of the record id without reading every record.
-      metadata: { title },
-    });
+    const sourceOverride = cleanSourceOverride(request.sourceOverride);
+    let session: BroadcastSession;
+    try {
+      session = await this.startSession({
+        deviceId: request.deviceId,
+        civicpressSessionId: record.id,
+        // Kept on the session too, so lists of sessions can show a name
+        // instead of the record id without reading every record.
+        metadata: { title, ...(sourceOverride ? { sourceOverride } : {}) },
+      });
+    } catch (error) {
+      // A retry with another input starts into this same draft record.
+      if (error instanceof SourceMissingError) {
+        error.civicpressSessionId = record.id;
+      }
+      throw error;
+    }
     return { session, civicpressSessionId: record.id };
   }
 
@@ -652,11 +696,15 @@ export class SessionController {
     // or a device that never processed the command left the FSM lying about the
     // device's real state.
     const title = sessionTitleForDevice(created.metadata?.title);
+    const sourceOverride = cleanSourceOverride(
+      created.metadata?.sourceOverride
+    );
     const startPayload = {
       sessionId: created.id,
       civicpressSessionId: created.civicpressSessionId,
       // For the room screen: the session's own title, nothing else.
       ...(title ? { title } : {}),
+      ...(sourceOverride ? { source_override: sourceOverride } : {}),
       config: {
         quality: request.metadata?.quality,
         pip: request.metadata?.pip,
@@ -680,6 +728,13 @@ export class SessionController {
           source: { type: 'api' },
         });
         if (!result?.success) {
+          if (result?.errorCode === 'ERR_SOURCE_MISSING') {
+            throw new SourceMissingError(
+              result.error ||
+                'The chosen camera or microphone is not connected',
+              result.errorDetails ?? null
+            );
+          }
           throw new Error(
             result?.error || 'Device did not acknowledge start_session'
           );
@@ -695,8 +750,15 @@ export class SessionController {
       }
     } catch (error) {
       // The device never confirmed — mark the session failed and surface the
-      // error rather than reporting a recording that isn't happening.
-      await this.sessionModel.update(created.id, { status: 'failed' });
+      // error rather than reporting a recording that isn't happening. The
+      // device's reason (e.g. the chosen camera is not connected) is kept.
+      await this.sessionModel.update(created.id, {
+        status: 'failed',
+        error: (error instanceof Error ? error.message : String(error)).slice(
+          0,
+          500
+        ),
+      });
       await this.deviceEventModel.create({
         id: uuidv4(),
         deviceId: request.deviceId,
@@ -1170,6 +1232,12 @@ export class SessionController {
         this.missingOnDeviceSince.delete(session.id);
         continue;
       }
+      // The device said it could not start this session (capture.alert
+      // start_failed) and no longer has it: no grace, and the real reason.
+      if (await this.failStartFailedOnDevice(session)) {
+        interrupted.push(session);
+        continue;
+      }
       const firstSeen = this.missingOnDeviceSince.get(session.id);
       if (firstSeen === undefined) {
         this.missingOnDeviceSince.set(session.id, now);
@@ -1442,6 +1510,13 @@ export class SessionController {
           quality: session.metadata?.quality,
           pip: session.metadata?.pip,
         },
+        ...(cleanSourceOverride(session.metadata?.sourceOverride)
+          ? {
+              source_override: cleanSourceOverride(
+                session.metadata?.sourceOverride
+              ),
+            }
+          : {}),
         resume: true,
         visibility,
       },
@@ -2452,6 +2527,45 @@ export class SessionController {
       operation: 'broadcast-box:session:never-started',
       sessionId: session.id,
     });
+  }
+
+  /**
+   * A `recording` session the device reported `start_failed` for and no
+   * longer holds: failed at once with the device's reason, instead of
+   * "recording" for DEVICE_LOSS_GRACE_MS and then "interrupted". Returns
+   * whether it was failed. A session with a stored recording is left to
+   * the normal path.
+   */
+  private async failStartFailedOnDevice(
+    session: BroadcastSession
+  ): Promise<boolean> {
+    const alert = [...(session.metadata?.captureAlerts ?? [])]
+      .reverse()
+      .find((a) => a?.kind === 'start_failed');
+    if (!alert) return false;
+    const failed = await withSessionLock(session.id, async () => {
+      const fresh = await this.sessionModel.getById(session.id);
+      if (!fresh || fresh.status !== 'recording') return false;
+      if (await this.hasStoredRecording(fresh.id)) return false;
+      return true;
+    });
+    if (!failed) return false;
+    this.missingOnDeviceSince.delete(session.id);
+    this.visibilityDisagreesSince.delete(session.id);
+    const detail = (alert.detail ?? '').trim().slice(0, 300);
+    await this.handleSessionFailed(
+      session.id,
+      detail
+        ? `${NEVER_STARTED_ON_DEVICE} Device: ${detail}`
+        : NEVER_STARTED_ON_DEVICE
+    );
+    await this.deviceEventModel.create({
+      id: uuidv4(),
+      deviceId: session.deviceId,
+      eventType: 'session.never_started',
+      eventData: { sessionId: session.id },
+    });
+    return true;
   }
 
   /** Mark a session the device has lost as failed, and record why. */
