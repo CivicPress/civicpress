@@ -24,9 +24,10 @@ const healthyDisk = async () => ({
 
 let install: ((statfs: typeof healthyDisk | null) => void) | null = null;
 try {
-  const mod = (await import(
-    '../../modules/broadcast-box/dist/utils/disk-admission.js'
-  )) as { setDefaultStatfsForTests?: typeof install };
+  const mod =
+    (await import('../../modules/broadcast-box/dist/utils/disk-admission.js')) as {
+      setDefaultStatfsForTests?: typeof install;
+    };
   install = mod.setDefaultStatfsForTests ?? null;
 } catch {
   install = null;
