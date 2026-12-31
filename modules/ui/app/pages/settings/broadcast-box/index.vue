@@ -199,8 +199,10 @@ const sourcesSummary = (d: BroadcastDevice) => {
     (id ? { identifier: id } : null);
   const main = pipCameraId(d.pipConfig?.mainSource);
   const inset = pipCameraId(d.pipConfig?.pipSource);
+  // The device keeps its layout while it records from one camera.
+  const usesPip = (d.activeSources?.video?.identifier ?? 'pip') === 'pip';
   const video =
-    d.pipConfig?.configured && main && inset
+    usesPip && d.pipConfig?.configured && main && inset
       ? t('settings.broadcastBox.sources.rowPip', {
           main: cleanSourceName(byId(main)),
           inset: cleanSourceName(byId(inset)),
