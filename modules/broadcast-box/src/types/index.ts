@@ -331,6 +331,12 @@ export type SessionStatus =
   | 'complete'
   | 'failed';
 
+/** Device input identifiers chosen for one session (see sourceOverride). */
+export interface SourceOverride {
+  video?: string;
+  audio?: string;
+}
+
 export interface SessionMetadata {
   /** The session's title, as given when it was started. */
   title?: string;
@@ -345,6 +351,13 @@ export interface SessionMetadata {
 
   quality?: string;
   pip?: PiPConfig;
+
+  /**
+   * A camera and/or microphone chosen for THIS session instead of the
+   * device's saved ones (after a start refused with ERR_SOURCE_MISSING).
+   * Sent as `source_override` on start_session and again on a resume.
+   */
+  sourceOverride?: SourceOverride;
 
   /**
    * Live visibility of a recording session, as last CONFIRMED by the device
