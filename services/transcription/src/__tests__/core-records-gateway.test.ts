@@ -392,6 +392,19 @@ describe('CoreRecordsGateway.writeTranscript', () => {
     expect(user).toEqual({ id: 1, username: 'system', role: 'admin' });
   });
 
+  it('remembers which recording the transcript was made from', async () => {
+    const { store } = fakeStore([
+      { id: 's1', metadata: { capture: { av_file: 'raw-1' } } },
+    ]);
+    const merge = vi.spyOn(store, 'mergeCapture');
+    const gw = new CoreRecordsGateway({
+      records: store,
+      storage: { async getFileContent() { return null; } },
+    });
+    await gw.writeTranscript('s1', { transcript: TRANSCRIPT, status: 'automated' });
+    expect(merge.mock.calls[0]![1]).toEqual({ transcript_av_file: 'raw-1' });
+  });
+
   it('writes draft topics[] + minutes_status:draft when topics are provided', async () => {
     const { store, updates } = fakeStore([{ id: 's1', metadata: {} }]);
     const gw = new CoreRecordsGateway({

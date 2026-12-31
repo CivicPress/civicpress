@@ -31,6 +31,9 @@
  *   bb:closed-part-withdraw-failed:<recordId>  ... and that did not work (yet)
  *   bb:closed-on-request:<recordId>        time kept closed because a switch
  *                                          to in camera was never confirmed
+ *   bb:manifest-other-recording:<recordId>:<file>
+ *                                          a manifest of another recording than
+ *                                          the record's current one
  *   bb:broadcast-not-ended:<sessionId>:<at> no proof that the broadcast ended
  *                                          when the session was closed
  *
@@ -89,6 +92,8 @@ export const closedPartWithdrawnKey = (recordId: string) =>
   `bb:closed-part-withdrawn:${recordId}`;
 export const closedPartWithdrawFailedKey = (recordId: string) =>
   `bb:closed-part-withdraw-failed:${recordId}`;
+export const manifestOfOtherRecordingKey = (recordId: string, file: string) =>
+  `bb:manifest-other-recording:${recordId}:${file}`;
 export const closedOnRequestKey = (recordId: string) =>
   `bb:closed-on-request:${recordId}`;
 /** `since`: when the box answered, so a second closed part gets its own entry. */
@@ -106,6 +111,9 @@ export interface AlertNotifier {
   }): Promise<number | null>;
   /** Present on core's OperatorNotifier: close one row. */
   dismiss?(id: number): Promise<boolean>;
+  list?(): Promise<{
+    notifications: Array<{ id: number; status: string; dedupeKey?: string }>;
+  }>;
 }
 
 export type AlertSeverity = 'warning' | 'critical';
@@ -169,6 +177,27 @@ export class BroadcastBoxAlerts {
         error: errorText(error),
       });
       return false;
+    }
+  }
+
+  /**
+   * Close the open alert raised under `key`, also one from before a restart:
+   * what it reports is over. Never throws.
+   */
+  async dismissKey(key: string): Promise<void> {
+    try {
+      const open = await this.resolveNotifier()?.list?.();
+      for (const row of open?.notifications ?? []) {
+        if (row.dedupeKey === key && row.status !== 'dismissed') {
+          await this.dismiss(row.id);
+        }
+      }
+    } catch (error) {
+      coreWarn('Operator alert could not be dismissed', {
+        operation: 'broadcast-box:alerts:dismiss-failed',
+        dedupeKey: key,
+        error: errorText(error),
+      });
     }
   }
 
@@ -325,11 +354,18 @@ export class BroadcastBoxAlerts {
   closedPartWithdrawn(input: {
     recordId: string;
     title?: string;
-    /** The private original is in storage, so both can be made again. */
-    canRemake: boolean;
+    /** Told before the record is changed; see closedPartWithdrawFailed. */
+    underway?: boolean;
+    /** Is the private original there, so that both can be made again? */
+    original: 'present' | 'missing' | 'unknown';
     /** Minutes that may hold transcript text: left in the record, or not. */
     minutes?: 'kept' | 'removed';
+    /** The transcript had been reviewed by a clerk. */
+    reviewed?: boolean;
+    /** Time nobody declared, vouched for by a manual publish, is hidden. */
+    vouchedTimeHidden?: boolean;
   }): Promise<number | null> {
+    const verb = input.underway ? 'are being taken' : 'were taken';
     const minutes =
       input.minutes === 'kept'
         ? 'CHECK THE MINUTES NOW: the topics in this record are kept and may ' +
@@ -341,22 +377,38 @@ export class BroadcastBoxAlerts {
             'topics before it is published. '
           : '';
     return this.raise({
-      title: `Public recording taken offline: ${input.title || input.recordId}`,
+      title: `Public recording ${input.underway ? 'being taken' : 'taken'} offline: ${input.title || input.recordId}`,
       body:
-        'This recording was published by hand, and the device declared a part ' +
-        'of the meeting as closed. The public video and transcript did not ' +
-        'leave that part out for certain, so both are taken offline. ' +
-        (input.canRemake
-          ? 'CivicPress makes them again without the closed part. '
-          : 'The original recording was not found in storage, so they cannot ' +
-            'be made again automatically. ') +
+        'A part of the meeting is declared closed. The public video and ' +
+        'transcript did not leave that part out for certain, so both ' +
+        `${verb} offline. ` +
+        (input.original === 'present'
+          ? 'The video is made again without the closed part if redaction ' +
+            'runs on this server, and the transcript if transcription does; ' +
+            'otherwise they stay offline. '
+          : input.original === 'missing'
+            ? 'The original recording was not found in storage, so they ' +
+              'cannot be made again automatically. '
+            : 'Storage could not be read, so it is not known whether the ' +
+              'original recording is there to make them again. ') +
+        (input.reviewed
+          ? 'The transcript had been reviewed: a new one is automatic and ' +
+            'must be reviewed again. '
+          : '') +
+        (input.vouchedTimeHidden
+          ? 'Time the device never described, public until now because ' +
+            'someone published the recording by hand, is hidden too; it ' +
+            'takes a new manual publish to show it. '
+          : '') +
         minutes +
         'The original recording is not changed. Check whether anyone ' +
-        'downloaded the published version. Earlier versions of the record in ' +
-        'its history may still hold the old transcript text.',
+        'downloaded the published version. Earlier versions of the record ' +
+        'may still hold the old transcript text: in its history only people ' +
+        'who may see unpublished records can read it, but every copy of the ' +
+        'data repository has it.',
       data: {
         recordId: input.recordId,
-        canRemake: input.canRemake,
+        original: input.original,
         ...(input.minutes ? { minutes: input.minutes } : {}),
       },
       dedupeKey: closedPartWithdrawnKey(input.recordId),
@@ -383,6 +435,29 @@ export class BroadcastBoxAlerts {
   }
 
   /**
+   * A manifest came for a recording that is no longer (or not) the one of its
+   * record: it was not applied to the current recording.
+   */
+  manifestOfOtherRecording(input: {
+    recordId: string;
+    title?: string;
+    recording: string;
+  }): Promise<number | null> {
+    return this.raise({
+      title: `Two recordings for one session record: ${input.title || input.recordId}`,
+      body:
+        `The device described which parts were public in recording ` +
+        `${input.recording}, which is not the current recording of this ` +
+        `record. The description was kept for that recording and was not ` +
+        `used for the current one. Check that the record has the recording ` +
+        `you expect.`,
+      data: { recordId: input.recordId, recording: input.recording },
+      dedupeKey: manifestOfOtherRecordingKey(input.recordId, input.recording),
+      severity: 'warning',
+    });
+  }
+
+  /**
    * Parts of a recording are kept closed because the operator asked for it
    * and the device never confirmed: public time may be hidden with them.
    */
@@ -403,9 +478,9 @@ export class BroadcastBoxAlerts {
       title: `Part of a recording kept closed: ${input.recordId}`,
       body:
         `The switch to in camera was asked for, but the device did not ` +
-        `confirm it at the time and recorded that part as public. CivicPress ` +
-        `treats it as closed until the confirmed return to public: ${parts} ` +
-        `in the recording. It is left out of the public video and transcript. ` +
+        `confirm it at the time, and its description of the recording calls ` +
+        `this part public: ${parts}. CivicPress treats it as closed until ` +
+        `the confirmed return to public. It is left out of the public video and transcript. ` +
         `The times are estimated on the safe side, so some public minutes may ` +
         `be hidden too; the original recording is complete.`,
       data: { recordId: input.recordId, windows: input.windows },

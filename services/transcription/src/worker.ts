@@ -15,6 +15,7 @@ import type {
   MediaJobsPort,
   RecordsGateway,
   RunSummary,
+  SessionCapture,
   SessionForTranscription,
   TimeRange,
   TranscriptCheckpointStore,
@@ -22,7 +23,11 @@ import type {
   TranscriptResult,
 } from './types.js';
 import { deriveTopics } from './structuring.js';
-import { resolveVisibility } from './visibility.js';
+import {
+  mergeRanges,
+  resolveVisibility,
+  type VisibilityDecision,
+} from './visibility.js';
 import { transcriptFingerprint } from './checkpoints.js';
 
 export interface WorkerOptions {
@@ -54,6 +59,22 @@ export interface WorkerOptions {
   checkpoints?: TranscriptCheckpointStore | null;
   /** Where the engine writes its scratch WAV (checked against the disk watermark). */
   scratchDir?: string;
+}
+
+/**
+ * What the engine may read. The whole file (`null`) only when a person vouched
+ * for the time nobody declared: this worker does not know how long the file
+ * really is, so otherwise it reads what the device declared public, no more.
+ */
+function rangesToTranscribe(
+  capture: SessionCapture | undefined,
+  decision: Extract<VisibilityDecision, { kind: 'all_public' | 'partial' }>
+): TimeRange[] | null {
+  if (decision.kind === 'partial') return decision.publicRanges;
+  if (capture?.all_public === true) return null;
+  return mergeRanges(
+    (capture?.segments ?? []).map(({ start, end }) => ({ start, end }))
+  );
 }
 
 /** The slice of core's OperatorNotifier the worker uses. */
@@ -185,8 +206,7 @@ export class TranscriptionWorker {
       });
       return 'skipped';
     }
-    const publicRanges: TimeRange[] | null =
-      decision.kind === 'all_public' ? null : decision.publicRanges;
+    const publicRanges = rangesToTranscribe(session.capture, decision);
 
     const jobs = this.resolveJobs();
     // P1-C: transcription waits for the record's redaction (never both on
@@ -273,8 +293,7 @@ export class TranscriptionWorker {
     return (
       transcriptFingerprint({
         avFile: current.capture?.av_file,
-        publicRanges:
-          decision.kind === 'all_public' ? null : decision.publicRanges,
+        publicRanges: rangesToTranscribe(current.capture, decision),
         language,
         engine: this.opts.engine.name,
       }) === fingerprint

@@ -49,6 +49,14 @@ export interface SessionCapture {
   all_public?: boolean | null;
   duration_s?: number;
   segments?: CaptureSegment[];
+  /**
+   * The recording `segments` describe, as the device named it. When it is not
+   * `av_file`, the segments say nothing about this recording: HOLD. Absent on
+   * captures written before it was recorded.
+   */
+  segments_av_file?: string | null;
+  /** The recording the stored transcript was made from. */
+  transcript_av_file?: string | null;
 }
 
 /** The slice of a `session` record the worker cares about. */

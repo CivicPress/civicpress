@@ -88,11 +88,15 @@ describe('minutes made from the transcript', () => {
   ])('%s: the alert says what to check', async (minutes, text) => {
     const systemError = vi.fn(async () => 1);
     const alerts = new BroadcastBoxAlerts(() => ({ systemError }) as any);
-    await alerts.closedPartWithdrawn({ recordId: 'a', canRemake: true, minutes });
+    await alerts.closedPartWithdrawn({
+      recordId: 'a',
+      original: 'present',
+      minutes,
+    });
     expect(systemError).toHaveBeenCalledWith(
       expect.objectContaining({ body: expect.stringContaining(text) })
     );
-    await alerts.closedPartWithdrawn({ recordId: 'a', canRemake: true });
+    await alerts.closedPartWithdrawn({ recordId: 'a', original: 'present' });
     expect((systemError.mock.calls as any)[1][0].body).not.toContain(text);
   });
 });
@@ -185,7 +189,7 @@ describe('PublishedClosedPartsSweep', () => {
     expect(await t.sweep.runOnce()).toMatchObject({ withdrawn: 1 });
     expect(t.storage.deleteFile).not.toHaveBeenCalled();
     expect(t.alerts.closedPartWithdrawn).toHaveBeenCalledWith(
-      expect.objectContaining({ canRemake: false })
+      expect.objectContaining({ original: 'missing' })
     );
   });
 
@@ -193,6 +197,72 @@ describe('PublishedClosedPartsSweep', () => {
     const t = setup([record('a', { public_file: 'raw-1' })]);
     await t.sweep.runOnce();
     expect(t.storage.deleteFile).not.toHaveBeenCalled();
+  });
+
+  it('finds an automatic publication whose transcript or video is in doubt', async () => {
+    const auto = { all_public: undefined, closed_parts_rule: 1 };
+    const withLine = (id: string, start: number, end: number) => {
+      const r: any = record(id, auto);
+      r.metadata.media = { transcript_data: { segments: [{ start, end }] } };
+      return r;
+    };
+    const t = setup([
+      record('changed', {
+        public_file: 'pub-1',
+        all_public: undefined,
+        manifest_changed_after_redaction_at: 'then',
+      }),
+      record('made-right', {
+        ...auto,
+        public_file: 'pub-2',
+        manifest_changed_after_redaction_at: 'then',
+      }),
+      withLine('inside', 25, 26),
+      withLine('before', 0, 1),
+    ]);
+    expect(await t.sweep.runOnce()).toEqual({ withdrawn: 2, failed: 0 });
+    expect(t.order.filter((o) => o.startsWith('withdraw'))).toEqual([
+      'withdraw:changed',
+      'withdraw:inside',
+    ]);
+  });
+
+  it('an original that could not be looked up is not called missing', async () => {
+    const t = setup([record('a', { public_file: 'pub-a' })]);
+    t.storage.getFileById.mockRejectedValue(new Error('storage down'));
+    await t.sweep.runOnce();
+    expect(t.alerts.closedPartWithdrawn).toHaveBeenCalledWith(
+      expect.objectContaining({ original: 'unknown', underway: true })
+    );
+    expect(t.storage.deleteFile).not.toHaveBeenCalled();
+  });
+
+  it('a later success closes the alert of a failure', async () => {
+    const t = setup([record('a', { public_file: 'pub-a' })]);
+    const rows: any[] = [];
+    const alerts = new BroadcastBoxAlerts(() => ({
+      systemError: async (input: any) =>
+        rows.push({ id: rows.length + 1, status: 'unread', ...input }),
+      list: async () => ({ notifications: rows }),
+      dismiss: async (id: number) => {
+        rows[id - 1].status = 'dismissed';
+        return true;
+      },
+    }));
+    const sweep = () =>
+      new PublishedClosedPartsSweep({
+        records: t.records as any,
+        storage: t.storage as any,
+        alerts,
+      });
+    t.records.mergeCapture.mockRejectedValueOnce(new Error('lock timeout'));
+    await sweep().runOnce();
+    expect(rows.map((r) => [r.title, r.status])).toEqual([
+      ['Public recording being taken offline: Meeting a', 'unread'],
+      ['A closed part may still be public: a', 'unread'],
+    ]);
+    await sweep().runOnce(); // also after a restart
+    expect(rows[1].status).toBe('dismissed');
   });
 
   it('a failure is reported and tried again', async () => {

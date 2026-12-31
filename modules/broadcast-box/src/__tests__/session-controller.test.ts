@@ -1470,7 +1470,7 @@ describe('SessionController', () => {
 
       expect(mockRecordManager.mergeCapture).toHaveBeenCalledWith(
         'pv-1',
-        { device: 'bb-001', duration_s: 90, segments },
+        { device: 'bb-001', duration_s: 90, segments, segments_av_file: null },
         expect.objectContaining({ username: 'system' })
       );
     });

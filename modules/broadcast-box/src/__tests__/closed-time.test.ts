@@ -108,6 +108,21 @@ describe('closedWindows', () => {
     expect(closedWindows(session(press()), 500)[0]!.start).toBe(95);
   });
 
+  it('a return to public after a gap ends where both ends of the recording put it', () => {
+    const resumes = [{ at: at(2400), interruptedAt: at(600), gapSeconds: 1800 }];
+    const metadata = {
+      unconfirmedCloses: [{ at: at(2800), until: at(3060) }],
+      resumes,
+    };
+    expect(closedWindows(session(metadata, 5400), 3600)).toEqual([
+      { start: 995, end: 1265 },
+    ]);
+    // The gap was shorter than reported: the later position counts.
+    expect(closedWindows(session(metadata, 5400), 4000)[0]!.end).toBe(1665);
+    // Nothing to check the gap against: it does not shorten closed time.
+    expect(closedWindows(session(metadata, null), 3600)[0]!.end).toBe(3065);
+  });
+
   it('closes everything when the press cannot be placed', () => {
     const lost = { startedAt: undefined, stoppedAt: undefined };
     expect(closedWindows({ ...lost, metadata: press() }, 600)).toEqual([

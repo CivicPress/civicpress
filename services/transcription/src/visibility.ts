@@ -139,6 +139,7 @@ function isMalformed(s: CaptureSegment | null | undefined): boolean {
  *
  * - No/empty `segments` and no `all_public: true` → `hold` (the manifest may
  *   not have arrived, or was lost — UNKNOWN is never "all public").
+ * - Segments that describe another recording than `av_file` → `hold`.
  * - Any malformed segment → `hold` (a manifest we cannot fully trust hides
  *   everything), attested or not. With an attestation an unknown label holds
  *   too: nobody can vouch for a part whose label is not understood.
@@ -160,6 +161,17 @@ export function resolveVisibility(
   const trailPadS = options.trailPadS ?? DEFAULT_TRAIL_PAD_S;
   const attested = capture?.all_public === true;
   const segments = capture?.segments;
+
+  if (
+    segments?.length &&
+    typeof capture?.segments_av_file === 'string' &&
+    capture.segments_av_file !== capture.av_file
+  ) {
+    return {
+      kind: 'hold',
+      reason: 'capture.segments describe another recording',
+    };
+  }
 
   if (segments !== undefined && segments !== null && !Array.isArray(segments)) {
     return { kind: 'hold', reason: 'malformed capture.segments' };

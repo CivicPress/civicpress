@@ -40,6 +40,7 @@ import {
   recordingInterruptedKey,
   recordingResumeFailedKey,
   visibilityNotAppliedKey,
+  closedPartWithdrawFailedKey,
   type BroadcastBoxAlerts,
 } from './operator-alerts.js';
 import { withSessionLock } from './session-metadata-lock.js';
@@ -62,6 +63,13 @@ import {
   withdrawnTranscript,
   minutesAfterWithdrawal,
   publishedByHand,
+  hasTranscript,
+  hidesShownTime,
+  hidesVouchedTime,
+  metadataOf,
+  needsWithdrawal,
+  reviewedTranscript,
+  transcriptShowsHiddenTime,
 } from './published-closed-parts.js';
 import type { RedactionBlobStore } from './redaction-worker.js';
 import {
@@ -166,11 +174,92 @@ function publishRefusal(
   return !declared && hadClosed ? 'CLOSED_PART_UNKNOWN' : null;
 }
 
-/** What a manifest that declares a closed part took offline. */
+/** What a manifest that hides published time, or a Retry, took offline. */
 interface Withdrawn {
-  capture: SessionCapture;
+  /** Names the original (`av_file`) the files were made from. */
+  capture: Record<string, unknown>;
   files: string[];
   minutes?: 'kept' | 'removed';
+  reviewed: boolean;
+  vouchedTimeHidden?: boolean;
+}
+
+/** The capture fields a manifest writes about one recording. */
+const DECLARATION_KEYS = [
+  'segments',
+  'duration_s',
+  'started_at',
+  'ended_at',
+  'manifest_digest',
+  'manifest_content_digest',
+  'manifest_applied_at',
+] as const;
+
+/** `segments_av_file` when a manifest does not say which recording it is of. */
+const UNNAMED_RECORDING = 'unnamed';
+
+const fileId = (v: unknown): string | undefined =>
+  typeof v === 'string' && v ? v : undefined;
+
+function declarationOf(
+  capture: Record<string, unknown>
+): Record<string, unknown> {
+  return Object.fromEntries(
+    DECLARATION_KEYS.filter((k) => capture[k] != null).map((k) => [
+      k,
+      capture[k],
+    ])
+  );
+}
+
+/**
+ * `capture.other_recordings`: what is known of the record's recordings that
+ * are not its current `av_file`, by file id: their declaration, and the
+ * public video made from them while it is still attached.
+ */
+function otherRecordings(
+  capture: Record<string, unknown>
+): Record<string, Record<string, unknown>> {
+  const v = capture.other_recordings;
+  return v && typeof v === 'object' && !Array.isArray(v)
+    ? { ...(v as Record<string, Record<string, unknown>>) }
+    : {};
+}
+
+/** `others` with the declaration `capture` holds, when it is of another file. */
+function keepDeclaration(
+  capture: Record<string, unknown>,
+  others: Record<string, Record<string, unknown>>
+): void {
+  const of = fileId(capture.segments_av_file) ?? fileId(capture.av_file);
+  const segments = capture.segments;
+  if (of && Array.isArray(segments) && segments.length > 0) {
+    others[of] = { ...others[of], ...declarationOf(capture) };
+  }
+}
+
+/** The time a capture declares, for comparison. */
+function declaredTime(capture: Record<string, unknown>): string {
+  return canonicalJson([capture.segments ?? null, capture.duration_s ?? null]);
+}
+
+/**
+ * Close, in the manifest about to be stored, the time the operator asked to
+ * close without a confirmation in `sessions`. Returns the time the device
+ * called public that is now closed.
+ */
+function closeOnRequest(
+  overlay: Record<string, unknown>,
+  sessions: BroadcastSession[]
+): TimeRange[] {
+  const segments = overlay.segments as CaptureSegment[] | undefined;
+  if (!Array.isArray(segments) || segments.length === 0) return [];
+  const durationS = declaredDuration(segments, overlay.duration_s);
+  const windows = sessions.flatMap((s) => closedWindows(s, durationS));
+  if (windows.length === 0) return [];
+  const closed = closeWindows(segments, windows);
+  overlay.segments = closed.segments;
+  return closed.hidden;
 }
 
 /** `published_by_hand_at` for a publish made before it was recorded. */
@@ -183,28 +272,49 @@ function keepPublishedByHand(
 }
 
 /**
- * The capture fields to change when `session`'s recording replaces another
- * one: nobody has vouched for the new file. The declared segments count for
- * it only if their manifest can be this session's (applied since it started,
- * and not about a recording that ended before); otherwise they are dropped,
- * with the digest, so that the right manifest is applied when it comes.
+ * The capture fields to change when `newFile` becomes the record's recording:
+ * nobody has vouched for it, and declared segments count for it only when
+ * their manifest names it. What was declared for another recording is kept
+ * under that recording. `shared`: other sessions record for the same record,
+ * so a manifest that names no recording could be theirs.
  */
-function forAnotherRecording(
-  session: BroadcastSession,
-  existing: Record<string, unknown>
+function forRecording(
+  newFile: string,
+  existing: Record<string, unknown>,
+  shared: boolean
 ): Record<string, unknown> {
-  const startedMs = session.startedAt?.getTime() ?? NaN;
-  const declaredForIt =
-    Date.parse(String(existing.manifest_applied_at)) >= startedMs &&
-    !(Date.parse(String(existing.ended_at)) <= startedMs);
-  return {
-    ...keepPublishedByHand(existing),
-    all_public: null,
-    closed_parts_rule: null,
-    ...(declaredForIt
-      ? {}
-      : { segments: [], manifest_digest: null, manifest_content_digest: null }),
-  };
+  const current = fileId(existing.av_file);
+  const described = fileId(existing.segments_av_file);
+  const others = otherRecordings(existing);
+  const patch: Record<string, unknown> = current
+    ? {
+        ...keepPublishedByHand(existing),
+        all_public: null,
+        closed_parts_rule: null,
+        manifest_changed_after_redaction_at: null,
+      }
+    : {};
+  if (described !== newFile && (current || described || shared)) {
+    keepDeclaration(existing, others);
+    const { public_file: _made, ...own } = others[newFile] ?? {};
+    delete others[newFile];
+    for (const key of DECLARATION_KEYS) {
+      if (existing[key] != null) patch[key] = key === 'segments' ? [] : null;
+    }
+    Object.assign(patch, own);
+    if (own.segments) patch.segments_av_file = newFile;
+    else if (described) patch.segments_av_file = null;
+  }
+  if (current && fileId(existing.public_file) && !publishedByHand(existing)) {
+    others[current] = {
+      ...others[current],
+      public_file: existing.public_file,
+    };
+  }
+  if (Object.keys(others).length > 0 || existing.other_recordings) {
+    patch.other_recordings = others;
+  }
+  return patch;
 }
 
 /**
@@ -484,8 +594,10 @@ export class SessionController {
           BroadcastBoxAlerts,
           | 'manifestChangedAfterRedaction'
           | 'dismiss'
+          | 'dismissKey'
           | 'closedPartWithdrawn'
           | 'closedOnRequest'
+          | 'manifestOfOtherRecording'
           | 'broadcastNotEnded'
         >
       >
@@ -2944,7 +3056,8 @@ export class SessionController {
       this.visibilityDisagreesSince.delete(session.id);
       if (flagged) {
         await withSessionLock(session.id, async () => {
-          const fresh = (await this.sessionModel.getById(session.id)) ?? session;
+          const fresh =
+            (await this.sessionModel.getById(session.id)) ?? session;
           const { visibilityMismatch: _cleared, ...metadata } =
             fresh.metadata ?? {};
           await this.sessionModel.update(session.id, { metadata });
@@ -3252,6 +3365,11 @@ export class SessionController {
       redaction_attempts: 0,
       ...(options.recovered ? { recording_recovered: true } : {}),
     };
+    const shared = (
+      (await this.sessionModel.list({
+        civicpressSessionId: session.civicpressSessionId,
+      })) ?? []
+    ).some((s) => s.id !== session.id);
     const merged = await this.recordManager.mergeCapture(
       session.civicpressSessionId,
       patch,
@@ -3263,9 +3381,7 @@ export class SessionController {
       {
         precondition: (existing) => {
           if (existing.av_file === storageFileId) return false;
-          if (existing.av_file) {
-            Object.assign(patch, forAnotherRecording(session, existing));
-          }
+          Object.assign(patch, forRecording(storageFileId, existing, shared));
           return true;
         },
         // Nothing else would find it again if a closed part of the earlier
@@ -3359,11 +3475,21 @@ export class SessionController {
     if (capture.duration_s !== undefined)
       overlay.duration_s = capture.duration_s;
     if (capture.segments !== undefined) overlay.segments = capture.segments;
+    // Which recording the segments describe. The device names it; it never
+    // changes the record's own `av_file` (above).
+    const named = fileId(capture.av_file);
     // Reading the sessions may fail: then the manifest is not applied and the
     // device sends it again.
-    const closedOnRequest = await this.closeOnRequest(
-      civicpressSessionId,
-      overlay
+    const sessions = capture.segments?.length
+      ? ((await this.sessionModel.list({ civicpressSessionId })) ?? [])
+      : [];
+    if (capture.segments !== undefined) {
+      overlay.segments_av_file =
+        named ?? (sessions.length > 1 ? UNNAMED_RECORDING : null);
+    }
+    const closedOnRequest = closeOnRequest(
+      overlay,
+      await this.sessionsOfRecording(sessions, named)
     );
 
     const systemUser = {
@@ -3403,15 +3529,73 @@ export class SessionController {
     let changedAfterRedaction = false;
     let rearmed = false;
     let previousDigest: string | null = null;
-    // Published by hand before this manifest declared a closed part.
+    // Something public shows time this manifest hides: it goes offline.
     let reopened = false;
     let withdrawn: Withdrawn | null = null;
+    // The manifest is of another recording than the record's current one.
+    let ofOther = false;
+    const removeAttached: string[] = [];
+    // The segments that decide what a withdrawn transcript hides.
+    let hiding: unknown;
     await this.recordManager.mergeCapture(
       civicpressSessionId,
       overlay,
       systemUser,
       {
-        precondition: (existing) => {
+        precondition: (existing, current) => {
+          const metadata = metadataOf(
+            current as unknown as Record<string, unknown> | undefined
+          );
+          const linked = fileId(existing.av_file);
+          const others = otherRecordings(existing);
+          if (named && linked && named !== linked) {
+            ofOther = true;
+            const { public_file: made, ...before } = others[named] ?? {};
+            if (before.manifest_content_digest === options.contentDigest) {
+              duplicate = true;
+              return false;
+            }
+            // Nothing here describes the current recording. It is kept for
+            // its own, and hides what was made public from that one.
+            const declared = declarationOf(overlay);
+            const files: string[] = [];
+            if (fileId(made) && hidesShownTime(before, declared)) {
+              files.push(made as string);
+              removeAttached.push(made as string);
+            }
+            reopened =
+              (fileId(existing.transcript_av_file) ?? named) === named &&
+              transcriptShowsHiddenTime(declared, metadata);
+            if (reopened) files.push(...generatedFiles({}, metadata));
+            if (reopened || removeAttached.length > 0) {
+              withdrawn = {
+                capture: { av_file: named },
+                files,
+                minutes: reopened
+                  ? minutesAfterWithdrawal(metadata)
+                  : undefined,
+                reviewed: reopened && reviewedTranscript(metadata),
+              };
+            }
+            for (const key of Object.keys(overlay)) delete overlay[key];
+            others[named] = {
+              ...declared,
+              ...(made && removeAttached.length === 0
+                ? { public_file: made }
+                : {}),
+            };
+            overlay.other_recordings = others;
+            hiding = declared.segments;
+            return true;
+          }
+          if (
+            named &&
+            fileId(existing.segments_av_file) &&
+            existing.segments_av_file !== named
+          ) {
+            keepDeclaration(existing, others);
+            overlay.other_recordings = others;
+          }
           const stored = existing.manifest_content_digest;
           previousDigest =
             typeof existing.manifest_digest === 'string'
@@ -3421,19 +3605,34 @@ export class SessionController {
             duplicate = true;
             return false;
           }
-          // A manual publish vouched for time nobody had declared. This
-          // manifest declares a closed part (or cannot be read): the publish
-          // no longer counts, and what it made goes offline.
-          // A Retry since then does not change what it made.
+          // What is public goes offline, whoever published it, when this
+          // manifest hides time it shows (or cannot be read), or when it is
+          // not known to leave the closed parts out. A manual publish counts
+          // for time nobody declared; a Retry since then does not change what
+          // it made. The same description again changes nothing.
+          const byHand = publishedByHand(existing);
+          const vouched = byHand ? { all_public: true } : {};
+          const before: Record<string, unknown> = { ...existing, ...vouched };
+          const after: Record<string, unknown> = { ...existing, ...overlay, ...vouched };
+          hiding = after.segments;
           reopened =
-            publishedByHand(existing) &&
-            'segments' in overlay &&
-            resolveVisibility({
-              ...(existing as SessionCapture),
-              ...(overlay as SessionCapture),
-              all_public: true,
-            }).kind !== 'all_public';
+            (byHand || !!existing.public_file || hasTranscript(metadata)) &&
+            ((declaredTime(before) !== declaredTime(after) &&
+              hidesShownTime(before, after)) ||
+              needsWithdrawal(after, metadata));
           if (reopened) {
+            if (existing.public_file || hasTranscript(metadata)) {
+              withdrawn = {
+                capture: existing,
+                files: generatedFiles(existing, metadata),
+                minutes: minutesAfterWithdrawal(metadata),
+                reviewed: reviewedTranscript(metadata),
+                vouchedTimeHidden: hidesVouchedTime(after),
+              };
+            }
+            if (fileId(existing.public_file)) {
+              removeAttached.push(existing.public_file as string);
+            }
             Object.assign(overlay, withdrawnCapture());
             return true;
           }
@@ -3474,23 +3673,9 @@ export class SessionController {
           }
           return true;
         },
-        removeAttachedFileIds: (existing) =>
-          reopened && typeof existing.public_file === 'string'
-            ? [existing.public_file]
-            : [],
-        patchMetadata: (current) => {
-          if (!reopened) return {};
-          const before = (current.capture ?? {}) as SessionCapture;
-          const media = current.media as Record<string, unknown> | undefined;
-          if (before.public_file || media?.transcript || media?.transcript_data) {
-            withdrawn = {
-              capture: before,
-              files: generatedFiles(before as Record<string, unknown>, current),
-              minutes: minutesAfterWithdrawal(current),
-            };
-          }
-          return withdrawnTranscript(current, overlay.segments);
-        },
+        removeAttachedFileIds: () => removeAttached,
+        patchMetadata: (current) =>
+          reopened ? withdrawnTranscript(current, hiding) : {},
       }
     );
 
@@ -3517,6 +3702,19 @@ export class SessionController {
       await this.finishWithdrawal(civicpressSessionId, record.title, withdrawn);
     }
     await this.alertClosedOnRequest(civicpressSessionId, closedOnRequest);
+    if (ofOther) {
+      coreWarn('Manifest of another recording than the current one', {
+        operation: 'broadcast-box:session:manifest-other-recording',
+        civicpressSessionId,
+      });
+      await this.alerts
+        ?.manifestOfOtherRecording?.({
+          recordId: civicpressSessionId,
+          title: record.title,
+          recording: named!,
+        })
+        .catch(() => null);
+    }
     if (rearmed) {
       coreInfo(
         'Manifest arrived for a recording held on unknown visibility: redaction re-queued',
@@ -3547,25 +3745,35 @@ export class SessionController {
   }
 
   /**
-   * Close, in the manifest about to be stored, the time the operator asked to
-   * close without a confirmation. Returns the time the device called public
-   * that is now closed. Several sessions can share a record, and a manifest
-   * does not say whose it is: all their windows count.
+   * The session `recording` was made in, or, when that is not known, every
+   * session of the record: a manifest does not say whose it is, and closed
+   * time must not be missed.
    */
-  private async closeOnRequest(
-    civicpressSessionId: string,
-    overlay: Record<string, unknown>
-  ): Promise<TimeRange[]> {
-    const segments = overlay.segments as CaptureSegment[] | undefined;
-    if (!Array.isArray(segments) || segments.length === 0) return [];
-    const sessions =
-      (await this.sessionModel.list({ civicpressSessionId })) ?? [];
-    const durationS = declaredDuration(segments, overlay.duration_s);
-    const windows = sessions.flatMap((s) => closedWindows(s, durationS));
-    if (windows.length === 0) return [];
-    const closed = closeWindows(segments, windows);
-    overlay.segments = closed.segments;
-    return closed.hidden;
+  private async sessionsOfRecording(
+    sessions: BroadcastSession[],
+    recording: string | undefined
+  ): Promise<BroadcastSession[]> {
+    if (!recording || sessions.length < 2) return sessions;
+    let own = sessions.find(
+      (s) =>
+        (s.metadata as { recording?: { fileId?: string } } | undefined)
+          ?.recording?.fileId === recording
+    );
+    if (!own) {
+      try {
+        // Stored, and not linked to its session yet.
+        const rows = await this.db.getAdapter().query<{
+          session_id: string;
+        }>('SELECT session_id FROM broadcast_uploads WHERE storage_location = ?', [recording]);
+        own = sessions.find((s) => rows.some((r) => r.session_id === s.id));
+      } catch (error) {
+        coreWarn('The session of a recording could not be looked up', {
+          operation: 'broadcast-box:session:recording-session-unknown',
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return own ? [own] : sessions;
   }
 
   private async alertClosedOnRequest(
@@ -3596,7 +3804,7 @@ export class SessionController {
     title: string | undefined,
     withdrawn: Withdrawn
   ): Promise<void> {
-    const capture = withdrawn.capture as Record<string, unknown>;
+    const { capture } = withdrawn;
     coreWarn('Published recording taken offline: a closed part was declared', {
       operation: 'broadcast-box:session:manifest-withdrew-public',
       recordId,
@@ -3605,12 +3813,15 @@ export class SessionController {
       ?.closedPartWithdrawn?.({
         recordId,
         title,
-        canRemake: this.publicFiles
+        original: this.publicFiles
           ? await originalInStorage(this.publicFiles, capture)
-          : true,
+          : 'unknown',
         minutes: withdrawn.minutes,
+        reviewed: withdrawn.reviewed,
+        vouchedTimeHidden: withdrawn.vouchedTimeHidden,
       })
       .catch(() => null);
+    await this.alerts?.dismissKey?.(closedPartWithdrawFailedKey(recordId));
     if (this.publicFiles) {
       await removeWithdrawnFiles(
         this.publicFiles,
@@ -3679,8 +3890,17 @@ export class SessionController {
     if (action === 'publish_public') {
       const sessions =
         (await this.sessionModel.list({ civicpressSessionId: recordId })) ?? [];
-      const hadClosed = sessions.some((s) => hadClosedTime(s.metadata));
-      let refusal = publishRefusal(capture, hadClosed);
+      const closedIn = (list: BroadcastSession[]) =>
+        list.some((s) => hadClosedTime(s.metadata));
+      const own = closedIn(
+        await this.sessionsOfRecording(sessions, fileId(capture.av_file))
+      );
+      const refusalFor = (current: Record<string, unknown>) =>
+        publishRefusal(
+          current,
+          current.av_file === capture.av_file ? own : closedIn(sessions)
+        );
+      let refusal = refusalFor(capture);
       if (refusal) throw new PublishRefusedError(refusal);
       merged = await this.recordManager.mergeCapture(
         recordId,
@@ -3689,26 +3909,57 @@ export class SessionController {
         {
           // Again inside the lock: a manifest may have arrived meanwhile.
           precondition: (existing) => {
-            refusal = publishRefusal(existing, hadClosed);
+            refusal = refusalFor(existing);
             return refusal === null;
           },
         }
       );
       if (refusal) throw new PublishRefusedError(refusal);
     } else {
+      let withdrawn: Withdrawn | null = null;
       merged = await this.recordManager.mergeCapture(
         recordId,
         patch,
         systemUser,
         {
-          // What an earlier manual publish made stays public until a new
-          // variant replaces it: remember that it was made that way.
-          precondition: (existing) => {
-            Object.assign(patch, keepPublishedByHand(existing));
+          // The public video stays until a new variant replaces it (remember
+          // when a manual publish made it), unless it is not known to leave
+          // the closed parts out or the transcript shows time that is hidden:
+          // then both go offline and both are made again.
+          precondition: (existing, current) => {
+            const metadata = metadataOf(
+              current as unknown as Record<string, unknown> | undefined
+            );
+            if (
+              needsWithdrawal(existing, metadata) ||
+              transcriptShowsHiddenTime(existing, metadata)
+            ) {
+              withdrawn = {
+                capture: existing,
+                files: generatedFiles(existing, metadata),
+                minutes: minutesAfterWithdrawal(metadata),
+                reviewed: reviewedTranscript(metadata),
+                vouchedTimeHidden: hidesVouchedTime(existing),
+              };
+              Object.assign(patch, withdrawnCapture());
+            } else {
+              Object.assign(patch, keepPublishedByHand(existing));
+            }
             return true;
           },
+          removeAttachedFileIds: (existing) =>
+            withdrawn && fileId(existing.public_file)
+              ? [existing.public_file as string]
+              : [],
+          patchMetadata: (current) =>
+            withdrawn
+              ? withdrawnTranscript(current, withdrawn.capture.segments)
+              : {},
         }
       );
+      if (withdrawn) {
+        await this.finishWithdrawal(recordId, record.title, withdrawn);
+      }
     }
 
     coreInfo('Redaction override applied', {

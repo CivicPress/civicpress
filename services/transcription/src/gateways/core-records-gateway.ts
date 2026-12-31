@@ -453,34 +453,41 @@ export class CoreRecordsGateway implements RecordsGateway {
     );
 
     let current: CoreRecord = { id };
-    const written = await this.opts.records.mergeCapture(id, {}, this.user, {
-      precondition: (_capture, record) => {
-        current = record;
-        return payload.allow?.(toSession(record)) ?? true;
-      },
-      patchMetadata: () => {
-        const metadata: Record<string, unknown> = {
-          transcript_status: payload.status,
-          media: {
-            ...field<Record<string, unknown>>(current, 'media'),
-            transcript_data: payload.transcript,
-            ...(artifactId
-              ? { transcript: `/api/v1/storage/files/${artifactId}` }
-              : {}),
-          },
-        };
-        // Draft structured minutes (bb-002): write the derived topics + flag
-        // the minutes as a draft for clerk review. Empty/absent topics leave
-        // them untouched, and minutes a clerk has adopted are never replaced
-        // (a transcript can be made again after that).
-        const minutes = field<unknown>(current, 'minutes_status');
-        if (payload.topics?.length && (!minutes || minutes === 'draft')) {
-          metadata.topics = payload.topics;
-          metadata.minutes_status = 'draft';
-        }
-        return metadata;
-      },
-    });
+    const madeFrom: Record<string, unknown> = {};
+    const written = await this.opts.records.mergeCapture(
+      id,
+      madeFrom,
+      this.user,
+      {
+        precondition: (capture, record) => {
+          current = record;
+          if (capture.av_file) madeFrom.transcript_av_file = capture.av_file;
+          return payload.allow?.(toSession(record)) ?? true;
+        },
+        patchMetadata: () => {
+          const metadata: Record<string, unknown> = {
+            transcript_status: payload.status,
+            media: {
+              ...field<Record<string, unknown>>(current, 'media'),
+              transcript_data: payload.transcript,
+              ...(artifactId
+                ? { transcript: `/api/v1/storage/files/${artifactId}` }
+                : {}),
+            },
+          };
+          // Draft structured minutes (bb-002): write the derived topics + flag
+          // the minutes as a draft for clerk review. Empty/absent topics leave
+          // them untouched, and minutes a clerk has adopted are never replaced
+          // (a transcript can be made again after that).
+          const minutes = field<unknown>(current, 'minutes_status');
+          if (payload.topics?.length && (!minutes || minutes === 'draft')) {
+            metadata.topics = payload.topics;
+            metadata.minutes_status = 'draft';
+          }
+          return metadata;
+        },
+      }
+    );
     if (written) return true;
     if (artifactId) await this.removeArtifact(id, artifactId);
     return false;

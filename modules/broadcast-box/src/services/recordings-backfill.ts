@@ -166,11 +166,20 @@ export async function backfillPublicRaws(opts: {
 
       // 3. Re-point the session record (if one references this raw).
       if (recordId) {
-        await records.mergeCapture(
-          recordId,
-          { av_file: newId, redaction_status: 'pending' },
-          SYSTEM_USER
-        );
+        // The bytes are the same: segments declared for the old id describe
+        // the new one.
+        const patch: Record<string, unknown> = {
+          av_file: newId,
+          redaction_status: 'pending',
+        };
+        await records.mergeCapture(recordId, patch, SYSTEM_USER, {
+          precondition: (existing: Record<string, unknown>) => {
+            for (const key of ['segments_av_file', 'transcript_av_file']) {
+              if (existing[key] === file.id) patch[key] = newId;
+            }
+            return true;
+          },
+        });
         // Strip the pre-redaction public attachment(s) at the old raw — the
         // worker re-attaches the verified public variant after redaction.
         const rec = await records.getRecord(recordId);

@@ -385,6 +385,24 @@ describe('resolveVisibility: a manual publish (all_public) and declared closed p
     ).toBe('hold');
   });
 
+  it.each([
+    ['of this recording', 'raw-2', 'all_public'],
+    ['of another recording', 'raw-1', 'hold'],
+    ['written before it was recorded', undefined, 'all_public'],
+    ['that name no recording', null, 'all_public'],
+  ])('segments %s', (_what, segments_av_file, kind) => {
+    for (const all_public of [true, undefined]) {
+      expect(
+        resolveVisibility({
+          av_file: 'raw-2',
+          all_public,
+          segments: [open(0, 60)],
+          segments_av_file,
+        }).kind
+      ).toBe(kind);
+    }
+  });
+
   it('declaresClosedPart: any label but public', () => {
     expect(declaresClosedPart(undefined)).toBe(false);
     expect(declaresClosedPart([])).toBe(false);

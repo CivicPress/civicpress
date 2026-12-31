@@ -6,13 +6,13 @@
  * now on (services/transcription, visibility.ts). This module covers what is
  * already public:
  *
- *  - {@link PublishedClosedPartsSweep}: at start-up, find manually published
- *    session records with a declared closed part whose public video or
- *    transcript is not known to leave it out;
+ *  - {@link PublishedClosedPartsSweep}: at start-up, find session records with
+ *    a declared closed part whose public video or transcript is not known to
+ *    leave it out;
  *  - the withdrawal itself, shared with SessionController (a manifest that
- *    arrives after a manual publish): the public video AND the transcript go
- *    offline in one record update, and both are queued to be made again
- *    through the normal path.
+ *    closes time already shown, whoever published it): the public video AND
+ *    the transcript go offline in one record update, and both are queued to be
+ *    made again through the normal path.
  *
  * The private original is never touched. A recording without a declared
  * closed part is never touched either. Withdrawing clears `all_public` and
@@ -24,9 +24,16 @@ import {
   declaresClosedPart,
   DEFAULT_LEAD_PAD_S,
   DEFAULT_TRAIL_PAD_S,
+  resolveVisibility,
+  subtractRanges,
   type CaptureSegment,
+  type SessionCapture,
+  type TimeRange,
 } from '@civicpress/transcription';
-import type { BroadcastBoxAlerts } from './operator-alerts.js';
+import {
+  closedPartWithdrawFailedKey,
+  type BroadcastBoxAlerts,
+} from './operator-alerts.js';
 import {
   CLOSED_PARTS_RULE,
   type RedactionBlobStore,
@@ -51,9 +58,59 @@ export function publishedByHand(capture: Obj): boolean {
   return capture.all_public === true || !!capture.published_by_hand_at;
 }
 
-/** A manual publish of a recording with a declared closed part. */
-export function publishedOverClosedPart(capture: Obj): boolean {
-  return publishedByHand(capture) && declaresClosedPart(capture.segments);
+/** The time a capture lets the public see; null when it cannot be decided. */
+function shownTime(capture: Obj): TimeRange[] | null {
+  const decision = resolveVisibility(capture as SessionCapture);
+  switch (decision.kind) {
+    case 'all_public':
+      return [{ start: 0, end: Infinity }];
+    case 'partial':
+      return decision.publicRanges;
+    case 'none_public':
+      return [];
+    default:
+      return null;
+  }
+}
+
+/**
+ * Does `after` hide time that `before` let the public see? What was published
+ * without a readable decision may show everything; what cannot be decided now
+ * shows nothing.
+ */
+export function hidesShownTime(before: Obj, after: Obj): boolean {
+  const was = shownTime(before) ?? [{ start: 0, end: Infinity }];
+  return subtractRanges(was, shownTime(after) ?? []).length > 0;
+}
+
+/** Is time hidden that only a manual publish had vouched for? */
+export function hidesVouchedTime(capture: Obj): boolean {
+  return (
+    publishedByHand(capture) &&
+    hidesShownTime(
+      { ...capture, all_public: true },
+      { ...capture, all_public: null }
+    )
+  );
+}
+
+/** A record's metadata; extension fields may surface top-level after parse. */
+export function metadataOf(record: Obj | null | undefined): Obj {
+  return { ...record, ...(isObj(record?.metadata) ? record.metadata : {}) };
+}
+
+export function hasTranscript(metadata: Obj): boolean {
+  const media = isObj(metadata.media) ? metadata.media : {};
+  return !!(media.transcript || media.transcript_data);
+}
+
+/** The lines of the stored transcript; null when it has none to read. */
+function transcriptLines(
+  metadata: Obj
+): Array<{ start?: number; end?: number } | null> | null {
+  const media = isObj(metadata.media) ? metadata.media : {};
+  const data = isObj(media.transcript_data) ? media.transcript_data : {};
+  return Array.isArray(data.segments) ? data.segments : null;
 }
 
 /** Does this line of a transcript fall in a declared closed segment? */
@@ -115,19 +172,60 @@ function withoutClosedText(
 
 /** Does the transcript hold text from a declared closed segment? */
 function transcriptTouchesClosedPart(capture: Obj, metadata: Obj): boolean {
-  const media = isObj(metadata.media) ? metadata.media : {};
-  if (!media.transcript && !media.transcript_data) return false;
-  const lines = (media.transcript_data as { segments?: unknown } | undefined)
-    ?.segments;
-  if (!Array.isArray(lines)) return true; // cannot tell
-  return lines.some((line) => touchesClosed(line, capture.segments));
+  if (!hasTranscript(metadata)) return false;
+  const lines = transcriptLines(metadata);
+  if (publishedByHand(capture)) {
+    if (!lines) return true; // cannot tell
+    return lines.some((line) => touchesClosed(line, capture.segments));
+  }
+  // Made from the public parts alone: the end of a line may run a little past
+  // its part, but none begins inside a closed one.
+  return !!lines?.some((line) =>
+    (capture.segments as CaptureSegment[]).some(
+      (s) =>
+        s?.visibility !== 'public' &&
+        line?.start! >= s?.start &&
+        line?.start! < s?.end
+    )
+  );
 }
 
-/** Is something public that is not known to leave the closed parts out? */
+/**
+ * Does the transcript hold text from time the declared segments do not call
+ * public, a manual publish left aside?
+ */
+export function transcriptShowsHiddenTime(
+  capture: Obj,
+  metadata: Obj
+): boolean {
+  if (!hasTranscript(metadata)) return false;
+  const decision = resolveVisibility(
+    { ...(capture as SessionCapture), all_public: null },
+    { leadPadS: 0, trailPadS: 0 }
+  );
+  if (decision.kind === 'all_public') return false;
+  if (decision.kind === 'hold') return declaresClosedPart(capture.segments);
+  const lines = transcriptLines(metadata);
+  if (!lines) return true; // cannot tell
+  return lines.some((line) =>
+    decision.hiddenRanges.some(
+      (r) => !(line?.end! <= r.start || line?.start! >= r.end)
+    )
+  );
+}
+
+/**
+ * Is something public that is not known to leave the closed parts out? The
+ * public video is in doubt after a manual publish, or after a manifest that
+ * changed once it had been made, unless it was made under the current rule.
+ */
 export function needsWithdrawal(capture: Obj, metadata: Obj): boolean {
-  if (!publishedOverClosedPart(capture)) return false;
+  if (!declaresClosedPart(capture.segments)) return false;
   return (
-    (!!capture.public_file && capture.closed_parts_rule !== CLOSED_PARTS_RULE) ||
+    (!!capture.public_file &&
+      capture.closed_parts_rule !== CLOSED_PARTS_RULE &&
+      (publishedByHand(capture) ||
+        !!capture.manifest_changed_after_redaction_at)) ||
     transcriptTouchesClosedPart(capture, metadata)
   );
 }
@@ -191,6 +289,11 @@ export function minutesAfterWithdrawal(
     : 'kept';
 }
 
+/** Would a withdrawal remove a transcript a clerk has reviewed? */
+export function reviewedTranscript(metadata: Obj): boolean {
+  return hasTranscript(metadata) && metadata.transcript_status === 'reviewed';
+}
+
 /**
  * Generated files a withdrawal leaves unreferenced: the public video, and
  * the transcript unless a clerk had reviewed it.
@@ -213,16 +316,19 @@ export function generatedFiles(capture: Obj, metadata: Obj): string[] {
 
 type FileStore = Pick<RedactionBlobStore, 'getFileById' | 'deleteFile'>;
 
+/** `unknown`: storage could not be read. */
+export type OriginalState = 'present' | 'missing' | 'unknown';
+
 /** Is the private original there to make the public files from again? */
 export async function originalInStorage(
   storage: FileStore,
   capture: Obj
-): Promise<boolean> {
-  if (typeof capture.av_file !== 'string' || !capture.av_file) return false;
+): Promise<OriginalState> {
+  if (typeof capture.av_file !== 'string' || !capture.av_file) return 'missing';
   try {
-    return !!(await storage.getFileById(capture.av_file));
+    return (await storage.getFileById(capture.av_file)) ? 'present' : 'missing';
   } catch {
-    return false;
+    return 'unknown';
   }
 }
 
@@ -238,7 +344,7 @@ export async function removeWithdrawnFiles(
   fileIds: string[]
 ): Promise<void> {
   if (fileIds.length === 0 || !storage.deleteFile) return;
-  if (!(await originalInStorage(storage, capture))) return;
+  if ((await originalInStorage(storage, capture)) !== 'present') return;
   for (const fileId of fileIds) {
     if (fileId === capture.av_file) continue;
     try {
@@ -262,6 +368,8 @@ export interface ClosedPartsSweepSummary {
 export class PublishedClosedPartsSweep {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
+  /** Records whose "could not be taken offline" alert may still be open. */
+  private failedIds = new Set<string>();
 
   constructor(
     private readonly deps: {
@@ -270,7 +378,8 @@ export class PublishedClosedPartsSweep {
       alerts?: Pick<
         BroadcastBoxAlerts,
         'closedPartWithdrawn' | 'closedPartWithdrawFailed'
-      >;
+      > &
+        Partial<Pick<BroadcastBoxAlerts, 'dismissKey'>>;
     }
   ) {}
 
@@ -290,9 +399,16 @@ export class PublishedClosedPartsSweep {
     for (const id of ids) {
       if (this.stopped) break;
       try {
-        if (await this.withdraw(id)) summary.withdrawn++;
+        const withdrawn = await this.withdraw(id);
+        if (withdrawn) summary.withdrawn++;
+        if (withdrawn || this.failedIds.delete(id)) {
+          await this.deps.alerts
+            ?.dismissKey?.(closedPartWithdrawFailedKey(id))
+            .catch(() => null);
+        }
       } catch (error) {
         summary.failed++;
+        this.failedIds.add(id);
         coreWarn('A published recording could not be taken offline', {
           operation: 'broadcast-box:closed-parts:withdraw-error',
           recordId: id,
@@ -308,7 +424,7 @@ export class PublishedClosedPartsSweep {
 
   /**
    * Records worth reading. The row carries the frontmatter as JSON: one that
-   * positively says "not published by hand" is dropped without a file read.
+   * positively says it needs nothing is dropped without a file read.
    */
   private async candidates(): Promise<string[]> {
     const { records } = await this.deps.records.listRecords({
@@ -324,7 +440,11 @@ export class PublishedClosedPartsSweep {
           return true; // unreadable: ask the record itself
         }
         const capture = isObj(meta) ? meta.capture : undefined;
-        return !isObj(capture) || publishedByHand(capture);
+        return (
+          !isObj(capture) ||
+          publishedByHand(capture) ||
+          needsWithdrawal(capture, meta as Obj)
+        );
       })
       .map((row) => row.id);
   }
@@ -333,8 +453,7 @@ export class PublishedClosedPartsSweep {
     const { records, storage, alerts } = this.deps;
     const record = await records.getRecord(id);
     if (!record) return false;
-    // Extension fields may surface top-level after parse.
-    const metadata: Obj = { ...record, ...(record.metadata ?? {}) };
+    const metadata = metadataOf(record);
     const capture = metadata.capture;
     if (!isObj(capture) || !needsWithdrawal(capture, metadata)) return false;
 
@@ -344,8 +463,11 @@ export class PublishedClosedPartsSweep {
       ?.closedPartWithdrawn({
         recordId: id,
         title: typeof record.title === 'string' ? record.title : undefined,
-        canRemake: await originalInStorage(storage, capture),
+        underway: true,
+        original: await originalInStorage(storage, capture),
         minutes: minutesAfterWithdrawal(metadata),
+        reviewed: reviewedTranscript(metadata),
+        vouchedTimeHidden: hidesVouchedTime(capture),
       })
       .catch(() => null);
 
@@ -355,14 +477,16 @@ export class PublishedClosedPartsSweep {
       withdrawnCapture(),
       SYSTEM_USER,
       {
-        precondition: publishedOverClosedPart,
+        precondition: (existing, current) =>
+          needsWithdrawal(existing, current ? metadataOf(current) : metadata),
         removeAttachedFileIds: (existing) =>
           typeof existing.public_file === 'string'
             ? [existing.public_file]
             : [],
         patchMetadata: (current) => {
-          files = generatedFiles(capture, current);
-          return withdrawnTranscript(current, capture.segments);
+          const now = isObj(current.capture) ? current.capture : capture;
+          files = generatedFiles(now, current);
+          return withdrawnTranscript(current, now.segments);
         },
       }
     );

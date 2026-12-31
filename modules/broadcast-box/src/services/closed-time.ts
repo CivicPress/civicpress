@@ -4,9 +4,9 @@
  *
  * The device's manifest calls that time public. Everything from the press
  * until a CONFIRMED return to public is treated as closed. The recording has
- * no wall clock, so a press is placed in it from both ends (session start and
- * stop) and the earlier position is used: closed time may be a little too
- * long, never too short.
+ * no wall clock, so each moment is placed in it from both ends (session start
+ * and stop); the press takes the earlier position and the return to public the
+ * later one: closed time may be a little too long, never too short.
  */
 
 import {
@@ -61,7 +61,9 @@ export function withoutClosePress(
   at: string
 ): SessionMetadata {
   const { unconfirmedCloses, ...rest } = metadata;
-  const kept = (unconfirmedCloses ?? []).filter((c) => c.at !== at || !isOpen(c));
+  const kept = (unconfirmedCloses ?? []).filter(
+    (c) => c.at !== at || !isOpen(c)
+  );
   return kept.length ? { ...rest, unconfirmedCloses: kept } : rest;
 }
 
@@ -148,17 +150,21 @@ export function closedWindows(
   const stopMs = session.stoppedAt?.getTime() ?? NaN;
   return mergeRanges(
     closePresses(metadata).map((c) => {
-      const atMs = Date.parse(c.at);
-      const positions = [
-        (atMs - startMs) / 1000 - knownGapsBefore(metadata, atMs),
-        durationS - (stopMs - atMs) / 1000,
-      ].filter(Number.isFinite);
+      const placed = (ms: number) => [
+        (ms - startMs) / 1000 - knownGapsBefore(metadata, ms),
+        durationS - (stopMs - ms) / 1000,
+      ];
+      const positions = placed(Date.parse(c.at)).filter(Number.isFinite);
       const from = positions.length ? Math.min(...positions) : 0;
       // Beyond the end: the press cannot be placed, so all of it is closed.
       const start = from >= durationS ? 0 : Math.max(0, from - CLOSE_MARGIN_S);
-      const back = c.until
-        ? (Date.parse(c.until) - startMs) / 1000 + CLOSE_MARGIN_S
-        : NaN;
+      // Known gaps are an estimate: they shorten closed time only when the
+      // position counted back from the stop bears them out.
+      const untilMs = c.until ? Date.parse(c.until) : NaN;
+      const back =
+        (Number.isFinite(stopMs)
+          ? Math.max(...placed(untilMs))
+          : (untilMs - startMs) / 1000) + CLOSE_MARGIN_S;
       const end = Number.isFinite(back) ? Math.min(durationS, back) : durationS;
       return { start, end: Math.max(end, start) };
     })

@@ -58,6 +58,7 @@ function visibilityInputs(capture: Record<string, unknown>): string {
     capture.all_public === true,
     capture.duration_s ?? null,
     capture.segments ?? null,
+    capture.segments_av_file ?? null,
   ]);
 }
 
@@ -187,7 +188,10 @@ export interface RedactionRecordStore {
     partialCapture: Record<string, unknown>,
     user: Record<string, unknown>,
     options?: {
-      precondition?: (existingCapture: Record<string, unknown>) => boolean;
+      precondition?: (
+        existingCapture: Record<string, unknown>,
+        record?: Record<string, unknown>
+      ) => boolean;
       appendAttachedFile?: { id: string } & Record<string, unknown>;
       /** Optional on older stores: a superseded variant then stays attached. */
       removeAttachedFileIds?: (
