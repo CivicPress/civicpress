@@ -1192,14 +1192,47 @@ never change, and records published twice already may need a repair.
 
 ## 2026-12-31 — build session: resilience P2 landed (box + platform)
 
-**Where things are:** platform `develop` 85137570 (test instance runs it), firmware `develop` with P2 + the HDMI session's fixes (box runs `aa06d4c` from that session). No version bump or tag.
+**Where things are:** platform `develop` 85137570 (test instance runs it),
+firmware `develop` with P2 + the HDMI session's fixes (box runs `aa06d4c` from
+that session). No version bump or tag.
 
 **What P2 adds (visible in the UI):**
-- **Resume after a box restart.** If the box crashes or hangs while recording, it restarts by itself (systemd watchdog, 60 s) and the server resumes the SAME recording, with a gap. The operator gets "Recording resumed" with the gap length; in-camera stays in camera across the restart.
-- If a resume fails, the server retries it and warns ("resume failed"); if the box comes back with nothing to resume, "Recording interrupted — press Start".
-- Switching in camera / public while the box is down: the panel shows "will be IN CAMERA when the recording resumes — not confirmed yet"; if it then fails to apply, a red error says the recording may be PUBLIC (critical alert too).
-- A session the box could not start (camera/mic would not open) and that was then stopped now ends **failed** with the reason, instead of "finishing" for ever.
 
-**Live-verified on broadcastbox001:** normal recording; kill -9 in camera → resumed, segments right, redaction PASS; kill + Stop while down → recovered, complete; hung agent → watchdog → no media lost during the hang → resumed. The HDMI session also verified switch → kill → resume with the preview unwatched.
+- **Resume after a box restart.** If the box crashes or hangs while recording,
+  it restarts by itself (systemd watchdog, 60 s) and the server resumes the SAME
+  recording, with a gap. The operator gets "Recording resumed" with the gap
+  length; in-camera stays in camera across the restart.
+- If a resume fails, the server retries it and warns ("resume failed"); if the
+  box comes back with nothing to resume, "Recording interrupted — press Start".
+- Switching in camera / public while the box is down: the panel shows "will be
+  IN CAMERA when the recording resumes — not confirmed yet"; if it then fails to
+  apply, a red error says the recording may be PUBLIC (critical alert too).
+- A session the box could not start (camera/mic would not open) and that was
+  then stopped now ends **failed** with the reason, instead of "finishing" for
+  ever.
 
-**Worth a browser look when you can:** the live panel during a box restart (resumed alert; pending visibility notice), and the operator inbox entries above. To provoke a restart, ask me — it needs the box.
+**Live-verified on broadcastbox001:** normal recording; kill -9 in camera →
+resumed, segments right, redaction PASS; kill + Stop while down → recovered,
+complete; hung agent → watchdog → no media lost during the hang → resumed. The
+HDMI session also verified switch → kill → resume with the preview unwatched.
+
+**Worth a browser look when you can:** the live panel during a box restart
+(resumed alert; pending visibility notice), and the operator inbox entries
+above. To provoke a restart, ask me — it needs the box.
+
+## Check of `develop` at `85137570` (2026-12-30, 21:15)
+
+- **Build and type check: PASS.** UI tests: 846 passed, 1 todo.
+- **Server tests: 2,650 passed, 6 failed, none of them new:** the two known
+  macOS ones and the same four as at `bc16a29e` (this Mac's disk is 96 % full).
+- The P2 code was not reviewed line by line, and the live panel during a box
+  restart was not tested in the browser. The box is needed for that, so it waits
+  for the maintainer.
+
+**Still open from my notes, not mentioned in your last update:**
+
+1. **S12:** publishing a record again changes its creation date. Please take
+   this one first, since each new publish can write a wrong date.
+2. **S10:** the transcript invents speech when nobody speaks.
+3. **S11:** a saved change to a published record looks as if it were public.
+4. The four tests that depend on the machine's disk.
