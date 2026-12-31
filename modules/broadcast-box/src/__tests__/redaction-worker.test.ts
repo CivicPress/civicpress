@@ -155,6 +155,60 @@ describe('RedactionWorker', () => {
     };
   }
 
+  it('a manual publish still blanks a declared closed part', async () => {
+    const records = fakeRecords([
+      sessionRecord({
+        redaction_status: 'pending',
+        all_public: true,
+        duration_s: 60,
+        segments: PARTIAL_SEGMENTS,
+      }),
+    ]);
+    const media = fakeMedia();
+    await makeWorker(records, media).worker.runOnce();
+    expect(media.copy).not.toHaveBeenCalled();
+    expect(media.blank).toHaveBeenCalledTimes(1);
+    const rec = await records.getRecord('pv-1');
+    expect(rec!.metadata.capture).toMatchObject({
+      public_file: 'public-uuid-1',
+      closed_parts_rule: 1,
+    });
+  });
+
+  it('discards a variant when a closed part is declared during the encode', async () => {
+    const records = fakeRecords([
+      sessionRecord({ redaction_status: 'pending', all_public: true }),
+    ]);
+    const storage = {
+      ...fakeStorage(rawPath),
+      deleteFile: vi.fn(async () => true),
+    };
+    const media = fakeMedia({
+      copy: vi.fn(async (_in: string, out: string) => {
+        await fs.writeFile(out, 'copied');
+        const rec = await records.getRecord('pv-1');
+        rec!.metadata.capture = {
+          ...rec!.metadata.capture,
+          all_public: null,
+          segments: PARTIAL_SEGMENTS,
+        };
+      }),
+    });
+    const { worker } = makeWorker(records, media, storage as any);
+    expect(await worker.runOnce()).toMatchObject({ published: 0, held: 1 });
+    const rec = await records.getRecord('pv-1');
+    expect(rec!.metadata.capture.public_file).toBeUndefined();
+    expect(rec!.attachedFiles).toEqual([]);
+    expect(storage.deleteFile).toHaveBeenCalledWith(
+      'public-uuid-1',
+      expect.anything()
+    );
+
+    // The next poll makes it from the segments the record has now.
+    expect(await worker.runOnce()).toMatchObject({ published: 1 });
+    expect(media.blank).toHaveBeenCalledTimes(1);
+  });
+
   it('publishes a verified blanked variant and latches public_file + complete', async () => {
     const rec = sessionRecord({
       redaction_status: 'pending',
