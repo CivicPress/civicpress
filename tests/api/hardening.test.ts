@@ -145,4 +145,45 @@ describe('API hardening (FA-API-006)', () => {
       expect(response.status).not.toBe(400);
     });
   });
+
+  describe('camera preview frames', () => {
+    let context: APITestContext;
+
+    beforeAll(async () => {
+      process.env.RATE_LIMIT_ENFORCE = 'true';
+      process.env.RATE_LIMIT_MAX = '3';
+      process.env.RATE_LIMIT_CAMERA_PREVIEW_MAX = '5';
+      context = await createAPITestContext();
+    });
+
+    afterAll(async () => {
+      delete process.env.RATE_LIMIT_ENFORCE;
+      delete process.env.RATE_LIMIT_MAX;
+      delete process.env.RATE_LIMIT_CAMERA_PREVIEW_MAX;
+      await cleanupAPITestContext(context);
+    });
+
+    it('have a window of their own, and do not use up the general one', async () => {
+      const app = context.api.getApp();
+      const command = (action: string) =>
+        request(app)
+          .post('/api/v1/broadcast-box/devices/some-id/command')
+          .send({ action, payload: {} });
+
+      const frames: number[] = [];
+      for (let i = 0; i < 6; i++) {
+        frames.push((await command('camera.preview.frame')).status);
+      }
+      expect(frames.slice(0, 5)).not.toContain(429);
+      expect(frames[5]).toBe(429);
+
+      // Everything else still has all of its own window, and no more.
+      const others: number[] = [];
+      for (let i = 0; i < 4; i++) {
+        others.push((await command('get_status')).status);
+      }
+      expect(others.slice(0, 3)).not.toContain(429);
+      expect(others[3]).toBe(429);
+    });
+  });
 });

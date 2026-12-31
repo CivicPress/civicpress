@@ -682,6 +682,33 @@ export function useBroadcastBox() {
   }
 
   /**
+   * One still picture of a camera, base64 JPEG. Rejects with the appliance's
+   * reason; the caller shows it.
+   */
+  async function cameraPreviewFrame(
+    deviceId: string,
+    camera: string
+  ): Promise<string> {
+    const res = (await $civicApi(`${base}/devices/${deviceId}/command`, {
+      method: 'POST',
+      body: { action: 'camera.preview.frame', payload: { camera } },
+      ...quiet,
+    })) as { ack?: { payload?: { jpeg?: string } } };
+    const jpeg = res.ack?.payload?.jpeg;
+    if (!jpeg) throw new Error('The device sent no picture');
+    return jpeg;
+  }
+
+  /** The appliance closes the camera now instead of a few seconds later. */
+  async function cameraPreviewStop(deviceId: string): Promise<void> {
+    await $civicApi(`${base}/devices/${deviceId}/command`, {
+      method: 'POST',
+      body: { action: 'camera.preview.stop', payload: {} },
+      ...quiet,
+    });
+  }
+
+  /**
    * Redaction status lives on the CivicPress `session` record at
    * metadata.capture.redaction_status (pending | awaiting_visibility |
    * complete). Undefined = no capture yet. Swallows errors so a missing record
@@ -878,6 +905,8 @@ export function useBroadcastBox() {
     setDeviceSources,
     setDevicePip,
     cameraControls,
+    cameraPreviewFrame,
+    cameraPreviewStop,
     updateDevice,
     getDeviceLiveState,
     listSessions,

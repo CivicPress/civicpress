@@ -1114,6 +1114,16 @@
         "deviceNotConnected": "Cet appareil est hors ligne.",
         "noAnswer": "L'appareil n'a pas répondu à temps. Réessayez.",
         "refused": "La caméra n'accepte pas cette valeur.",
+        "preview": {
+          "alt": "Image en direct de {camera}",
+          "loading": "En attente de l'image…",
+          "recording": "Cet appareil enregistre. Pendant un enregistrement, l'image est sur l'écran de la salle.",
+          "unavailable": "Pas d'image ici pendant que l'appareil enregistre ou diffuse. Elle est sur l'écran de la salle.",
+          "cameraNotConnected": "Cette caméra n'est pas branchée ou ne donne aucune image.",
+          "deviceNotConnected": "Pas d'image : cet appareil est hors ligne.",
+          "noAnswer": "Pas d'image : l'appareil n'a pas répondu à temps.",
+          "failed": "L'image n'a pas pu être affichée."
+        },
         "controls": {
           "brightness": "Luminosité",
           "contrast": "Contraste",

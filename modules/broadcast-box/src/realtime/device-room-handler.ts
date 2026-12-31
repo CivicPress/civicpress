@@ -33,6 +33,7 @@ import {
 } from '../services/manifest-intake.js';
 import { hasProtocolFlag } from '../services/recording-status.js';
 import { DeviceEventModel } from '../models/device-event.js';
+import { carriesPicture } from '../utils/camera-preview.js';
 import {
   authenticateDeviceConnection,
   authenticateUserObservingDevice,
@@ -560,6 +561,10 @@ export class DeviceRoomHandler implements RoomTypeHandler {
         context.ws.send(JSON.stringify(frame))
       );
     }
+
+    // A camera picture is only for the command that asked for it (handled
+    // above), never for observers.
+    if (carriesPicture(message)) return;
 
     // Handle preview WebRTC messages
     if (

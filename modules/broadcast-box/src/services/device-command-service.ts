@@ -6,7 +6,7 @@
  */
 
 import type { Logger, ServiceContainer } from '@civicpress/core';
-import { coreInfo, coreWarn, coreError } from '@civicpress/core';
+import { coreDebug, coreInfo, coreWarn, coreError } from '@civicpress/core';
 import { v4 as uuidv4 } from 'uuid';
 import type { RoomManager } from '@civicpress/realtime';
 import type { ProtocolHandler } from '../websocket/protocol.js';
@@ -27,6 +27,8 @@ import { sessionTitleForDevice } from './display-settings.js';
 import { cleanSourceOverride } from './session-controller.js';
 import type { DeviceConnectionTracker } from './device-connection-tracker.js';
 import type { DeviceEventModel } from '../models/device-event.js';
+import type { BroadcastSessionModel } from '../models/broadcast-session.js';
+import { carriesPicture, isCameraPreview } from '../utils/camera-preview.js';
 
 /**
  * FA-BB-009: strip credential material from anything that gets logged or
@@ -54,9 +56,10 @@ export function redactSecretFields<T>(value: T): T {
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
-      out[k] = SECRET_PAYLOAD_KEYS.test(k)
-        ? '[REDACTED]'
-        : redactSecretFields(v);
+      out[k] =
+        SECRET_PAYLOAD_KEYS.test(k) || k === 'jpeg'
+          ? '[REDACTED]'
+          : redactSecretFields(v);
     }
     return out as T;
   }
@@ -132,6 +135,24 @@ export interface CommandResponse {
 const DEFAULT_COMMAND_TIMEOUT = 5000;
 const PREVIEW_COMMAND_TIMEOUT = 20000; // 20 seconds for preview.start/stop (WebRTC setup + network latency)
 const SOURCE_COMMAND_TIMEOUT = 15000; // 15 seconds for sources.set / switch_source / camera.controls.* (device re-enumeration)
+const PREVIEW_FRAME_TIMEOUT = 8000; // the box gives up on a camera without a picture after 6 seconds
+
+/** Asking again after this long counts as starting to watch again. */
+const WATCH_PAUSE_MS = 60_000;
+
+/**
+ * A session stays `stopping` until its recording has arrived, long after the
+ * camera is free, or for good when it never does. The device itself refuses for
+ * as long as it really records.
+ */
+const JUST_STOPPED_MS = 60_000;
+
+/** While the device has a session in one of these, no preview is asked for. */
+const NO_PREVIEW_SESSION_STATUSES = [
+  'pending',
+  'recording',
+  'stopping',
+] as const;
 
 /**
  * Device Command Service
@@ -157,13 +178,17 @@ export class DeviceCommandService {
   private _roomManager: RoomManager | null = null;
   private _roomManagerResolved: boolean = false;
 
+  // Who watches which camera -> time of their last frame request.
+  private watching: Map<string, number> = new Map();
+
   constructor(
     private protocol: ProtocolHandler,
     private connectionTracker: DeviceConnectionTracker,
     private deviceEventModel: DeviceEventModel,
     private deviceManager: DeviceManager,
     private logger: Logger,
-    private container: ServiceContainer | null = null
+    private container: ServiceContainer | null = null,
+    private sessions: Pick<BroadcastSessionModel, 'list'> | null = null
   ) {}
 
   /**
@@ -218,6 +243,8 @@ export class DeviceCommandService {
   async executeCommand(request: CommandRequest): Promise<CommandResponse> {
     const commandId = uuidv4();
     const timestamp = new Date();
+    // Frames come several times per second: no log line and no audit row each.
+    const quiet = isCameraPreview(request.action);
 
     try {
       // Validate command
@@ -247,23 +274,26 @@ export class DeviceCommandService {
         const connectionState =
           this.connectionTracker.getConnectionState(deviceDatabaseId);
 
-        this.logger.warn('Device connection check failed', {
-          operation: 'broadcast-box:command:device-not-connected',
-          requestDeviceId: request.deviceId,
-          deviceUuid: device.deviceUuid,
-          deviceDatabaseId,
-          deviceIdType: typeof device.id,
-          isConnected,
-          connectionState: connectionState
-            ? {
-                connected: connectionState.connected,
-                clientId: connectionState.clientId,
-                lastHeartbeat: connectionState.lastHeartbeat?.toISOString(),
-              }
-            : null,
-          connectedDevices,
-          connectedDevicesCount: connectedDevices.length,
-        });
+        this.logger[quiet ? 'debug' : 'warn'](
+          'Device connection check failed',
+          {
+            operation: 'broadcast-box:command:device-not-connected',
+            requestDeviceId: request.deviceId,
+            deviceUuid: device.deviceUuid,
+            deviceDatabaseId,
+            deviceIdType: typeof device.id,
+            isConnected,
+            connectionState: connectionState
+              ? {
+                  connected: connectionState.connected,
+                  clientId: connectionState.clientId,
+                  lastHeartbeat: connectionState.lastHeartbeat?.toISOString(),
+                }
+              : null,
+            connectedDevices,
+            connectedDevicesCount: connectedDevices.length,
+          }
+        );
         throw new Error(`Device ${request.deviceId} is not connected`);
       }
 
@@ -280,8 +310,17 @@ export class DeviceCommandService {
         commandId
       );
 
+      if (request.action === 'camera.preview.frame') {
+        await this.refusePreviewDuringSession(deviceDatabaseId);
+        await this.logWatching(
+          deviceDatabaseId,
+          payload.camera,
+          request.source
+        );
+      }
+
       // Log command execution (audit trail)
-      await this.logCommand(request, commandId, 'pending');
+      if (!quiet) await this.logCommand(request, commandId, 'pending');
 
       // Determine timeout - preview and source commands may need more time
       const isPreviewCommand =
@@ -296,7 +335,9 @@ export class DeviceCommandService {
           ? PREVIEW_COMMAND_TIMEOUT
           : isSourceCommand
             ? SOURCE_COMMAND_TIMEOUT
-            : DEFAULT_COMMAND_TIMEOUT);
+            : request.action === 'camera.preview.frame'
+              ? PREVIEW_FRAME_TIMEOUT
+              : DEFAULT_COMMAND_TIMEOUT);
 
       // Send command via WebSocket. The room is keyed by the device UUID, but
       // callers (e.g. SessionController.startSession) pass request.deviceId as the
@@ -314,13 +355,20 @@ export class DeviceCommandService {
         this.connectionTracker.getCurrentClientId?.(deviceDatabaseId)
       );
 
+      // A session may have started while the picture was on its way.
+      if (request.action === 'camera.preview.frame') {
+        await this.refusePreviewDuringSession(deviceDatabaseId);
+      }
+
       // Log successful response (using database ID for logging)
-      await this.logCommand(
-        { ...request, deviceId: deviceDatabaseId },
-        commandId,
-        'success',
-        ack
-      );
+      if (!quiet) {
+        await this.logCommand(
+          { ...request, deviceId: deviceDatabaseId },
+          commandId,
+          'success',
+          ack
+        );
+      }
 
       return {
         success: true,
@@ -333,6 +381,25 @@ export class DeviceCommandService {
         ? error.toDict()
         : toStructuredError(error);
       const errorMessage = structured.message;
+
+      // The dialog retries every few seconds: a refused frame is no news.
+      if (quiet) {
+        coreDebug('Camera preview command failed', {
+          operation: 'broadcast-box:command:preview-failed',
+          deviceId: request.deviceId,
+          action: request.action,
+          errorCode: structured.code,
+        });
+        return {
+          success: false,
+          commandId,
+          error: errorMessage,
+          errorCode: structured.code,
+          errorType: structured.type,
+          errorDetails: structured.details,
+          timestamp,
+        };
+      }
 
       // Try to get database ID for logging (may fail if device not found)
       let deviceDatabaseId = request.deviceId;
@@ -447,7 +514,8 @@ export class DeviceCommandService {
       // Store promise resolvers using command.id as key.
       // FA-BB-009: never serialize the raw command here — stream.configure
       // carries the RTMP stream_key and this line logged it at INFO.
-      coreInfo('Storing pending command', {
+      const log = isCameraPreview(command.action) ? coreDebug : coreInfo;
+      log('Storing pending command', {
         operation: 'broadcast-box:command:store-pending',
         commandId: command.id,
         action: command.action,
@@ -510,7 +578,12 @@ export class DeviceCommandService {
   handleAckResponse(ack: AckMessage): void {
     // Debug: log all pending command IDs and the received ack
     const pendingCommandIds = Array.from(this.pendingCommands.keys());
-    coreInfo('Handling ack response', {
+    const pending = this.pendingCommands.get(ack.commandId);
+    const log =
+      isCameraPreview(pending?.action) || carriesPicture(ack)
+        ? coreDebug
+        : coreInfo;
+    log('Handling ack response', {
       operation: 'broadcast-box:command:ack-received',
       ackCommandId: ack.commandId,
       pendingCommandIds,
@@ -518,7 +591,6 @@ export class DeviceCommandService {
       ackSuccess: ack.success,
     });
 
-    const pending = this.pendingCommands.get(ack.commandId);
     if (pending) {
       if (ack.success) {
         pending.resolve(ack);
@@ -624,6 +696,12 @@ export class DeviceCommandService {
     if (action === 'stream.start') {
       return { quality: payload?.quality };
     }
+    if (action === 'camera.preview.frame') {
+      return { camera: payload?.camera };
+    }
+    if (action === 'camera.preview.stop') {
+      return {};
+    }
     return payload;
   }
 
@@ -650,8 +728,72 @@ export class DeviceCommandService {
       throw new Error('Command payload must be an object');
     }
 
+    if (action === 'camera.preview.frame') {
+      const camera = payload?.camera;
+      if (typeof camera !== 'string' || !camera || camera.length > 256) {
+        throw new BroadcastBoxError(
+          BroadcastBoxErrorCode.ERR_INVALID_PAYLOAD,
+          'camera must be the identifier of a camera'
+        );
+      }
+    }
+
     // Additional validation can be added here based on action type
     // For now, we rely on command handlers to validate action-specific payloads
+  }
+
+  /**
+   * A recording must not be disturbed, and a closed session must never be
+   * visible here. The device refuses too; this does not even ask it.
+   */
+  private async refusePreviewDuringSession(deviceId: string): Promise<void> {
+    for (const status of NO_PREVIEW_SESSION_STATUSES) {
+      const found = (await this.sessions?.list({ deviceId, status })) ?? [];
+      const inTheWay = found.some(
+        ({ stoppedAt }) =>
+          status !== 'stopping' ||
+          !stoppedAt ||
+          Date.now() - stoppedAt.getTime() < JUST_STOPPED_MS
+      );
+      if (inTheWay) {
+        throw new BroadcastBoxError(
+          BroadcastBoxErrorCode.ERR_PREVIEW_UNAVAILABLE
+        );
+      }
+    }
+  }
+
+  /** One audit entry when somebody starts watching a camera, not per frame. */
+  private async logWatching(
+    deviceId: string,
+    camera: string,
+    source: CommandSource
+  ): Promise<void> {
+    const now = Date.now();
+    for (const [key, last] of this.watching) {
+      if (now - last > WATCH_PAUSE_MS) this.watching.delete(key);
+    }
+    const who = source.userId ?? source.workflowId ?? source.type;
+    const key = JSON.stringify([deviceId, camera, who]);
+    const already = this.watching.has(key);
+    this.watching.set(key, now);
+    if (already) return;
+    try {
+      await this.deviceEventModel.create({
+        id: uuidv4(),
+        deviceId,
+        eventType: 'camera.preview.started',
+        eventData: { camera, source, timestamp: new Date(now).toISOString() },
+      });
+    } catch (error) {
+      // Not logged yet: the next frame tries again.
+      this.watching.delete(key);
+      coreWarn('Failed to log the start of a camera preview', {
+        operation: 'broadcast-box:command:log-failed',
+        deviceId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   /**

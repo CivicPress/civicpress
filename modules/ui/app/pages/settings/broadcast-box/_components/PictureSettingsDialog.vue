@@ -11,6 +11,7 @@ import {
   type CameraControl,
   type CameraControls,
 } from '~/composables/useBroadcastBox';
+import { useCameraPreview } from '~/composables/useCameraPreview';
 
 // Brightness, exposure and the like, per camera. The camera decides what can
 // be set. A change is tried out on the camera at once; only Save keeps it,
@@ -275,12 +276,59 @@ watch(
   { immediate: true }
 );
 onUnmounted(leave);
+
+// The picture has its own requests, beside the queue above: a slider never
+// waits for one. After the watch above, so that it starts on its camera.
+const {
+  src: previewSrc,
+  state: previewState,
+  onShown: onPreviewShown,
+  onBroken: onPreviewBroken,
+} = useCameraPreview(
+  () =>
+    open.value && props.device && camera.value
+      ? { deviceId: props.device.id, camera: camera.value }
+      : null,
+  () => !!props.recording
+);
+const cameraLabel = computed(
+  () => cameraOptions.value.find((o) => o.value === camera.value)?.label ?? ''
+);
 </script>
 
 <template>
   <UModal v-model:open="open" :title="k('title')" :description="device?.name">
     <template #body>
       <div class="space-y-4" data-testid="picture-settings">
+        <!-- Stays in view while the settings scroll under it. The negative top
+             is the padding of the dialog: else they show above the picture. -->
+        <div
+          v-if="camera && previewState !== 'unsupported'"
+          class="sticky -top-4 z-10 flex aspect-video max-h-[40vh] w-full items-center justify-center overflow-hidden rounded-md bg-black sm:-top-6"
+          data-testid="picture-preview"
+        >
+          <img
+            v-if="previewSrc"
+            :src="previewSrc"
+            :alt="
+              t('settings.broadcastBox.picture.preview.alt', {
+                camera: cameraLabel,
+              })
+            "
+            class="h-full w-full object-contain"
+            data-testid="picture-preview-image"
+            @load="onPreviewShown"
+            @error="onPreviewBroken"
+          />
+          <p
+            v-else
+            class="px-4 text-center text-sm text-white"
+            role="status"
+            data-testid="picture-preview-text"
+          >
+            {{ k(`preview.${previewState}`) }}
+          </p>
+        </div>
         <UFormField :label="t('settings.broadcastBox.sources.camera')">
           <USelectMenu
             :model-value="camera"

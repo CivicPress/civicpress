@@ -1114,6 +1114,16 @@
         "deviceNotConnected": "This device is offline.",
         "noAnswer": "The device did not answer in time. Try again.",
         "refused": "The camera does not accept this value.",
+        "preview": {
+          "alt": "Live picture of {camera}",
+          "loading": "Waiting for the picture…",
+          "recording": "This device is recording. During a recording, the picture is on the room's screen.",
+          "unavailable": "No picture here while the device is recording or broadcasting. It is on the room's screen.",
+          "cameraNotConnected": "This camera is not connected or gives no picture.",
+          "deviceNotConnected": "No picture: this device is offline.",
+          "noAnswer": "No picture: the device did not answer in time.",
+          "failed": "The picture could not be shown."
+        },
         "controls": {
           "brightness": "Brightness",
           "contrast": "Contrast",

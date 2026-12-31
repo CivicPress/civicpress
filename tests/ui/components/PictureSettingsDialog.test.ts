@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount } from '@vue/test-utils';
 import PictureSettingsDialog from '~/pages/settings/broadcast-box/_components/PictureSettingsDialog.vue';
+import en from '../../../modules/ui/i18n/locales/en.json';
+import fr from '../../../modules/ui/i18n/locales/fr.json';
 
 const civicApiMock = vi.fn();
 const toastAdd = vi.fn();
@@ -66,6 +68,9 @@ let sent: Sent[];
 let hold: boolean;
 let waiting: Array<() => void>;
 let failNext: unknown;
+/** The camera preview has its own requests. */
+let asked: Array<{ verb: string; payload: any }>;
+let frame: () => unknown;
 const release = async () => {
   waiting.splice(0).forEach((r) => r());
   await vi.advanceTimersByTimeAsync(0);
@@ -139,14 +144,26 @@ beforeEach(() => {
   hold = false;
   waiting = [];
   failNext = undefined;
+  asked = [];
+  // A box from before the preview.
+  frame = () => {
+    throw refused('ERR_INVALID_COMMAND');
+  };
   toastAdd.mockReset();
   (global as any).useNuxtApp = vi.fn(() => ({ $civicApi: civicApiMock }));
   (global as any).useToast = vi.fn(() => ({ add: toastAdd }));
   civicApiMock.mockReset();
   civicApiMock.mockImplementation(async (url: string, opts: any) => {
     expect(url).toBe('/api/v1/broadcast-box/devices/dev-1/command');
-    const verb = opts.body.action.replace('camera.controls.', '');
-    const { payload } = opts.body;
+    const { action, payload } = opts.body;
+    if (action.startsWith('camera.preview.')) {
+      expect(opts.suppressErrorToast).toBe(true);
+      const kind = action.replace('camera.preview.', '');
+      asked.push({ verb: kind, payload });
+      if (kind === 'stop') return { success: true };
+      return { success: true, ack: { payload: { jpeg: await frame() } } };
+    }
+    const verb = action.replace('camera.controls.', '');
     sent.push({ verb, payload });
     if (hold) await new Promise<void>((r) => waiting.push(r));
     if (failNext) {
@@ -411,5 +428,202 @@ describe('PictureSettingsDialog', () => {
   it('warns that a change shows in the recording', async () => {
     const w = await open({ recording: true });
     expect(w.find(field('recording-warning')).exists()).toBe(true);
+  });
+});
+
+describe('the picture in the dialog', () => {
+  const image = (w: Dialog) => w.find(field('preview-image'));
+  const text = (w: Dialog) =>
+    w
+      .find(field('preview-text'))
+      .text()
+      .replace(/^.*preview\./, '');
+  /** The browser has the picture on the screen. */
+  const shown = async (w: Dialog) => {
+    await image(w).trigger('load');
+    await tick();
+  };
+  const verbs = () => asked.map((a) => a.verb);
+  const hideTab = (hidden: boolean) => {
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(hidden);
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  let n: number;
+  beforeEach(() => {
+    n = 0;
+    frame = () => `pic${++n}`;
+  });
+
+  it('shows one picture after the other, at most five per second', async () => {
+    const w = await open();
+    expect(asked).toEqual([{ verb: 'frame', payload: { camera: 'cam_b' } }]);
+    expect(image(w).attributes('src')).toBe('data:image/jpeg;base64,pic1');
+    expect(image(w).attributes('alt')).toBe(
+      'settings.broadcastBox.picture.preview.alt'
+    );
+    // Not before the last one is on the screen.
+    await tick(5000);
+    expect(asked).toHaveLength(1);
+    await shown(w);
+    expect(asked).toHaveLength(2);
+    await shown(w);
+    await tick(199);
+    expect(asked).toHaveLength(2);
+    await tick(1);
+    expect(asked).toHaveLength(3);
+    expect(image(w).attributes('src')).toBe('data:image/jpeg;base64,pic3');
+  });
+
+  it('sticks to the edge of the dialog, over its padding', async () => {
+    const w = await open();
+    // The padding of the UModal body is p-4 sm:p-6.
+    expect(w.find(field('preview')).classes()).toEqual(
+      expect.arrayContaining(['sticky', '-top-4', 'sm:-top-6'])
+    );
+  });
+
+  it('goes on when the same picture comes twice', async () => {
+    frame = () => 'same';
+    const w = await open();
+    await shown(w);
+    await tick(1000);
+    expect(asked.length).toBeGreaterThanOrEqual(5);
+    expect(asked.length).toBeLessThanOrEqual(7);
+  });
+
+  it('does not keep a slider waiting for a picture', async () => {
+    frame = () => new Promise(() => {});
+    const w = await open();
+    expect(text(w)).toBe('loading');
+    move(w, 'brightness', 150);
+    await tick(250);
+    expect(sets()).toHaveLength(1);
+  });
+
+  it.each(['closed', 'left'])('stops once when %s', async (how) => {
+    const w = await open();
+    await shown(w);
+    if (how === 'closed') await close(w);
+    w.unmount();
+    await tick(10_000);
+    expect(verbs().filter((v) => v === 'stop')).toHaveLength(1);
+    expect(verbs().at(-1)).toBe('stop');
+    expect(asked.at(-1)!.payload).toEqual({});
+  });
+
+  it('drops the picture of a camera no longer chosen, and stops it before the next', async () => {
+    let arrive = (_jpeg: string) => {};
+    frame = () => new Promise<string>((r) => (arrive = r));
+    const w = await open();
+    move(w, 'camera', 'cam_a');
+    await tick();
+    expect(verbs()).toEqual(['frame']); // one request at a time
+    arrive('late');
+    await tick();
+    expect(image(w).exists()).toBe(false);
+    expect(asked.slice(1)).toEqual([
+      { verb: 'stop', payload: {} },
+      { verb: 'frame', payload: { camera: 'cam_a' } },
+    ]);
+    arrive('fresh');
+    await tick();
+    expect(image(w).attributes('src')).toContain('fresh');
+  });
+
+  it('pauses while the browser tab is hidden', async () => {
+    const w = await open();
+    hideTab(true);
+    await shown(w);
+    await tick(10_000);
+    expect(asked).toHaveLength(1);
+    hideTab(false);
+    await tick();
+    expect(verbs()).toEqual(['frame', 'frame']);
+  });
+
+  it('asks for nothing while recording, and starts when it is over', async () => {
+    const w = await open({ recording: true });
+    await tick(20_000);
+    expect(asked).toEqual([]);
+    expect(text(w)).toBe('recording');
+    await w.setProps({ recording: false } as any);
+    await tick();
+    expect(image(w).exists()).toBe(true);
+    // A recording that starts takes the camera by itself: no stop.
+    await w.setProps({ recording: true } as any);
+    await tick(20_000);
+    expect(verbs()).toEqual(['frame']);
+    expect(image(w).exists()).toBe(false);
+  });
+
+  it.each([
+    ['ERR_PREVIEW_UNAVAILABLE', 'unavailable', 5000],
+    ['ERR_CAMERA_NOT_CONNECTED', 'cameraNotConnected', 3000],
+    ['DEVICE_NOT_CONNECTED', 'deviceNotConnected', 3000],
+    ['TIMEOUT', 'noAnswer', 3000],
+    ['ERR_SOMETHING', 'failed', 3000],
+  ])('%s: says so, tries again later', async (code, key, wait) => {
+    const w = await open();
+    frame = () => {
+      throw refused(code);
+    };
+    await tick(200);
+    await shown(w);
+    // The last picture does not stay as if it were live.
+    expect(image(w).exists()).toBe(false);
+    expect(text(w)).toBe(key);
+    // The settings keep working, without an error of their own.
+    expect(w.find(field('error')).exists()).toBe(false);
+    move(w, 'brightness', 150);
+    await tick(250);
+    expect(sets()).toHaveLength(1);
+
+    frame = () => 'back';
+    await tick(wait - 251);
+    expect(asked).toHaveLength(2);
+    await tick(1);
+    expect(image(w).attributes('src')).toContain('back');
+  });
+
+  it('a picture the browser cannot read is a failure', async () => {
+    const w = await open();
+    await image(w).trigger('error');
+    expect(text(w)).toBe('failed');
+    await tick(3000);
+    expect(asked).toHaveLength(2);
+  });
+
+  it.each(['ERR_INVALID_COMMAND', 'ERR_PREVIEW_NOT_ACTIVE'])(
+    'has no picture area for a box from before this feature (%s)',
+    async (code) => {
+      frame = () => {
+        throw refused(code);
+      };
+      const w = await open();
+      expect(w.find(field('preview')).exists()).toBe(false);
+      expect(w.find(field('brightness')).exists()).toBe(true);
+      move(w, 'camera', 'cam_a');
+      await tick(20_000);
+      await close(w);
+      // Asked once; nothing to stop.
+      expect(verbs()).toEqual(['frame']);
+    }
+  );
+
+  it('has its texts in both languages', () => {
+    for (const locale of [en, fr] as any[]) {
+      const texts = locale.settings.broadcastBox.picture.preview;
+      expect(Object.keys(texts).sort()).toEqual([
+        'alt',
+        'cameraNotConnected',
+        'deviceNotConnected',
+        'failed',
+        'loading',
+        'noAnswer',
+        'recording',
+        'unavailable',
+      ]);
+      expect(texts.alt).toContain('{camera}');
+    }
   });
 });
