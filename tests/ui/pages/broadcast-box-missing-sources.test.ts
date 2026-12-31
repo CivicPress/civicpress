@@ -253,6 +253,34 @@ describe('a start refused for a missing source', () => {
     expect(navigateTo).toHaveBeenCalledWith('/records/session/rec-1');
   });
 
+  it('tries again into the draft the refused start made, never a second one', async () => {
+    const refused = refusal([missingCamera], [cams[1]]);
+    (refused.data.error as any).civicpressSessionId = 'rec-9';
+    // The second refusal is of a start on that record and does not name it.
+    refusals = [refused, refusal([missingCamera], [cams[1]])];
+    const w = await mountPage();
+    await openStart(w);
+    await submit(w);
+    await submit(w);
+    await submit(w, 'start-refused-start');
+
+    expect(starts().map((c) => c[0])).toEqual([
+      `${BASE}/sessions/quick-start`,
+      `${BASE}/sessions`,
+      `${BASE}/sessions`,
+    ]);
+    expect(starts()[2]![1].body).toEqual({
+      deviceId: 'dev-1',
+      civicpressSessionId: 'rec-9',
+      sourceOverride: { video: 'cam_b' },
+    });
+
+    // The next meeting gets its own.
+    await openStart(w);
+    await submit(w);
+    expect(starts()[3]![0]).toBe(`${BASE}/sessions/quick-start`);
+  });
+
   it('asks once for a camera when both cameras of a layout are missing, and for a microphone', async () => {
     refusals = [
       refusal(

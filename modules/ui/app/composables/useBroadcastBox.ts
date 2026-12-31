@@ -94,6 +94,15 @@ export function apiErrorCode(err: unknown): string | undefined {
     ?.code;
 }
 
+/**
+ * The draft a refused quick-start left behind: a retry records into it, so
+ * that one meeting never gets two drafts.
+ */
+export function refusedRecordOf(err: unknown): string | undefined {
+  return (err as { data?: { error?: { civicpressSessionId?: string } } } | null)
+    ?.data?.error?.civicpressSessionId;
+}
+
 /** The refusal of a start because a chosen source is missing, else null. */
 export function sourceMissingOf(err: unknown): SourceMissing | null {
   if (apiErrorCode(err) !== 'ERR_SOURCE_MISSING') return null;

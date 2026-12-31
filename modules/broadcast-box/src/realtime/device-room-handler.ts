@@ -649,6 +649,11 @@ export class DeviceRoomHandler implements RoomTypeHandler {
           message.errorCode ||
           message.payload?.errorCode ||
           message.payload?.error_code,
+        // What the error is about, e.g. the inputs missing from a refused start.
+        errorDetails:
+          message.error?.details ||
+          message.errorDetails ||
+          message.payload?.errorDetails,
         payload,
       };
 

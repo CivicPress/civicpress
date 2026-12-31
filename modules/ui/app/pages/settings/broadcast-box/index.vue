@@ -12,6 +12,7 @@ import {
   pipCameraId,
   cleanSourceName,
   realCameras,
+  refusedRecordOf,
   sourceMissingOf,
   REDACTION_HELD_STATUSES,
   type BroadcastDevice,
@@ -429,21 +430,26 @@ const openStart = async () => {
   startDeviceId.value = devices.value[0]?.id;
   startTitle.value = '';
   startTarget.value = 'new';
+  refusedDraft.value = undefined;
   clearRefusal();
   startOpen.value = true;
   void refreshReadiness();
   sessionDrafts.value = await bb.listRecordableSessionDrafts();
 };
 
+// The draft a refused quick-start already made: the next try goes into it.
+const refusedDraft = ref<string>();
 const submitStart = async (sourceOverride?: SourceOverride) => {
   if (!startDeviceId.value || busySession.value || startBusy.value) return;
   startBusy.value = true;
   startError.value = '';
   try {
     let civicpressSessionId: string;
-    if (startTarget.value !== 'new') {
+    const draft =
+      startTarget.value !== 'new' ? startTarget.value : refusedDraft.value;
+    if (draft) {
       // Into the draft: the agenda stays, and there is one record.
-      civicpressSessionId = startTarget.value;
+      civicpressSessionId = draft;
       await bb.startSessionOnRecord({
         deviceId: startDeviceId.value,
         civicpressSessionId,
@@ -468,6 +474,7 @@ const submitStart = async (sourceOverride?: SourceOverride) => {
     // The dialog stays open and says why.
     console.error('Start session failed:', err);
     refusal.value = sourceMissingOf(err);
+    refusedDraft.value = refusedRecordOf(err) ?? refusedDraft.value;
     if (!refusal.value) {
       startError.value =
         (err as { message?: string })?.message ||
@@ -1448,7 +1455,7 @@ onMounted(refresh);
               v-if="startTarget === 'new'"
               :label="t('settings.broadcastBox.sessionTitle')"
             >
-              <UInput v-model="startTitle" />
+              <UInput v-model="startTitle" :disabled="!!refusedDraft" />
             </UFormField>
             <UAlert
               v-if="busySession"
