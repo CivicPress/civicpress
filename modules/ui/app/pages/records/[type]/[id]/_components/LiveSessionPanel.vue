@@ -48,6 +48,26 @@ const uploadMissing = computed(
     session.value?.status === 'stopping' &&
     !!session.value?.metadata?.uploadMissing
 );
+// The camera or microphone dropped out, or the device's recording stopped by
+// itself: nothing is recorded until the device reports that it continues. The
+// gap stays on screen afterwards: that part of the meeting is missing.
+const STOPPED_KINDS = ['device_lost', 'process_exited', 'start_failed'];
+const CONTINUED_KINDS = ['recovered', 'resumed'];
+const captureGap = computed(() => {
+  let gap: { kind: string; from: string; to?: string } | null = null;
+  for (const a of session.value?.metadata?.captureAlerts ?? []) {
+    if (STOPPED_KINDS.includes(a.kind)) {
+      if (!gap || gap.to) gap = { kind: a.kind, from: a.at };
+    } else if (CONTINUED_KINDS.includes(a.kind) && gap && !gap.to) {
+      gap.to = a.at;
+    }
+  }
+  return gap;
+});
+const clockTime = (iso?: string) => {
+  const d = new Date(iso ?? '');
+  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleTimeString();
+};
 const visibility = computed<SessionVisibility>(
   () => session.value?.metadata?.visibility?.current ?? 'public'
 );
@@ -285,14 +305,18 @@ onUnmounted(() => {
             {{ t('settings.broadcastBox.live.finalizingHelp') }}
           </p>
         </div>
-        <span v-if="isRecording" class="relative flex h-3 w-3 shrink-0">
+        <span
+          v-if="isRecording && !(captureGap && !captureGap.to)"
+          class="relative flex h-3 w-3 shrink-0"
+          data-testid="live-rec-dot"
+        >
           <span
             class="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-500 opacity-75"
           />
           <span class="relative inline-flex h-3 w-3 rounded-full bg-red-600" />
         </span>
         <UIcon
-          v-else-if="!uploadMissing"
+          v-else-if="!isRecording && !uploadMissing"
           name="i-lucide-loader-2"
           class="w-5 h-5 animate-spin text-gray-400 shrink-0"
         />
@@ -310,6 +334,40 @@ onUnmounted(() => {
     />
 
     <template v-if="isRecording">
+      <UAlert
+        v-if="captureGap && !captureGap.to"
+        :title="
+          captureGap.kind === 'device_lost'
+            ? t('settings.broadcastBox.live.captureLostSource')
+            : t('settings.broadcastBox.live.captureLost')
+        "
+        :description="
+          t('settings.broadcastBox.live.captureLostHelp', {
+            time: clockTime(captureGap.from),
+          })
+        "
+        color="error"
+        variant="solid"
+        icon="i-lucide-unplug"
+        class="mb-4"
+        role="alert"
+        data-testid="live-capture-lost"
+      />
+      <UAlert
+        v-else-if="captureGap"
+        :title="t('settings.broadcastBox.live.captureBack')"
+        :description="
+          t('settings.broadcastBox.live.captureBackHelp', {
+            from: clockTime(captureGap.from),
+            to: clockTime(captureGap.to),
+          })
+        "
+        color="warning"
+        variant="subtle"
+        icon="i-lucide-triangle-alert"
+        class="mb-4"
+        data-testid="live-capture-back"
+      />
       <UAlert
         v-for="f in sourceFallbacks"
         :key="f.kind"

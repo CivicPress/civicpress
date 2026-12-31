@@ -488,6 +488,54 @@ describe('LiveSessionPanel', () => {
     });
   });
 
+  describe('a recording that drops out', () => {
+    const at = (s: number) => new Date(Date.UTC(2026, 0, 1, 0, 1, s));
+    const withAlerts = (...kinds: string[]) => ({
+      ...recording,
+      metadata: {
+        captureAlerts: kinds.map((kind, i) => ({
+          kind,
+          detail: '',
+          part: 1,
+          at: at(i).toISOString(),
+        })),
+      },
+    });
+    const lost = '[data-testid="live-capture-lost"]';
+    const back = '[data-testid="live-capture-back"]';
+    const dot = '[data-testid="live-rec-dot"]';
+
+    it('shows it on the open page, and that it continues, without a reload', async () => {
+      const w = mountPanel();
+      await flushPromises();
+      expect(w.find(lost).exists() || w.find(back).exists()).toBe(false);
+      expect(w.find(dot).exists()).toBe(true);
+
+      list = [withAlerts('device_lost')];
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(w.find(lost).text()).toContain('live.captureLostSource');
+      expect(w.find(dot).exists()).toBe(false);
+
+      list = [withAlerts('device_lost', 'recovered')];
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(w.find(lost).exists()).toBe(false);
+      expect(w.find(back).text()).toContain('live.captureBack');
+      expect(w.find(dot).exists()).toBe(true);
+    });
+
+    it('a second drop-out is a new one; other reports are not drop-outs', async () => {
+      list = [
+        withAlerts('disk_low', 'device_lost', 'recovered', 'process_exited'),
+      ];
+      const w = mountPanel();
+      await flushPromises();
+      expect(w.find(lost).text()).toContain('live.captureLost');
+      list = [withAlerts('disk_low', 'recovered')];
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(w.find(lost).exists() || w.find(back).exists()).toBe(false);
+    });
+  });
+
   describe('recording from another input than the configured one', () => {
     const withFallbacks = (sourceFallbacks: unknown[]) => ({
       ...recording,
