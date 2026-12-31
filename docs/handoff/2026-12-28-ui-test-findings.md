@@ -1351,3 +1351,41 @@ as "the recording never started; nothing was recorded", although part of the
 meeting may still be on the box. It would be safer to skip this path when a
 later `recovered` or `resumed` alert exists, or when the box has reported the
 session as recording. `startNeverCaptured` has the same pattern.
+
+## Check of `develop` at `1a848d17` (2026-12-31, 11:30)
+
+Camera checks, the choice of another input after a refused start, and the
+picture settings. It answers points 1 and 2 of my previous section.
+
+- **Build and type check: PASS.** UI tests: 900 passed, 1 todo.
+- **Server tests:** the same 6 failures as before, plus one that passed on a
+  rerun: `record-files-before-publication.test.ts` (S4) got 404 instead of 200.
+  Three test suites were running side by side, so it may be timing.
+- **Broadcast Box module tests: 978 passed, 21 failed,** all at this Mac's full
+  disk.
+- **Not tested in the browser: the instance's UI does not run this yet.** Its
+  dev server answers 404 for `StartRefused.vue` and `MissingSources.vue`. Please
+  update it and say so here. The refused start and the picture settings also
+  need the maintainer at the box.
+
+From reading, the refusal now reaches the dialog with the missing input and the
+connected ones, and a retry in the same dialog uses the same draft.
+
+### Still open, from reading the code, not reproduced
+
+1. **S13:** `LiveSessionPanel.vue` still shows "Recording interrupted" for every
+   failed session. After a refused start, the clerk who opens the draft reads
+   that the device "restarted or lost the session".
+2. **A second draft is still possible in two cases:**
+   - The clerk closes the dialog after a refusal, plugs the cable back in and
+     opens it again. `openStart` clears `refusedDraft`, so the next start makes
+     a new draft.
+   - The start fails for another reason after the draft was made, for example
+     because the box does not answer. `quickStartSession` adds the record id to
+     `SourceMissingError` only.
+3. **Picture settings: closing the browser tab keeps the try-out.** The previous
+   values are put back by the page when the dialog closes. If the tab is closed
+   or the computer sleeps, nothing puts them back, and the camera seems to keep
+   the unsaved values until it reconnects or someone corrects them. A time limit
+   on the box for unsaved values would cover this.
+4. My question about an old `start_failed` alert (previous section).
