@@ -119,6 +119,12 @@ export function broadcastInAck(ackPayload: unknown): string | undefined {
   return typeof v === 'string' ? v : undefined;
 }
 
+/**
+ * The device's `streaming.streaming: false` means that the broadcast has
+ * ended. Without the flag it may only mean that it is being ended.
+ */
+const BROADCAST_PROOF_FLAG = 'broadcast_proof';
+
 /** Without proof this long after the ack, the operator is alerted. */
 export const BROADCAST_END_PROOF_MS = 15_000;
 /** An alert that could not be written is tried again after this long. */
@@ -156,6 +162,14 @@ export class PublishRefusedError extends Error {
     super(PUBLISH_REFUSALS[code]);
     this.name = 'PublishRefusedError';
   }
+}
+
+/** Is the session in camera, or kept to become so when it resumes? */
+function closedOrToBe(metadata: SessionMetadata | undefined): boolean {
+  return (
+    (metadata?.visibilityPendingResume?.visibility ??
+      metadata?.visibility?.current) === 'in_camera'
+  );
 }
 
 /** What a manual publish cannot do for this capture, if anything. */
@@ -572,6 +586,10 @@ export class SessionController {
     string,
     { at: number; sessionId?: string }
   >();
+  /** Is the device broadcasting, as its last status report says? */
+  private lastStreaming = new Map<string, boolean>();
+  /** sessionId → device clock (ms) of the last confirmed switch to in camera. */
+  private lastCloseAck = new Map<string, number>();
   private broadcastRestoreTimer?: NodeJS.Timeout;
   private publicFiles?: Pick<RedactionBlobStore, 'getFileById' | 'deleteFile'>;
 
@@ -599,6 +617,7 @@ export class SessionController {
           | 'closedOnRequest'
           | 'manifestOfOtherRecording'
           | 'broadcastNotEnded'
+          | 'reopenedBeforeProof'
         >
       >
   ) {
@@ -1398,11 +1417,7 @@ export class SessionController {
       if (visibility === 'in_camera') {
         this.applyBroadcastAck(session, metadata, result, sentAt, at);
       } else if (metadata.broadcastEnding) {
-        // Public again: nothing is closed any more, but it was never proven
-        // that nothing went out in between.
-        await this.alertBroadcastNotEnded(session, metadata.broadcastEnding);
-        delete metadata.broadcastEnding;
-        this.forgetEndingBroadcast(sessionId);
+        await this.reopenBeforeProof(session, metadata, at);
       }
       return this.sessionModel.update(sessionId, { metadata });
     });
@@ -1429,7 +1444,8 @@ export class SessionController {
    * resume sends it (it wins over the fail-closed default), and it is
    * confirmed only when the resume is acked. Returns the session with
    * `metadata.visibilityPendingResume` set — "will apply when the recording
-   * resumes" — never failed.
+   * resumes" — never failed. A live broadcast does not wait for the resume:
+   * the device is told to end it now.
    */
   private async keepVisibilityForResume(
     session: BroadcastSession,
@@ -1439,14 +1455,20 @@ export class SessionController {
   ): Promise<BroadcastSession> {
     const updated = await withSessionLock(session.id, async () => {
       const fresh = (await this.sessionModel.getById(session.id)) ?? session;
-      return this.sessionModel.update(session.id, {
-        metadata: {
-          // The device records nothing while it holds the session.
-          ...withoutClosePress(fresh.metadata ?? {}, at),
-          visibilityPendingResume: { visibility, at, userId },
-        },
-      });
+      const metadata: SessionMetadata = {
+        // The device records nothing while it holds the session.
+        ...withoutClosePress(fresh.metadata ?? {}, at),
+        visibilityPendingResume: { visibility, at, userId },
+      };
+      if (
+        visibility === 'in_camera' &&
+        this.lastStreaming.get(session.deviceId) === true
+      ) {
+        this.markBroadcastEnding(session, metadata, at);
+      }
+      return this.sessionModel.update(session.id, { metadata });
     });
+    if (visibility === 'in_camera') void this.endBroadcastNow(session);
     await this.deviceEventModel.create({
       id: uuidv4(),
       deviceId: session.deviceId,
@@ -1495,8 +1517,19 @@ export class SessionController {
     sentAt: number,
     at: string
   ): void {
+    const deviceAckAt = result.ack?.timestamp;
+    this.lastCloseAck.set(
+      session.id,
+      typeof deviceAckAt === 'string' ? Date.parse(deviceAckAt) : NaN
+    );
     const broadcast = broadcastInAck(result.ack?.payload);
-    if (broadcast === undefined) return; // an older device does not say
+    if (broadcast === undefined) {
+      // An older device does not say; its reports may.
+      if (this.lastStreaming.get(session.deviceId) === true) {
+        this.markBroadcastEnding(session, metadata, at);
+      }
+      return;
+    }
     const stop = this.lastBroadcastStop.get(session.deviceId);
     const proven =
       broadcast === 'stopped' ||
@@ -1506,16 +1539,130 @@ export class SessionController {
       this.forgetEndingBroadcast(session.id);
       return;
     }
-    const deviceAckAt = result.ack?.timestamp;
+    this.markBroadcastEnding(
+      session,
+      metadata,
+      at,
+      typeof deviceAckAt === 'string' ? deviceAckAt : undefined
+    );
+  }
+
+  /** Set `metadata.broadcastEnding` and watch it until there is proof. */
+  private markBroadcastEnding(
+    session: BroadcastSession,
+    metadata: SessionMetadata,
+    at: string,
+    deviceAckAt?: string
+  ): void {
     metadata.broadcastEnding = {
       ...(metadata.broadcastEnding ?? { since: at }),
-      ...(typeof deviceAckAt === 'string' ? { deviceAckAt } : {}),
+      ...(deviceAckAt ? { deviceAckAt } : {}),
     };
     this.watchEndingBroadcast(session, metadata.broadcastEnding);
-    coreWarn('Session is in camera; its live broadcast is still ending', {
+    coreWarn('Session is in camera; its live broadcast may still be on', {
       operation: 'broadcast-box:session:broadcast-ending',
       sessionId: session.id,
       deviceId: session.deviceId,
+    });
+  }
+
+  /**
+   * Tell the device to end its live broadcast now, whatever becomes of the
+   * recording: by closing the session it runs or holds, else by a plain stop.
+   * Only the answer to the first says whether it has ended. Never throws.
+   */
+  private async endBroadcastNow(session: BroadcastSession): Promise<void> {
+    const send = (action: 'set_visibility' | 'stream.stop', payload: object) =>
+      this.deviceCommandService!.executeCommand({
+        deviceId: session.deviceId,
+        action,
+        payload: payload as Record<string, unknown>,
+        source: { type: 'api' },
+      });
+    try {
+      const sentAt = Date.now();
+      const result = await send('set_visibility', {
+        sessionId: session.id,
+        visibility: 'in_camera',
+      });
+      const answered =
+        result?.success && broadcastInAck(result.ack?.payload) !== undefined;
+      // Known not to broadcast: nothing to end, and nothing to warn about.
+      if (!answered && this.lastStreaming.get(session.deviceId) === false) {
+        return;
+      }
+      await withSessionLock(session.id, async () => {
+        const fresh = await this.sessionModel.getById(session.id);
+        if (!fresh || !closedOrToBe(fresh.metadata)) return;
+        const metadata: SessionMetadata = { ...fresh.metadata };
+        const at = new Date().toISOString();
+        if (answered) {
+          this.applyBroadcastAck(fresh, metadata, result, sentAt, at);
+        } else {
+          this.markBroadcastEnding(fresh, metadata, at);
+        }
+        await this.sessionModel.update(session.id, { metadata });
+      });
+      if (!answered) await send('stream.stop', {});
+    } catch (error) {
+      coreWarn('Could not end the broadcast of a session being closed', {
+        operation: 'broadcast-box:session:broadcast-end-error',
+        sessionId: session.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  /**
+   * Public again before it was proven that the broadcast had stopped: nothing
+   * is closed any more, but something may have gone out in between.
+   */
+  private async reopenBeforeProof(
+    session: BroadcastSession,
+    metadata: SessionMetadata,
+    at: string
+  ): Promise<void> {
+    const ending = metadata.broadcastEnding!;
+    delete metadata.broadcastEnding;
+    this.forgetEndingBroadcast(session.id);
+    if (ending.alertedAt) return;
+    await this.alerts
+      ?.reopenedBeforeProof?.({
+        sessionId: session.id,
+        deviceId: session.deviceId,
+        civicpressSessionId: session.civicpressSessionId,
+        label: labelOf(session),
+        since: ending.since,
+        until: at,
+      })
+      .catch(() => null);
+  }
+
+  /**
+   * A report says that the device broadcasts, and the session is in camera
+   * (or was asked to be): mark it, unless the report is older than the
+   * device's own confirmation of the switch.
+   */
+  private async noteStillStreaming(
+    session: BroadcastSession,
+    reportedAtMs: number | null | undefined,
+    now: number
+  ): Promise<void> {
+    if (
+      !closedOrToBe(session.metadata) ||
+      session.metadata?.broadcastEnding ||
+      (typeof reportedAtMs === 'number' &&
+        reportedAtMs <= (this.lastCloseAck.get(session.id) ?? NaN))
+    ) {
+      return;
+    }
+    await withSessionLock(session.id, async () => {
+      const fresh = await this.sessionModel.getById(session.id);
+      if (!fresh || !closedOrToBe(fresh.metadata)) return;
+      if (fresh.metadata?.broadcastEnding) return;
+      const metadata: SessionMetadata = { ...fresh.metadata };
+      this.markBroadcastEnding(fresh, metadata, new Date(now).toISOString());
+      await this.sessionModel.update(session.id, { metadata });
     });
   }
 
@@ -1622,6 +1769,10 @@ export class SessionController {
         civicpressSessionId: session.civicpressSessionId,
         label: labelOf(session),
         since: ending.since,
+        canConfirm: await this.supportsFlag(
+          session.deviceId,
+          BROADCAST_PROOF_FLAG
+        ),
       })
       .catch(() => null);
     return id !== null;
@@ -1674,16 +1825,27 @@ export class SessionController {
 
   /**
    * A status report's `streaming.streaming`. Only `false`, in a report newer
-   * than the ack, proves anything. Call it as soon as the report is received.
+   * than the ack, from a device that says it means it (`broadcast_proof`),
+   * proves anything. Call it as soon as the report is received.
    */
   async noteBroadcastStatus(
     deviceId: string,
     streaming: unknown,
     /** The report's own time (device clock, ms), when it has one. */
-    reportedAtMs?: number
+    reportedAtMs?: number,
+    /** The capability flags in the report itself. */
+    flags?: Record<string, number> | null
   ): Promise<void> {
+    if (typeof streaming === 'boolean') {
+      this.lastStreaming.set(deviceId, streaming);
+    }
     if (streaming !== false) return;
     const receivedAt = Date.now();
+    if (this.endingBroadcasts.size === 0) return;
+    const proof = flags
+      ? hasProtocolFlag(flags, BROADCAST_PROOF_FLAG)
+      : await this.supportsFlag(deviceId, BROADCAST_PROOF_FLAG);
+    if (!proof) return;
     for (const [id, e] of [...this.endingBroadcasts]) {
       if (e.deviceId !== deviceId || receivedAt < e.sinceMs) continue;
       if (
@@ -1695,6 +1857,11 @@ export class SessionController {
       }
       await this.settleEndingBroadcast(id);
     }
+  }
+
+  /** A new connection: what the device said before may no longer be true. */
+  noteDeviceConnected(deviceId: string): void {
+    this.lastStreaming.delete(deviceId);
   }
 
   /**
@@ -1754,6 +1921,8 @@ export class SessionController {
       visibility?: string | null;
       /** The device says it is broadcasting live. */
       streaming?: boolean | null;
+      /** The report's own time (device clock, ms), when it has one. */
+      reportedAtMs?: number | null;
       /** Recordings the device still has queued or is uploading. */
       uploadsPending?: number | null;
       /** The device's session state (`capturing`, `idle`, …), when sent. */
@@ -1777,6 +1946,12 @@ export class SessionController {
 
     const interrupted: BroadcastSession[] = [];
     for (const session of recording) {
+      if (
+        report.streaming === true &&
+        (report.sessionId === session.id || report.heldSessionId === session.id)
+      ) {
+        await this.noteStillStreaming(session, report.reportedAtMs, now);
+      }
       if (report.sessionId === session.id) {
         this.missingOnDeviceSince.delete(session.id);
         await this.reconcileVisibility(
@@ -2206,6 +2381,7 @@ export class SessionController {
     let lateUser: number | undefined;
     let lateAt: string | undefined;
     let resumeNumber = 1;
+    let stillStreaming = false;
     await withSessionLock(session.id, async () => {
       const fresh = await this.sessionModel.getById(session.id);
       if (!fresh) return;
@@ -2260,8 +2436,18 @@ export class SessionController {
           delete metadata.visibilityPendingResume;
         }
       }
+      if (
+        input.visibility === 'in_camera' &&
+        this.lastStreaming.get(fresh.deviceId) === true
+      ) {
+        this.markBroadcastEnding(fresh, metadata, at);
+        stillStreaming = true;
+      } else if (input.visibility === 'public' && metadata.broadcastEnding) {
+        await this.reopenBeforeProof(fresh, metadata, at);
+      }
       await this.sessionModel.update(session.id, { metadata });
     });
+    if (stillStreaming) void this.endBroadcastNow(session);
     this.missingOnDeviceSince.delete(session.id);
     this.heldSeen.delete(session.id);
     this.connectionTracker.updateDeviceState(session.deviceId, {
@@ -3613,7 +3799,11 @@ export class SessionController {
           const byHand = publishedByHand(existing);
           const vouched = byHand ? { all_public: true } : {};
           const before: Record<string, unknown> = { ...existing, ...vouched };
-          const after: Record<string, unknown> = { ...existing, ...overlay, ...vouched };
+          const after: Record<string, unknown> = {
+            ...existing,
+            ...overlay,
+            ...vouched,
+          };
           hiding = after.segments;
           reopened =
             (byHand || !!existing.public_file || hasTranscript(metadata)) &&

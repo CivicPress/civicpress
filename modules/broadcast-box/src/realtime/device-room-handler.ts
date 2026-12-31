@@ -31,7 +31,10 @@ import {
   processSessionManifest,
   type ManifestIntakeOutcome,
 } from '../services/manifest-intake.js';
-import { hasProtocolFlag } from '../services/recording-status.js';
+import {
+  hasProtocolFlag,
+  parseProtocolFlags,
+} from '../services/recording-status.js';
 import { DeviceEventModel } from '../models/device-event.js';
 import { carriesPicture } from '../utils/camera-preview.js';
 import {
@@ -699,7 +702,8 @@ export class DeviceRoomHandler implements RoomTypeHandler {
     void this.config.sessionController?.noteBroadcastStatus?.(
       deviceAuth.deviceId,
       status?.streaming?.streaming,
-      Number.isFinite(reportedAt) ? reportedAt : undefined
+      Number.isFinite(reportedAt) ? reportedAt : undefined,
+      parseProtocolFlags(payload)
     );
 
     // Create event context for the status handler
@@ -755,6 +759,7 @@ export class DeviceRoomHandler implements RoomTypeHandler {
             visibility: reported.visibility ?? null,
             state: typeof reported.state === 'string' ? reported.state : null,
             streaming: body?.streaming?.streaming === true,
+            reportedAtMs: Number.isFinite(reportedAt) ? reportedAt : null,
             heldSessionId:
               typeof held?.session_id === 'string' ? held.session_id : null,
             uploadsPending: pendingUploads(
@@ -780,6 +785,9 @@ export class DeviceRoomHandler implements RoomTypeHandler {
     clientId: string,
     deviceAuth: NonNullable<AuthResult['deviceAuth']>
   ): Promise<void> {
+    if (message?.event === 'device.connected') {
+      this.config.sessionController?.noteDeviceConnected?.(deviceAuth.deviceId);
+    }
     if (message?.event === 'streaming.rtmp.stopped') {
       const body = message.payload?.eventData ?? message.payload;
       const id = body?.session_id ?? body?.sessionId;

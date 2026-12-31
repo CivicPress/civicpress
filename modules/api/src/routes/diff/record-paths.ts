@@ -111,9 +111,8 @@ const RECORDING_FIELDS = [
  */
 export function withoutRecordingFields(content: string): string {
   if (!/^\uFEFF?---/.test(content)) return content;
-  const parts = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(
-    content
-  );
+  const parts =
+    /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(content);
   if (!parts) return '';
   const body = content.slice(parts[0].length);
   try {

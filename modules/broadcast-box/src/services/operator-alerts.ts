@@ -36,6 +36,7 @@
  *                                          the record's current one
  *   bb:broadcast-not-ended:<sessionId>:<at> no proof that the broadcast ended
  *                                          when the session was closed
+ *   bb:reopened-before-proof:<sessionId>:<at> public again before that proof came
  *
  * (`bb:recording-unconfirmed:*` and `bb:recording-needs-attention:*` are
  * raised by RecordingStatusService.)
@@ -99,6 +100,9 @@ export const closedOnRequestKey = (recordId: string) =>
 /** `since`: when the box answered, so a second closed part gets its own entry. */
 export const broadcastNotEndedKey = (sessionId: string, since: string) =>
   `bb:broadcast-not-ended:${sessionId}:${since}`;
+
+export const reopenedBeforeProofKey = (sessionId: string, since: string) =>
+  `bb:reopened-before-proof:${sessionId}:${since}`;
 
 /** The slice of core's OperatorNotifier used here. */
 export interface AlertNotifier {
@@ -496,12 +500,18 @@ export class BroadcastBoxAlerts {
     civicpressSessionId?: string;
     label: string;
     since: string;
+    /** False: this box has no way to say that its broadcast has ended. */
+    canConfirm?: boolean;
   }): Promise<number | null> {
     return this.raise({
       title: `The broadcast may still be on during a closed session: ${input.label}`,
       body:
-        `The session was switched to in camera at ${input.since}, and the ` +
-        `device has not confirmed that its live broadcast ended. Viewers may ` +
+        `The session was switched to in camera at ${input.since}, and ` +
+        (input.canConfirm === false
+          ? `this box cannot confirm that its live broadcast ended: look at ` +
+            `the broadcast service. Viewers may `
+          : `the device has not confirmed that its live broadcast ended. ` +
+            `Viewers may `) +
         `still see and hear the room. Stop the event on the broadcast ` +
         `service, or disconnect the box from the network.`,
       data: {
@@ -512,6 +522,34 @@ export class BroadcastBoxAlerts {
       },
       dedupeKey: broadcastNotEndedKey(input.sessionId, input.since),
       severity: 'critical',
+    });
+  }
+
+  /** Public again before it was proven that the broadcast had stopped. */
+  reopenedBeforeProof(input: {
+    sessionId: string;
+    deviceId: string;
+    civicpressSessionId?: string;
+    label: string;
+    since: string;
+    until: string;
+  }): Promise<number | null> {
+    return this.raise({
+      title: `Closed part not proven off the air: ${input.label}`,
+      body:
+        `The session is public again. It was in camera from ${input.since} to ` +
+        `${input.until}, and nothing proved that the live broadcast stopped in ` +
+        `between: part of the closed session may have gone out. Check the ` +
+        `recording kept by the broadcast service for that time.`,
+      data: {
+        sessionId: input.sessionId,
+        deviceId: input.deviceId,
+        civicpressSessionId: input.civicpressSessionId,
+        since: input.since,
+        until: input.until,
+      },
+      dedupeKey: reopenedBeforeProofKey(input.sessionId, input.since),
+      severity: 'warning',
     });
   }
 }

@@ -288,7 +288,7 @@ describe('a closed session over the real wire (real realtime + mounted module)',
     expect(await inbox()).toEqual([]);
   }, 30000);
 
-  it('ack "stopping": a newer status without a broadcast is proof too', async () => {
+  it('ack "stopping": a newer status without a broadcast is proof too, from a device that says so', async () => {
     const { controller, session, send, metadata } = await recording(() => ({
       success: true,
       result: { broadcast: 'stopping' },
@@ -300,6 +300,7 @@ describe('a closed session over the real wire (real realtime + mounted module)',
       payload: {
         timestamp: Date.now() / 1000 + 1,
         streaming: { configured: true, streaming: false },
+        protocol: { broadcast_proof: 1 },
       },
     });
     await vi.waitFor(async () =>

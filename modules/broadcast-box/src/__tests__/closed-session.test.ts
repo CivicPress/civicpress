@@ -103,7 +103,8 @@ describe('closed session', () => {
   const status = (
     streaming: boolean,
     atMs = Date.now() + 1000,
-    visibility = 'in_camera'
+    visibility = 'in_camera',
+    over: Record<string, unknown> = {}
   ) =>
     send({
       type: 'status',
@@ -111,6 +112,8 @@ describe('closed session', () => {
         timestamp: atMs / 1000,
         session: { session_id: ID, visibility, state: 'capturing' },
         streaming: { configured: true, streaming },
+        protocol: { broadcast_proof: 1, resume_capture: 1 },
+        ...over,
       },
     });
   const meta = async () => (await sessions.getById(ID))!.metadata;
@@ -217,11 +220,14 @@ describe('closed session', () => {
       expect((await meta()).broadcastEnding).toBeUndefined();
     });
 
-    it.each([['stopped'], [undefined]])('ack %s: nothing to watch', async (b) => {
-      answer = async () => ack(b);
-      await close();
-      expect((await meta()).broadcastEnding).toBeUndefined();
-    });
+    it.each([['stopped'], [undefined]])(
+      'ack %s: nothing to watch',
+      async (b) => {
+        answer = async () => ack(b);
+        await close();
+        expect((await meta()).broadcastEnding).toBeUndefined();
+      }
+    );
 
     it('no proof in time: one critical alert, and the warning stays', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -274,8 +280,156 @@ describe('closed session', () => {
       answer = async () => ack();
       await open();
       expect((await meta()).broadcastEnding).toBeUndefined();
-      expect(await inbox()).toHaveLength(1);
+      const alerts = await inbox();
+      expect(alerts).toMatchObject([
+        {
+          severity: 'warning',
+          title: expect.stringContaining('not proven off the air'),
+        },
+      ]);
+      expect(alerts[0]!.body).not.toContain('disconnect');
     });
+
+    it('a status of a device that cannot prove it proves nothing', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      await close();
+      await status(false, Date.now() + 1000, 'in_camera', { protocol: {} });
+      await vi.advanceTimersByTimeAsync(BROADCAST_END_PROOF_MS + 1000);
+      vi.useRealTimers();
+      await vi.waitFor(async () => expect(await inbox()).toHaveLength(1));
+      expect((await meta()).broadcastEnding).toBeDefined();
+      expect((await inbox())[0]).toMatchObject({
+        severity: 'critical',
+        body: expect.stringContaining('this box cannot confirm'),
+      });
+    });
+
+    it('a status saying it is on again marks it, unless older than the switch', async () => {
+      answer = async () => ack('stopped');
+      await close();
+      await status(true, Date.now() - 60_000);
+      expect((await meta()).broadcastEnding).toBeUndefined();
+      await status(true);
+      expect((await meta()).broadcastEnding).toBeDefined();
+      await stopped();
+      await vi.waitFor(async () =>
+        expect((await meta()).broadcastEnding).toBeUndefined()
+      );
+    });
+
+    it('an ack that does not say, from a device that was streaming, marks it', async () => {
+      await status(true, Date.now(), 'public');
+      answer = async () => ack();
+      await close();
+      expect((await meta()).broadcastEnding).toBeDefined();
+    });
+  });
+
+  describe('its live broadcast while the device holds the session', () => {
+    const asked: any[] = [];
+    let reply: (req: any) => any;
+    const hold = (streaming: boolean) =>
+      status(streaming, Date.now(), 'public', {
+        session: { state: 'idle' },
+        held_session: { session_id: ID, visibility: 'public' },
+      });
+    beforeEach(async () => {
+      asked.length = 0;
+      reply = () => ({ success: false, errorCode: 'ERR_X', error: 'no' });
+      answer = async (req) => {
+        asked.push(req);
+        return reply(req);
+      };
+    });
+    const sent = () => asked.map((r) => r.action);
+
+    it('is ended at once, and marked until there is proof', async () => {
+      await hold(true);
+      await controller.settleHeldSessions(); // the resume fails for now
+      reply = (req) =>
+        req.action === 'set_visibility' ? ack('stopping') : { success: false };
+      asked.length = 0;
+      const pressed = await close();
+      expect(pressed.metadata).toMatchObject({
+        visibilityPendingResume: { visibility: 'in_camera' },
+        broadcastEnding: { since: expect.any(String) },
+      });
+      await vi.waitFor(async () =>
+        expect((await meta()).broadcastEnding?.deviceAckAt).toBeDefined()
+      );
+      expect(asked[0]).toMatchObject({
+        action: 'set_visibility',
+        payload: { sessionId: ID, visibility: 'in_camera' },
+      });
+      expect(sent()).not.toContain('stream.stop');
+      await stopped();
+      await vi.waitFor(async () =>
+        expect((await meta()).broadcastEnding).toBeUndefined()
+      );
+      // The switch itself still waits for the resume.
+      expect((await meta()).visibilityPendingResume).toBeDefined();
+    });
+
+    it('a device that cannot close a held session gets a plain stop, which is no proof', async () => {
+      await hold(true);
+      await controller.settleHeldSessions();
+      reply = (req) =>
+        req.action === 'stream.stop'
+          ? ack('stopped')
+          : { success: false, errorCode: 'ERR_SESSION_NOT_ACTIVE' };
+      await close();
+      await vi.waitFor(() => expect(sent()).toContain('stream.stop'));
+      await new Promise((r) => setTimeout(r, 30));
+      expect((await meta()).broadcastEnding).toBeDefined();
+    });
+
+    it('is not warned about when the device said it was not streaming', async () => {
+      await hold(false);
+      await controller.settleHeldSessions();
+      await close();
+      await vi.waitFor(() => expect(sent()).toContain('set_visibility'));
+      await new Promise((r) => setTimeout(r, 30));
+      expect((await meta()).broadcastEnding).toBeUndefined();
+      expect(sent()).not.toContain('stream.stop');
+    });
+
+    it('a resume in camera does not hide that it is still on', async () => {
+      await close().catch(() => {});
+      asked.length = 0;
+      reply = (req) =>
+        req.action === 'start_session' ? ack() : ack('stopping');
+      await hold(true);
+      await controller.settleHeldSessions();
+      expect(asked[0]).toMatchObject({
+        action: 'start_session',
+        payload: { visibility: 'in_camera' },
+      });
+      expect(await meta()).toMatchObject({
+        visibility: { current: 'in_camera' },
+        broadcastEnding: { since: expect.any(String) },
+      });
+      await vi.waitFor(() => expect(sent()).toContain('set_visibility'));
+    });
+  });
+
+  it('a recording stored but not linked yet is known to be of its session', async () => {
+    const other = { ...(await sessions.getById(ID))!, id: 's-2' };
+    await sessions.create({ ...other, startedAt: new Date() });
+    await db.getAdapter().execute(
+      `INSERT INTO broadcast_uploads
+         (id, session_id, device_id, file_path, file_name, file_size,
+          file_hash, mime_type, status, progress_percent, storage_location)
+       VALUES ('u-1', ?, ?, 'p', 'n', 1, 'h', 'video/mp4', 'complete', 100, 'raw-1')`,
+      [ID, DEVICE]
+    );
+    const all = await sessions.list({ civicpressSessionId: 'rec-1' });
+    expect(all).toHaveLength(2);
+    const of = async (file: string) =>
+      (await (controller as any).sessionsOfRecording(all, file)).map(
+        (s: any) => s.id
+      );
+    expect(await of('raw-1')).toEqual([ID]);
+    expect(await of('raw-9')).toHaveLength(2);
   });
 
   describe('a press the device does not confirm', () => {

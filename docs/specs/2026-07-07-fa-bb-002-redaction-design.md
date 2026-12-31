@@ -69,13 +69,19 @@ UNKNOWN, no stream-copy of the raw, no whole-file transcript), mid-way failure
 - `all_public` (a manual publish) vouches only for time nobody declared: no
   segments, gaps, an undeclared tail. A segment declared anything but `public`
   stays hidden with its padding, in the video and in the transcript, and
-  unreadable segments hold. A manifest that declares a closed part after a
-  manual publish takes the public video and transcript offline and queues both
-  again; at start-up the same is done for recordings published before this rule
-  (`closed_parts_rule` marks variants made with it). `published_by_hand_at`
-  outlives `all_public` (a Retry clears that) until what the publish made has
-  been withdrawn. Another recording for the same record starts without either
-  the attestation or segments declared for the earlier one.
+  unreadable segments hold. `published_by_hand_at` outlives `all_public` (a
+  Retry clears that) until what the publish made has been withdrawn.
+- Withdrawal: a manifest that hides time already shown takes the public video
+  and transcript offline, whoever published them, and queues both again; one
+  that hides nothing new only alerts. A Retry does it when the transcript shows
+  hidden time, and a start-up check when closed parts are not known to be left
+  out (`closed_parts_rule` marks variants made with them hidden).
+- `segments_av_file` — the recording the segments describe, as the manifest
+  names it. Another one than `av_file` → HOLD. What is declared for the
+  record's other recordings is kept in `other_recordings`, by file id, and used
+  only when that file is the record's; nobody vouches for a new recording.
+- The transcription worker reads the ranges declared public; the whole file
+  only under `all_public`. `transcript_av_file` says what it was made from.
 
 ## Storage (LANDED — Commit A, `a046f73`)
 

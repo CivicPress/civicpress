@@ -467,10 +467,11 @@ export interface SessionMetadata {
   resumeCount?: number;
 
   /**
-   * The device switched to in camera but could not say yet that its live
-   * broadcast has ended (`broadcast: "stopping"` in the ack). Removed only on
-   * proof: `streaming.rtmp.stopped`, or a newer status saying it is not
-   * streaming. `deviceAckAt` is the device's clock.
+   * The session is in camera (or was asked to be) and its live broadcast has
+   * not been proven ended: the ack said `broadcast: "stopping"`, or a status
+   * says that it is on. Removed only on proof: `streaming.rtmp.stopped`, or a
+   * newer status saying it is not streaming, from a device that advertises
+   * `protocol.broadcast_proof`. `deviceAckAt` is the device's clock.
    */
   broadcastEnding?: { since: string; deviceAckAt?: string; alertedAt?: string };
 
