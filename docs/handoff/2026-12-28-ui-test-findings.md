@@ -1431,3 +1431,49 @@ box's log, so this is a guess. Please check:
 
 The refused start, the choice of another input, the picture settings and the
 room screen dialog. They need the maintainer at the box, mostly as an admin.
+
+## Check of `develop` at `a9eebd0c` (2026-12-31, 11:49)
+
+The replacement camera now reaches the box, and the live panel shows a recording
+that drops out.
+
+- **Build and type check: PASS.** UI tests: 903 passed, 1 todo.
+- **Server tests:** the same 6 failures, plus two that passed on a rerun
+  (`cache.test.ts` and `health-comprehensive.test.ts`). **Broadcast Box
+  module:** the same 21 at this Mac's full disk, plus one that passed on a rerun
+  (`connection-liveness.test.ts`, a timing check: 66 instead of 70). I run the
+  three suites side by side, so load is the likely cause.
+- **The replacement camera fix** looks right from reading. I missed this bug in
+  my earlier review.
+- **Same draft on a retry: confirmed in the browser.** The two failed "Test
+  caméra de remplacement" sessions belong to one record.
+- **The drop-out message is not on the instance yet** (checked at 16:49 UTC). A
+  recording was running at that time, "Recording 2026-12-31 16:40". I only
+  looked at its page.
+
+### From reading the drop-out message
+
+1. **The gap disappears when the recording stops.** The comment says it stays on
+   screen, but it is shown only while recording. Afterwards nothing on the
+   session page tells the clerk that a part of the meeting is missing.
+2. **Only the last gap is shown.** After two drop-outs, the first one is no
+   longer mentioned.
+3. **`start_failed` counts here as a drop-out the device recovers from.** That
+   is the case I asked about: `failStartFailedOnDevice` treats the same alert as
+   "nothing was recorded", even if a `recovered` came after it. One of the two
+   is wrong.
+
+### "Test caméra absente" (`record-1798733036684`), follow-up
+
+It is now "held for review: the device did not say which parts of the meeting
+were in camera". It still has no start time, so my question remains: did the box
+record after a start that CivicPress counted as failed?
+
+**New, S14: the session page hides that a recording is held.** The page shows no
+notice at all, and the closed File Attachments panel says "No attachments". The
+explanation appears only after opening that panel. A clerk will think that the
+recording is lost. Please show it at the top of the page, where "The recording
+is being prepared" was a moment before.
+
+**S13** also shows on the new test: "Test caméra de remplacement" says
+"Recording interrupted" after two refused starts.
