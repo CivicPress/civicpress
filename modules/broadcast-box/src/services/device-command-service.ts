@@ -23,6 +23,7 @@ import {
   inferErrorCode,
 } from '../types/errors.js';
 import type { DeviceManager } from './device-manager.js';
+import { sessionTitleForDevice } from './display-settings.js';
 import type { DeviceConnectionTracker } from './device-connection-tracker.js';
 import type { DeviceEventModel } from '../models/device-event.js';
 
@@ -596,9 +597,11 @@ export class DeviceCommandService {
       return { config: { quality: payload?.config?.quality } };
     }
     if (action === 'start_session') {
+      const title = sessionTitleForDevice(payload?.title);
       return {
         sessionId: payload?.sessionId,
         civicpressSessionId: payload?.civicpressSessionId,
+        ...(title ? { title } : {}),
         config: { quality: payload?.config?.quality },
         // P2 contract section 5: a resume of a held session carries the
         // server's current visibility. Absent on every other start.

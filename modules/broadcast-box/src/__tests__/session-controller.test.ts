@@ -801,6 +801,32 @@ describe('SessionController', () => {
         expect.objectContaining({ action: 'start_session' })
       );
       expect(result.status).toBe('recording');
+      // No title known: none is sent.
+      expect(executeCommand.mock.calls[0][0].payload).not.toHaveProperty(
+        'title'
+      );
+    });
+
+    it("tells the device the session's own title", async () => {
+      const executeCommand = vi.fn().mockResolvedValue({ success: true });
+      const controller = buildController(executeCommand);
+      primeHappyDevice();
+      mockRecordManager.getRecord.mockResolvedValue({
+        id: 'session-id',
+        type: 'session',
+        title: 'Regular Council Meeting',
+      });
+      const sm = (sessionController as any).sessionModel;
+      sm.create.mockImplementation(async (s: any) => ({ ...s, id: 'bsid' }));
+
+      await controller.startSession({
+        deviceId: 'device-id',
+        civicpressSessionId: 'session-id',
+      });
+
+      expect(executeCommand.mock.calls[0][0].payload.title).toBe(
+        'Regular Council Meeting'
+      );
     });
 
     it('records it when the device says it is using another input than configured', async () => {

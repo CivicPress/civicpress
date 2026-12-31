@@ -32,6 +32,7 @@ import type { ProtocolHandler } from '../websocket/protocol.js';
 import type { DeviceCommandService } from './device-command-service.js';
 import type { MediaJobQueue } from './media-jobs.js';
 import { hasProtocolFlag } from './recording-status.js';
+import { sessionTitleForDevice } from './display-settings.js';
 import {
   stuckStoppingKey,
   recordingResumedKey,
@@ -650,9 +651,12 @@ export class SessionController {
     // to 'recording' immediately after a fire-and-forget send, so a dead socket
     // or a device that never processed the command left the FSM lying about the
     // device's real state.
+    const title = sessionTitleForDevice(created.metadata?.title);
     const startPayload = {
       sessionId: created.id,
       civicpressSessionId: created.civicpressSessionId,
+      // For the room screen: the session's own title, nothing else.
+      ...(title ? { title } : {}),
       config: {
         quality: request.metadata?.quality,
         pip: request.metadata?.pip,
@@ -1426,12 +1430,14 @@ export class SessionController {
     attempt: HeldAttempt
   ): Promise<HeldSessionOutcome> {
     const visibility = this.resumeVisibility(session, held);
+    const title = sessionTitleForDevice(session.metadata?.title);
     const result = await this.deviceCommandService!.executeCommand({
       deviceId: session.deviceId,
       action: 'start_session',
       payload: {
         sessionId: session.id,
         civicpressSessionId: session.civicpressSessionId,
+        ...(title ? { title } : {}),
         config: {
           quality: session.metadata?.quality,
           pip: session.metadata?.pip,

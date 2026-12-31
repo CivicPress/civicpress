@@ -104,6 +104,22 @@ describe('DeviceCommandService: resume start_session (P2 section 5)', () => {
     });
   });
 
+  it('passes the session title on as one short line of text, or leaves it out', () => {
+    const { svc } = make();
+    const title = (value: unknown) =>
+      (svc as any).sanitizeCommandPayload('start_session', {
+        sessionId: 's',
+        title: value,
+      });
+    expect(title('  Conseil\nmunicipal ').title).toBe('Conseil municipal');
+    // Text, not HTML: nothing is escaped or removed, the box shows it as is.
+    expect(title('<b>A & B</b>').title).toBe('<b>A & B</b>');
+    expect(title('é'.repeat(300)).title).toBe('é'.repeat(200));
+    for (const none of [undefined, '', '  ', 42, { a: 1 }]) {
+      expect(title(none)).not.toHaveProperty('title');
+    }
+  });
+
   it('the wire command and an ack errorCode ERR_NOTHING_TO_RESUME round-trip', async () => {
     const { svc, sent } = make();
     const pending = svc.executeCommand({
