@@ -36,6 +36,8 @@ export interface BroadcastDevice {
     pipSupported?: boolean;
     /** Protocol features the appliance advertised (`outbox`, `cmd_dedupe`, …). */
     protocol?: Record<string, number>;
+    /** 1 or more: the appliance can drive a room screen. */
+    display?: number;
   };
   /**
    * The picture-in-picture layout the appliance last reported. The server
@@ -88,6 +90,68 @@ export interface DeviceLiveState {
   health: 'healthy' | 'degraded' | 'unhealthy' | 'unknown';
   metrics?: { cpuPercent: number; memoryPercent: number; diskPercent: number };
 }
+
+export type DisplayImageFit = 'fill' | 'fit';
+export type DisplayWidget =
+  | 'clock'
+  | 'status'
+  | 'next_meeting'
+  | 'title'
+  | 'elapsed';
+
+/** How the room screen looks: the town default, or replaced by one box. */
+export interface DisplayAppearance {
+  image_fit: DisplayImageFit;
+  widgets: Record<DisplayWidget, boolean>;
+  /** Shown after a meeting; empty = the screen's own text. */
+  ended_text: string;
+  ended_seconds: number;
+}
+
+/** Only the values given. */
+export type DisplayAppearanceChange = Partial<
+  Omit<DisplayAppearance, 'widgets'>
+> & { widgets?: Partial<DisplayAppearance['widgets']> };
+
+export interface DisplayImageInfo {
+  sha256: string;
+  size: number;
+  content_type: string;
+}
+
+/** What the town chose for all its room screens. */
+export interface DisplayDefaults {
+  settings: DisplayAppearance & { language: 'en' | 'fr' };
+  image: DisplayImageInfo | null;
+}
+
+/** One appliance's room screen. */
+export interface DeviceDisplay {
+  /** False: this appliance has no room screen feature. */
+  supported: boolean;
+  connected: boolean;
+  enabled: boolean;
+  /** What this appliance replaces; empty = all as the town default. */
+  overrides: DisplayAppearanceChange;
+  /** Its own image; null = the town's. */
+  image: DisplayImageInfo | null;
+  effective: {
+    settings: DisplayAppearance & { enabled: boolean };
+    image: DisplayImageInfo | null;
+  };
+  /** The appliance confirmed the current settings. */
+  applied: boolean;
+  /** Its last report since it connected. */
+  status: {
+    connected: boolean;
+    resolution: string | null;
+    state: string | null;
+    error: string | null;
+  } | null;
+}
+
+/** What became of a saved change: only `applied` is on the screen already. */
+export type DisplayDelivery = 'applied' | 'not_connected' | 'not_confirmed';
 
 export interface EnrollmentResult {
   deviceUuid: string;
@@ -575,7 +639,82 @@ export function useBroadcastBox() {
     return res?.data?.rearmed ?? null;
   }
 
+  // -- Room screen -----------------------------------------------------------
+  // The dialog explains a refusal itself, so these skip the generic toast.
+  const quiet = { suppressErrorToast: true } as const;
+  /** The town default (no id) or one appliance. */
+  const displayPath = (deviceId?: string) =>
+    deviceId
+      ? `${base}/devices/${deviceId}/display`
+      : `${base}/display-defaults`;
+
+  async function getDisplayDefaults(): Promise<DisplayDefaults> {
+    const res = (await $civicApi(displayPath(), quiet)) as {
+      defaults: DisplayDefaults;
+    };
+    return res.defaults;
+  }
+
+  async function saveDisplayDefaults(
+    changes: DisplayAppearanceChange & { language?: 'en' | 'fr' }
+  ): Promise<DisplayDefaults> {
+    const res = (await $civicApi(displayPath(), {
+      method: 'PUT',
+      body: changes,
+      ...quiet,
+    })) as { defaults: DisplayDefaults };
+    return res.defaults;
+  }
+
+  async function getDeviceDisplay(deviceId: string): Promise<DeviceDisplay> {
+    const res = (await $civicApi(displayPath(deviceId), quiet)) as {
+      display: DeviceDisplay;
+    };
+    return res.display;
+  }
+
+  /** `overrides` replaces all of the appliance's own choices. */
+  async function saveDeviceDisplay(
+    deviceId: string,
+    changes: { enabled: boolean; overrides: DisplayAppearanceChange }
+  ): Promise<{ display: DeviceDisplay; delivery: DisplayDelivery }> {
+    return (await $civicApi(displayPath(deviceId), {
+      method: 'PUT',
+      body: changes,
+      ...quiet,
+    })) as { display: DeviceDisplay; delivery: DisplayDelivery };
+  }
+
+  /** The background image, to show in the preview. */
+  async function getDisplayImage(deviceId?: string): Promise<Blob> {
+    return (await $civicApi(`${displayPath(deviceId)}/image`, {
+      responseType: 'blob',
+      ...quiet,
+    })) as Blob;
+  }
+
+  /** Set the background image, or remove it (null). */
+  async function setDisplayImage(
+    file: File | null,
+    deviceId?: string
+  ): Promise<void> {
+    const url = `${displayPath(deviceId)}/image`;
+    if (!file) {
+      await $civicApi(url, { method: 'DELETE', ...quiet });
+      return;
+    }
+    const body = new FormData();
+    body.append('image', file);
+    await $civicApi(url, { method: 'POST', body, ...quiet });
+  }
+
   return {
+    getDisplayDefaults,
+    saveDisplayDefaults,
+    getDeviceDisplay,
+    saveDeviceDisplay,
+    getDisplayImage,
+    setDisplayImage,
     listDevices,
     enrollDevice,
     setDeviceSources,
