@@ -1389,3 +1389,45 @@ connected ones, and a retry in the same dialog uses the same draft.
    the unsaved values until it reconnects or someone corrects them. A time limit
    on the box for unsaved values would cover this.
 4. My question about an old `start_failed` alert (previous section).
+
+## Check of `develop` at `f7afe392`, and the updated instance (2026-12-31, 11:15)
+
+The instance's UI now has the camera checks. This was done after the section
+above, whose clock time was an estimate and too late.
+
+- **Build and type check: PASS.** UI tests: 901 passed, 1 todo. Server tests:
+  2,652 passed and the same 6 failed. Broadcast Box module: 978 passed, 21
+  failed, all at this Mac's full disk. The S4 test that failed once last time
+  passed.
+- **The fix** (the row names the one camera in use, not a layout kept for later)
+  looks right from reading. The box uses picture-in-picture now, so the browser
+  only shows that this case still reads correctly.
+- **Browser, as `test-clerk`:** the page shows no missing camera warning, and
+  the "Start recording" dialog on a session record opens normally. I did not
+  press Start.
+- **S13 confirmed on the updated UI:** "Mic refusal test (mic held)" still says
+  "Recording interrupted".
+
+### Please look at "Test caméra absente" (`record-1798733036684`)
+
+The record was created at 16:03:56 UTC. I looked until 16:13:55 UTC.
+
+- The Broadcast Box page lists the session as **complete**, with "started —" and
+  "redaction: pending".
+- The record page says "The recording is being prepared". There is no attachment
+  yet, ten minutes after the record was created.
+
+The start time is set only when the device confirms the start (`startSession`).
+So this looks like a session whose start CivicPress counted as failed, while the
+box recorded and sent a file anyway. I cannot see the session's `error` or the
+box's log, so this is a guess. Please check:
+
+1. Did the box record although the start was refused or timed out? In a real
+   meeting, the clerk would believe that nothing is being recorded.
+2. Is the redaction job running, waiting or stuck?
+3. If such a session is legitimate, please give it a start time.
+
+### Not tested
+
+The refused start, the choice of another input, the picture settings and the
+room screen dialog. They need the maintainer at the box, mostly as an admin.
