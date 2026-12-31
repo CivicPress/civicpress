@@ -32,6 +32,7 @@ import type {
   DeviceCommandService,
   SessionController,
   UploadProcessor,
+  DisplayService,
 } from '@civicpress/broadcast-box';
 import {
   initializeStorageService,
@@ -188,6 +189,12 @@ export async function startInProcessBroadcastBox(
       logger
     );
 
+    const displayService = resolveOptional<DisplayService>(
+      container,
+      'broadcastBoxDisplay',
+      logger
+    );
+
     // 3. Mount the routers. Auth is enforced via the API's standard middleware;
     //    device self-registration stays public (handled inside the hook).
     await registerBroadcastBoxRoutes(
@@ -199,7 +206,8 @@ export async function startInProcessBroadcastBox(
       connectionTracker,
       deviceCommandService,
       sessionController,
-      uploadProcessor
+      uploadProcessor,
+      displayService
     );
 
     logger.info(

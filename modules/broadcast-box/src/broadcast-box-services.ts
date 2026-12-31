@@ -42,6 +42,9 @@ import {
   lazyRecordingStatusNotifier,
   type RecordingStatusNotifier,
 } from './services/recording-status.js';
+import { DisplaySettingsModel } from './models/display-settings.js';
+import { DisplayImageStore } from './services/display-image.js';
+import { DisplayService } from './services/display-service.js';
 import { ProtocolHandler } from './websocket/protocol.js';
 import {
   BroadcastBoxAlerts,
@@ -222,6 +225,12 @@ export async function registerBroadcastBoxServices(
         '009_chunk_layout'
       );
 
+      // Migration 010: room screen settings
+      await executeMigration(
+        path.join(migrationsDir, '010_display_settings.sql'),
+        '010_display_settings'
+      );
+
       logger.info('Broadcast Box database migrations completed');
     }
   } catch (migrationError: any) {
@@ -333,6 +342,29 @@ export async function registerBroadcastBoxServices(
       );
     }
   );
+
+  // Room screen: settings, background images, and sending them to the boxes.
+  container.singleton('broadcastBoxDisplay', (c: ServiceContainer) => {
+    return new DisplayService({
+      settings: new DisplaySettingsModel(
+        c.resolve<DatabaseService>('database')
+      ),
+      images: new DisplayImageStore(
+        path.join(
+          resolveSystemDataDir(config),
+          'broadcast-box',
+          'display-images'
+        )
+      ),
+      devices: c.resolve<DeviceManager>('broadcastBoxDeviceManager'),
+      tracker: c.resolve<DeviceConnectionTracker>(
+        'broadcastBoxConnectionTracker'
+      ),
+      commands: c.resolve<DeviceCommandService>(
+        'broadcastBoxDeviceCommandService'
+      ),
+    });
+  });
 
   // Operator inbox alerts for the recording path (P0-E). The notifier is
   // resolved on each alert, so registration order cannot switch alerts off.
@@ -796,6 +828,9 @@ export async function registerBroadcastBoxServices(
         authService,
         sessionController,
         recordingStatus,
+        displayService: container.resolve<DisplayService>(
+          'broadcastBoxDisplay'
+        ),
         logger,
       });
 

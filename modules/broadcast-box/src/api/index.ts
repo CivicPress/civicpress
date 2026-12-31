@@ -11,6 +11,12 @@ import type { DeviceConnectionTracker } from '../services/device-connection-trac
 import type { DeviceCommandService } from '../services/device-command-service.js';
 import type { SessionController } from '../services/session-controller.js';
 import type { UploadProcessor } from '../services/upload-processor.js';
+import type { DisplayService } from '../services/display-service.js';
+import {
+  createDeviceDisplayRouter,
+  createDisplayDefaultsRouter,
+  createDisplayImageRouter,
+} from './display.js';
 import { createDevicesRouter } from './devices.js';
 import { createSessionsRouter } from './sessions.js';
 import { createUploadsRouter } from './uploads.js';
@@ -45,7 +51,8 @@ export async function registerBroadcastBoxRoutes(
   connectionTracker?: DeviceConnectionTracker,
   deviceCommandService?: DeviceCommandService,
   sessionController?: SessionController,
-  uploadProcessor?: UploadProcessor
+  uploadProcessor?: UploadProcessor,
+  displayService?: DisplayService
 ): Promise<void> {
   // Create rate limiter for device registration
   const rateLimiter = new DeviceRegistrationRateLimiter(logger);
@@ -251,6 +258,29 @@ export async function registerBroadcastBoxRoutes(
   // All other device routes (list/view/enroll/update/delete/command/health) are
   // operator routes: authenticated + per-route permissions (enforced in the router).
   app.use('/api/v1/broadcast-box/devices', auth, devicesRouter);
+
+  // Room screen: operator routes for one box and for the town default, and
+  // the device route a box fetches its background image from.
+  if (displayService) {
+    app.use(
+      '/api/v1/broadcast-box/devices',
+      auth,
+      createDeviceDisplayRouter(displayService, deviceManager, logger)
+    );
+    app.use(
+      '/api/v1/broadcast-box/display-defaults',
+      auth,
+      createDisplayDefaultsRouter(displayService, logger)
+    );
+    app.use(
+      '/api/v1/broadcast-box/device/display-image',
+      createDisplayImageRouter(
+        displayService,
+        deviceAuthMiddleware(deviceAuth, deviceManager, logger),
+        logger
+      )
+    );
+  }
 
   // Sessions router - operator routes: authenticated + per-route permissions.
   if (sessionController) {

@@ -26,6 +26,7 @@ import type { DeviceConnectionTracker } from '../services/device-connection-trac
 import type { DeviceCommandService } from '../services/device-command-service.js';
 import type { SessionController } from '../services/session-controller.js';
 import type { RecordingStatusService } from '../services/recording-status.js';
+import type { DisplayService } from '../services/display-service.js';
 import {
   processSessionManifest,
   type ManifestIntakeOutcome,
@@ -91,6 +92,12 @@ export interface DeviceRoomHandlerConfig {
    * Optional: without it those are logged and dropped.
    */
   recordingStatus?: RecordingStatusService;
+
+  /**
+   * Room screen settings: told of each connect and status report, so a box
+   * that is behind gets them again. Optional.
+   */
+  displayService?: Pick<DisplayService, 'onConnected' | 'onStatus'>;
 
   /**
    * Logger instance
@@ -701,6 +708,12 @@ export class DeviceRoomHandler implements RoomTypeHandler {
       eventContext
     );
 
+    this.reportDisplay(
+      deviceAuth.deviceId,
+      'onStatus',
+      payload?.eventData ?? payload
+    );
+
     // The report says which session (if any) the device is recording. Use it
     // to catch a recording the device has lost — otherwise the session would
     // sit at `recording` forever. Only when the report carries a session
@@ -761,6 +774,14 @@ export class DeviceRoomHandler implements RoomTypeHandler {
 
     await this.eventHandlerRegistry.handleEvent(message, eventContext);
 
+    if (message?.event === 'device.connected') {
+      this.reportDisplay(
+        deviceAuth.deviceId,
+        'onConnected',
+        message.payload?.eventData ?? message.payload
+      );
+    }
+
     // P2 section 5: a restarted device reports the session it holds in
     // device.connected (after the handler above recorded its protocol flags).
     if (
@@ -778,6 +799,26 @@ export class DeviceRoomHandler implements RoomTypeHandler {
         );
       }
     }
+  }
+
+  /**
+   * Tell the room screen service what the device reported. NOT awaited: it
+   * may send settings and wait for an ack that arrives on this same socket.
+   */
+  private reportDisplay(
+    deviceId: string,
+    kind: 'onConnected' | 'onStatus',
+    body: unknown
+  ): void {
+    void this.config.displayService?.[kind](deviceId, body).catch(
+      (error: unknown) => {
+        this.config.logger.warn('Room screen report not handled', {
+          operation: 'broadcast-box:device-room:display',
+          deviceId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    );
   }
 
   /**
