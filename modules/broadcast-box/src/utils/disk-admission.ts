@@ -59,9 +59,25 @@ export class InsufficientStorageError extends Error {
   }
 }
 
+const realStatfs: NonNullable<AdmissionOptions['statfs']> = (p) =>
+  fsp.statfs(p);
+let defaultStatfs = realStatfs;
+
+/**
+ * Tests only: the statfs used when a caller injects none. The module's test
+ * setup installs a healthy fake disk, so a test does not depend on how full
+ * the machine running it is (a developer's 96 % full disk failed ~20 tests
+ * with "Disk 96.9% full"). `null` puts the real one back.
+ */
+export function setDefaultStatfsForTests(
+  statfs: AdmissionOptions['statfs'] | null
+): void {
+  defaultStatfs = statfs ?? realStatfs;
+}
+
 export async function diskUsage(
   path: string,
-  statfs: AdmissionOptions['statfs'] = (p) => fsp.statfs(p)
+  statfs: AdmissionOptions['statfs'] = defaultStatfs
 ): Promise<DiskUsage> {
   const s = await statfs(path);
   const totalBytes = s.blocks * s.bsize;
