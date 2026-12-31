@@ -334,9 +334,17 @@ export class RecordStore {
     linked_geography_files?: string;
     path?: string;
     author: string;
+    /**
+     * The record's creation / last-change time. Omitted: the time of the
+     * insert. A record published from a draft passes the DRAFT's creation
+     * time: without it the row said "created at the first publication", and
+     * the next publish wrote that date into the record file (S12).
+     */
+    created_at?: string;
+    updated_at?: string;
   }): Promise<void> {
     await this.adapter.execute(
-      'INSERT INTO records (id, title, type, status, workflow_state, content, metadata, geography, attached_files, linked_records, linked_geography_files, path, author) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO records (id, title, type, status, workflow_state, content, metadata, geography, attached_files, linked_records, linked_geography_files, path, author, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))',
       [
         recordData.id,
         recordData.title,
@@ -353,6 +361,8 @@ export class RecordStore {
         recordData.linked_geography_files,
         recordData.path,
         recordData.author,
+        recordData.created_at ?? null,
+        recordData.updated_at ?? null,
       ]
     );
 
@@ -592,6 +602,8 @@ export class RecordStore {
       linked_records?: string | null;
       linked_geography_files?: string | null;
       path?: string;
+      /** Only to repair a creation time written wrong (S12); never moves it later. */
+      created_at?: string;
     }
   ): Promise<void> {
     const fields: string[] = [];
@@ -636,6 +648,10 @@ export class RecordStore {
     if (updates.linked_geography_files !== undefined) {
       fields.push('linked_geography_files = ?');
       values.push(updates.linked_geography_files);
+    }
+    if (updates.created_at !== undefined) {
+      fields.push('created_at = ?');
+      values.push(updates.created_at);
     }
 
     fields.push('updated_at = CURRENT_TIMESTAMP');

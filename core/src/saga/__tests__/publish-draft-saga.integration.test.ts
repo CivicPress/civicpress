@@ -108,6 +108,128 @@ describe('PublishDraftSaga Integration', () => {
     }
   });
 
+  describe('S12: the creation date never changes on a publish', () => {
+    const CREATED = '2026-12-28T23:36:59.000Z';
+    let run = 0;
+
+    async function makeDraft(id: string, body: string) {
+      await db.createDraft({
+        id,
+        title: 'Dated record',
+        type: 'bylaw',
+        status: 'published',
+        markdown_body: body,
+        metadata: JSON.stringify({ author: 'testuser' }),
+        author: 'testuser',
+        created_by: 'testuser',
+      });
+    }
+
+    async function publish(id: string) {
+      const saga = new PublishDraftSaga(
+        db,
+        recordManager,
+        civic.getGitEngine(),
+        civic.getHookSystem(),
+        civic.getIndexingService(),
+        testDir
+      );
+      run += 1;
+      const result = await sagaExecutor.execute(saga, {
+        correlationId: `s12-${run}`,
+        // Two publishes of one draft by one user would otherwise share the
+        // derived key and the second would get the first one's cached result.
+        idempotencyKey: `s12-${run}`,
+        startedAt: new Date(),
+        draftId: id,
+        user: testUser,
+        metadata: { recordId: id, draftId: id },
+      });
+      expect(result.compensated).toBe(false);
+    }
+
+    /** The four dates the Mac session compared, plus the file's. */
+    async function dates(id: string) {
+      const row = (await db.getRecord(id))!;
+      const meta = JSON.parse(row.metadata as string);
+      const file = await fs.readFile(path.join(testDir, row.path!), 'utf-8');
+      const fm = (key: string) =>
+        new RegExp(`^${key}:\\s*['"]?([^'"\\n]+)`, 'm').exec(file)?.[1];
+      const iso = (v: unknown) =>
+        new Date(
+          String(v).replace(
+            /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})$/,
+            '$1T$2Z'
+          )
+        ).toISOString();
+      return {
+        rowCreated: iso(row.created_at),
+        rowUpdated: iso(row.updated_at),
+        metaCreated: iso(meta.created),
+        metaUpdated: iso(meta.updated),
+        fileCreated: iso(fm('created')),
+        fileUpdated: iso(fm('updated')),
+      };
+    }
+
+    it("publishing twice keeps the draft's creation date everywhere and moves the update dates", async () => {
+      const id = 'record-s12';
+      await makeDraft(id, 'First version');
+      // The draft was started two days before its first publication.
+      await db
+        .getAdapter()
+        .execute(
+          "UPDATE record_drafts SET created_at = '2026-12-28 23:36:59' WHERE id = ?",
+          [id]
+        );
+      await publish(id);
+      const first = await dates(id);
+      expect(first.rowCreated).toBe(CREATED);
+      expect(first.metaCreated).toBe(CREATED);
+      expect(first.fileCreated).toBe(CREATED);
+
+      await new Promise((r) => setTimeout(r, 1100)); // CURRENT_TIMESTAMP has 1 s steps
+      await makeDraft(id, 'Second version');
+      await publish(id);
+      const second = await dates(id);
+      expect(second.rowCreated).toBe(CREATED);
+      expect(second.metaCreated).toBe(CREATED);
+      expect(second.fileCreated).toBe(CREATED);
+      expect(Date.parse(second.metaUpdated)).toBeGreaterThan(
+        Date.parse(first.metaUpdated)
+      );
+      expect(Date.parse(second.fileUpdated)).toBeGreaterThan(
+        Date.parse(first.fileUpdated)
+      );
+      expect(Date.parse(second.rowUpdated)).toBeGreaterThanOrEqual(
+        Date.parse(first.rowUpdated)
+      );
+    });
+
+    it('a record damaged by the old code gets its creation date back on the next publish', async () => {
+      const id = 'record-s12-damaged';
+      await makeDraft(id, 'First version');
+      await publish(id);
+      // What the old first publish left: the row and the file say "created at
+      // the first publication", metadata.created keeps the real date.
+      const row = (await db.getRecord(id))!;
+      const meta = JSON.parse(row.metadata as string);
+      await db
+        .getAdapter()
+        .execute(
+          "UPDATE records SET created_at = '2026-12-30 00:00:52', metadata = ? WHERE id = ?",
+          [JSON.stringify({ ...meta, created: CREATED }), id]
+        );
+
+      await makeDraft(id, 'Second version');
+      await publish(id);
+      const after = await dates(id);
+      expect(after.rowCreated).toBe(CREATED);
+      expect(after.metaCreated).toBe(CREATED);
+      expect(after.fileCreated).toBe(CREATED);
+    });
+  });
+
   describe('Successful Publish Flow', () => {
     it('should publish a new draft record successfully', async () => {
       const draftId = 'test-draft-1';

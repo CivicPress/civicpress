@@ -186,6 +186,8 @@ class CreateInRecordsStep extends BaseSagaStep<
           : undefined,
         path: record.path,
         author: record.author,
+        created_at: record.created_at,
+        updated_at: record.updated_at,
       });
 
       context.record = record;
