@@ -184,7 +184,10 @@ describe('P1-B disk-efficient finalize + admission (real storage)', () => {
   let db: DatabaseService;
   let storageDb: StorageDb;
   let storage: CloudUuidStorageService;
-  let alerts: { finalizeFailed: ReturnType<typeof vi.fn> };
+  let alerts: {
+    finalizeFailed: ReturnType<typeof vi.fn>;
+    diskFull: ReturnType<typeof vi.fn>;
+  };
   let hooks: { emit: ReturnType<typeof vi.fn> };
   let statfs: ReturnType<typeof vi.fn>;
   let processor: UploadProcessor;
@@ -315,7 +318,10 @@ describe('P1-B disk-efficient finalize + admission (real storage)', () => {
     faults.rename = null;
     faults.opened = [];
     faults.onOpen = null;
-    alerts = { finalizeFailed: vi.fn().mockResolvedValue(1) };
+    alerts = {
+      finalizeFailed: vi.fn().mockResolvedValue(1),
+      diskFull: vi.fn().mockResolvedValue(1),
+    };
     hooks = { emit: vi.fn().mockResolvedValue(undefined) };
     statfs = vi.fn(async () => plenty);
     processor = make();
@@ -552,6 +558,39 @@ describe('P1-B disk-efficient finalize + admission (real storage)', () => {
         processor.processChunk(up.id, parts[0], 0, DEVICE)
       ).rejects.toBeInstanceOf(InsufficientStorageError);
       expect(readdirSync(uploadDirOf(up.id))).toEqual([]);
+      // The operator is told (once), with the upload it concerns.
+      expect(alerts.diskFull).toHaveBeenCalledTimes(1);
+      expect(alerts.diskFull.mock.calls[0][0]).toMatchObject({
+        uploadId: up.id,
+        reason: expect.stringMatching(/91\.\d% full/),
+      });
+    });
+
+    it('a burst of refused chunks raises the disk-full alert once (throttled)', async () => {
+      const up = await processor.createUpload(req(), DEVICE);
+      statfs.mockImplementation(async () => ({
+        bsize: 4096,
+        blocks: 1_000_000,
+        bavail: 90_000,
+      }));
+      for (let i = 0; i < 5; i++) {
+        await processor.processChunk(up.id, parts[0], 0, DEVICE).catch(() => 0);
+      }
+      expect(alerts.diskFull).toHaveBeenCalledTimes(1);
+    });
+
+    it('a disk-full alert that fails to write never changes the 507', async () => {
+      alerts.diskFull.mockRejectedValue(new Error('inbox down'));
+      const up = await processor.createUpload(req(), DEVICE);
+      statfs.mockImplementation(async () => ({
+        bsize: 4096,
+        blocks: 1_000_000,
+        bavail: 90_000,
+      }));
+      const err = await processor
+        .processChunk(up.id, parts[0], 0, DEVICE)
+        .catch((e) => e);
+      expect(err).toBeInstanceOf(InsufficientStorageError);
     });
 
     it('finalize checks the filesystem the copy lands on (the storage root)', async () => {
@@ -569,6 +608,9 @@ describe('P1-B disk-efficient finalize + admission (real storage)', () => {
         true
       );
       await expectRetryable(id, 'ERR_INSUFFICIENT_STORAGE');
+      expect(alerts.diskFull).toHaveBeenCalledWith(
+        expect.objectContaining({ uploadId: id })
+      );
       // Refused before anything was written.
       expect(faults.opened.some((p) => p.endsWith(PART_SUFFIX))).toBe(false);
 
