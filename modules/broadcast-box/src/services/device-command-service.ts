@@ -33,6 +33,18 @@ import type { DeviceEventModel } from '../models/device-event.js';
  */
 const SECRET_PAYLOAD_KEYS = /^(stream_key|streamkey|token|password|secret)$/i;
 
+/**
+ * Broadcast addresses end with the stream key (`rtmp://host/app/KEY`), and
+ * boxes before 2026-12-31 answer `stream.start` with the full address.
+ * The app part alone (`rtmp://host/app`) is not secret and is kept.
+ */
+function maskStreamKey(text: string): string {
+  return text.replace(
+    /(rtmps?:\/\/[^\s/"']+\/[^\s/"'?]+)[/?][^\s"']+/gi,
+    '$1/***'
+  );
+}
+
 export function redactSecretFields<T>(value: T): T {
   if (Array.isArray(value)) {
     return value.map((v) => redactSecretFields(v)) as T;
@@ -45,6 +57,9 @@ export function redactSecretFields<T>(value: T): T {
         : redactSecretFields(v);
     }
     return out as T;
+  }
+  if (typeof value === 'string') {
+    return maskStreamKey(value) as T;
   }
   return value;
 }
