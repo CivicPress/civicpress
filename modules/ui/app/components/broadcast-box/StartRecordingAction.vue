@@ -7,8 +7,13 @@
 import {
   useBroadcastBox,
   isRecordable,
+  sourceMissingOf,
   type BroadcastDevice,
+  type SourceMissing,
+  type SourceOverride,
 } from '~/composables/useBroadcastBox';
+import MissingSources from './MissingSources.vue';
+import StartRefused from './StartRefused.vue';
 
 const props = defineProps<{
   record: {
@@ -56,8 +61,21 @@ const deviceOptions = computed(() =>
   devices.value.map((d) => ({ label: d.name, value: d.id }))
 );
 
+const device = computed(() =>
+  devices.value.find((d) => d.id === deviceId.value)
+);
+// Why the last try was refused: a camera or microphone, or something else.
+const refusal = ref<SourceMissing | null>(null);
+const startError = ref('');
+const clearRefusal = () => {
+  refusal.value = null;
+  startError.value = '';
+};
+watch(deviceId, clearRefusal);
+
 const openDialog = async () => {
   open.value = true;
+  clearRefusal();
   try {
     // The server records only on an active device.
     devices.value = (await bb.listDevices()).filter(
@@ -69,13 +87,15 @@ const openDialog = async () => {
   deviceId.value = devices.value[0]?.id;
 };
 
-const submit = async () => {
+const submit = async (sourceOverride?: SourceOverride) => {
   if (!deviceId.value || busy.value) return;
   busy.value = true;
+  startError.value = '';
   try {
     await bb.startSessionOnRecord({
       deviceId: deviceId.value,
       civicpressSessionId: props.record.id,
+      sourceOverride,
     });
     toast.add({
       title: t('common.success'),
@@ -86,9 +106,14 @@ const submit = async () => {
     started.value = true;
     emit('started');
   } catch (err: unknown) {
-    // $civicApi shows the server's reason (device busy, already recorded…);
-    // the dialog stays open so another device can be picked.
+    // The dialog stays open with the reason, so another device can be picked.
     console.error('Start recording failed:', err);
+    refusal.value = sourceMissingOf(err);
+    if (!refusal.value) {
+      startError.value =
+        (err as { message?: string })?.message ||
+        t('settings.broadcastBox.notStarted');
+    }
   } finally {
     busy.value = false;
   }
@@ -145,10 +170,26 @@ onMounted(async () => {
           <USelectMenu
             v-model="deviceId"
             :items="deviceOptions"
+            :disabled="busy"
             value-key="value"
             :placeholder="t('settings.broadcastBox.selectDevice')"
           />
         </UFormField>
+        <MissingSources v-if="!refusal" :device="device" />
+        <StartRefused
+          v-if="refusal"
+          :refusal="refusal"
+          :device="device"
+          :busy="busy"
+          @start="submit"
+        />
+        <UAlert
+          v-if="startError"
+          :title="startError"
+          color="error"
+          variant="subtle"
+          data-testid="start-error"
+        />
         <div class="flex justify-end gap-2">
           <UButton color="neutral" variant="ghost" @click="open = false">
             {{ t('common.cancel') }}
@@ -158,9 +199,13 @@ onMounted(async () => {
             :loading="busy"
             :disabled="!deviceId"
             data-testid="start-recording-submit"
-            @click="submit"
+            @click="submit()"
           >
-            {{ t('settings.broadcastBox.start') }}
+            {{
+              refusal
+                ? t('settings.broadcastBox.startRefused.retry')
+                : t('settings.broadcastBox.start')
+            }}
           </UButton>
         </div>
       </div>

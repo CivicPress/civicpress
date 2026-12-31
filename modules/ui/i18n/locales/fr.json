@@ -1077,6 +1077,79 @@
           }
         }
       },
+      "notStarted": "L'enregistrement n'a pas démarré.",
+      "missingSources": {
+        "title": "Une caméra ou un microphone sélectionné n'est pas branché",
+        "camera": "Caméra : {name}",
+        "inset": "Caméra en médaillon : {name}",
+        "microphone": "Microphone : {name}",
+        "change": "Choisir la caméra et le microphone"
+      },
+      "startRefused": {
+        "title": "L'enregistrement n'a pas démarré",
+        "videoMissing": "La caméra sélectionnée n'est pas branchée : {name}",
+        "audioMissing": "Le microphone sélectionné n'est pas branché : {name}",
+        "videoNone": "Aucune autre caméra n'est branchée.",
+        "audioNone": "Aucun autre microphone n'est branché.",
+        "videoInstead": "Enregistrer plutôt avec cette caméra",
+        "audioInstead": "Enregistrer plutôt avec ce microphone",
+        "once": "Pour cette réunion seulement. Le choix enregistré ne change pas.",
+        "connect": "Vérifiez le câble, puis réessayez.",
+        "start": "Démarrer avec ce choix",
+        "retry": "Réessayer"
+      },
+      "picture": {
+        "title": "Réglages de l'image",
+        "helpSaved": "Les changements s'appliquent aussitôt à la caméra. Cette caméra a des réglages enregistrés : l'appareil les remet chaque fois que la caméra est branchée.",
+        "helpNotSaved": "Les changements s'appliquent aussitôt à la caméra. Enregistrez-les pour que l'appareil les remette chaque fois que la caméra est branchée.",
+        "recordingWarning": "Cet appareil enregistre. Les changements sont visibles immédiatement dans l'enregistrement.",
+        "none": "Cette caméra n'a aucun réglage d'image modifiable ici.",
+        "reset": "Rétablir les réglages de la caméra",
+        "saved": "Les réglages de l'image sont enregistrés pour cette caméra.",
+        "resetDone": "La caméra utilise de nouveau ses réglages par défaut.",
+        "failed": "Les réglages de l'image n'ont pas pu être modifiés.",
+        "notPutBack": "Les réglages précédents n'ont pas pu être remis. Ouvrez les réglages de l'image pour les vérifier.",
+        "tooOld": "Le logiciel de cet appareil est trop ancien pour les réglages de l'image. Mettez d'abord l'appareil à jour.",
+        "cameraNotConnected": "Cette caméra n'est pas branchée.",
+        "deviceNotConnected": "Cet appareil est hors ligne.",
+        "noAnswer": "L'appareil n'a pas répondu à temps. Réessayez.",
+        "refused": "La caméra n'accepte pas cette valeur.",
+        "controls": {
+          "brightness": "Luminosité",
+          "contrast": "Contraste",
+          "saturation": "Saturation",
+          "hue": "Teinte",
+          "sharpness": "Netteté",
+          "gain": "Gain",
+          "gamma": "Gamma",
+          "backlight_compensation": "Compensation du contre-jour",
+          "power_line_frequency": "Réduction du scintillement",
+          "white_balance_automatic": "Balance des blancs automatique",
+          "white_balance_temperature": "Température de la balance des blancs",
+          "auto_exposure": "Exposition",
+          "exposure_time_absolute": "Temps d'exposition",
+          "exposure_dynamic_framerate": "Réduire la cadence en faible lumière",
+          "focus_automatic_continuous": "Mise au point automatique",
+          "focus_absolute": "Mise au point",
+          "zoom_absolute": "Zoom",
+          "pan_absolute": "Panoramique (gauche et droite)",
+          "tilt_absolute": "Inclinaison (haut et bas)"
+        },
+        "options": {
+          "auto_exposure": {
+            "0": "Automatique",
+            "1": "Manuelle",
+            "2": "Priorité à la vitesse",
+            "3": "Automatique"
+          },
+          "power_line_frequency": {
+            "0": "Désactivée",
+            "1": "50 Hz",
+            "2": "60 Hz",
+            "3": "Automatique"
+          }
+        }
+      },
       "device": "Appareil",
       "selectDevice": "Sélectionner un appareil",
       "sessionTitle": "Titre de la session",

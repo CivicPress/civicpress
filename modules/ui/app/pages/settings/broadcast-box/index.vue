@@ -1,12 +1,18 @@
 <script setup lang="ts">
 import SystemFooter from '~/components/SystemFooter.vue';
 import DeviceSourcesDialog from './_components/DeviceSourcesDialog.vue';
+import PictureSettingsDialog from './_components/PictureSettingsDialog.vue';
 import RoomScreenDialog from './_components/RoomScreenDialog.vue';
+import MissingSources from '~/components/broadcast-box/MissingSources.vue';
+import StartRefused from '~/components/broadcast-box/StartRefused.vue';
 // Import the composable explicitly (not via auto-import): pulling `type`s from
 // this file below would otherwise suppress the auto-import of useBroadcastBox.
 import {
   useBroadcastBox,
   pipCameraId,
+  cleanSourceName,
+  realCameras,
+  sourceMissingOf,
   REDACTION_HELD_STATUSES,
   type BroadcastDevice,
   type BroadcastSession,
@@ -15,6 +21,8 @@ import {
   type DeviceDisplay,
   type DeviceLiveState,
   type RedactionState,
+  type SourceMissing,
+  type SourceOverride,
 } from '~/composables/useBroadcastBox';
 
 const { t, te, locale } = useI18n();
@@ -166,6 +174,8 @@ const onSourcesSaved = (confirmed: {
       pick(d.capabilities?.audioSourceObjects, confirmed.audio) ??
       d.activeSources?.audio,
   };
+  // It just accepted this choice; what it said about the old one is over.
+  d.sourceReadiness = undefined;
   // A new layout replaces the stored one; moving the camera off 'pip' turns
   // the layout off. A save that left the camera alone (microphone only)
   // keeps the layout the device already has.
@@ -179,10 +189,7 @@ const onSourcesSaved = (confirmed: {
 // camera at, nothing to rename.
 const isManageable = (d: BroadcastDevice) =>
   d.status !== 'revoked' && d.status !== 'decommissioned';
-// What the device is set to record from, for its row. The appliance's own
-// names end with a colon ("Razer Kiyo Pro (usb-…):"); that is not shown.
-const sourceName = (src: CaptureSource | null | undefined) =>
-  (src?.name || src?.identifier || '').replace(/:\s*$/, '');
+// What the device is set to record from, for its row.
 const sourcesSummary = (d: BroadcastDevice) => {
   if (!isManageable(d)) return '';
   const byId = (id: string | null | undefined) =>
@@ -193,17 +200,65 @@ const sourcesSummary = (d: BroadcastDevice) => {
   const video =
     d.pipConfig?.configured && main && inset
       ? t('settings.broadcastBox.sources.rowPip', {
-          main: sourceName(byId(main)),
-          inset: sourceName(byId(inset)),
+          main: cleanSourceName(byId(main)),
+          inset: cleanSourceName(byId(inset)),
         })
-      : sourceName(d.activeSources?.video);
-  return [video, sourceName(d.activeSources?.audio)]
+      : cleanSourceName(d.activeSources?.video);
+  return [video, cleanSourceName(d.activeSources?.audio)]
     .filter(Boolean)
     .join(' · ');
 };
 const openSources = (d: BroadcastDevice) => {
   sourcesDeviceId.value = d.id;
   sourcesOpen.value = true;
+};
+
+// --- Is the chosen camera and microphone connected? ---
+// Only this is taken from the answer: right after a save the server still has
+// the sources of the last report (see onSourcesSaved).
+const refreshReadiness = async () => {
+  if (!canViewDevices.value) return;
+  const fresh = await bb
+    .listDevices({ suppressErrorToast: true })
+    .catch(() => []);
+  for (const f of fresh) {
+    const d = devices.value.find((x) => x.id === f.id);
+    if (d) d.sourceReadiness = f.sourceReadiness;
+  }
+};
+// While a warning is on screen, or a meeting is about to start, plugging the
+// device in must show without a click on Refresh.
+let readinessTimer: ReturnType<typeof setInterval> | undefined;
+onMounted(() => {
+  readinessTimer = setInterval(() => {
+    if (
+      startOpen.value ||
+      devices.value.some((d) => d.sourceReadiness?.ready === false)
+    ) {
+      void refreshReadiness();
+    }
+  }, 10_000);
+});
+onUnmounted(() => clearInterval(readinessTimer));
+
+// --- Picture settings of a device's cameras ---
+const pictureOpen = ref(false);
+const pictureDeviceId = ref<string | undefined>(undefined);
+const pictureDevice = computed(
+  () => devices.value.find((d) => d.id === pictureDeviceId.value) ?? null
+);
+const pictureDeviceRecording = computed(() =>
+  sessions.value.some(
+    (s) => s.deviceId === pictureDeviceId.value && s.status === 'recording'
+  )
+);
+const canSetPicture = (d: BroadcastDevice) =>
+  isManageable(d) &&
+  live.value[d.id]?.connected === true &&
+  realCameras(d).length > 0;
+const openPicture = (d: BroadcastDevice) => {
+  pictureDeviceId.value = d.id;
+  pictureOpen.value = true;
 };
 
 // --- Room screen (the appliance's HDMI output) ---
@@ -353,17 +408,37 @@ const busySession = computed(() =>
   )
 );
 
+const startDevice = computed(() =>
+  devices.value.find((d) => d.id === startDeviceId.value)
+);
+// Why the last try was refused: a camera or microphone, or something else.
+const refusal = ref<SourceMissing | null>(null);
+const startError = ref('');
+const clearRefusal = () => {
+  refusal.value = null;
+  startError.value = '';
+};
+watch(startDeviceId, clearRefusal);
+const changeStartSources = () => {
+  if (!startDevice.value) return;
+  startOpen.value = false;
+  openSources(startDevice.value);
+};
+
 const openStart = async () => {
   startDeviceId.value = devices.value[0]?.id;
   startTitle.value = '';
   startTarget.value = 'new';
+  clearRefusal();
   startOpen.value = true;
+  void refreshReadiness();
   sessionDrafts.value = await bb.listRecordableSessionDrafts();
 };
 
-const submitStart = async () => {
-  if (!startDeviceId.value || busySession.value) return;
+const submitStart = async (sourceOverride?: SourceOverride) => {
+  if (!startDeviceId.value || busySession.value || startBusy.value) return;
   startBusy.value = true;
+  startError.value = '';
   try {
     let civicpressSessionId: string;
     if (startTarget.value !== 'new') {
@@ -372,11 +447,13 @@ const submitStart = async () => {
       await bb.startSessionOnRecord({
         deviceId: startDeviceId.value,
         civicpressSessionId,
+        sourceOverride,
       });
     } else {
       ({ civicpressSessionId } = await bb.quickStartSession({
         deviceId: startDeviceId.value,
         title: startTitle.value.trim() || undefined,
+        sourceOverride,
       }));
     }
     toast.add({
@@ -388,7 +465,14 @@ const submitStart = async () => {
     // The meeting is run from the session record's own page (live controls).
     await navigateTo(sessionRecordPath(civicpressSessionId));
   } catch (err: unknown) {
+    // The dialog stays open and says why.
     console.error('Start session failed:', err);
+    refusal.value = sourceMissingOf(err);
+    if (!refusal.value) {
+      startError.value =
+        (err as { message?: string })?.message ||
+        t('settings.broadcastBox.notStarted');
+    }
   } finally {
     startBusy.value = false;
   }
@@ -762,6 +846,13 @@ onMounted(refresh);
                     }}
                   </span>
                 </div>
+                <MissingSources
+                  v-if="isManageable(d)"
+                  class="mt-2"
+                  :device="d"
+                  :can-change="canManageDevices"
+                  @change="openSources(d)"
+                />
                 <div
                   v-if="screenBadges(d).length > 0"
                   class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs"
@@ -803,6 +894,17 @@ onMounted(refresh);
                   @click="openSources(d)"
                 >
                   {{ t('settings.broadcastBox.sources.button') }}
+                </UButton>
+                <UButton
+                  v-if="canManageDevices && canSetPicture(d)"
+                  size="xs"
+                  color="neutral"
+                  variant="soft"
+                  icon="i-lucide-sliders-horizontal"
+                  data-testid="open-picture"
+                  @click="openPicture(d)"
+                >
+                  {{ t('settings.broadcastBox.picture.title') }}
                 </UButton>
                 <UButton
                   v-if="canManageDevices && hasScreen(d)"
@@ -1258,6 +1360,12 @@ onMounted(refresh);
         @saved="onSourcesSaved"
       />
 
+      <PictureSettingsDialog
+        v-model:open="pictureOpen"
+        :device="pictureDevice"
+        :recording="pictureDeviceRecording"
+      />
+
       <RoomScreenDialog
         v-model:open="screenOpen"
         :device="screenDevice"
@@ -1319,6 +1427,7 @@ onMounted(refresh);
               <USelectMenu
                 v-model="startDeviceId"
                 :items="deviceOptions"
+                :disabled="startBusy"
                 value-key="value"
                 :placeholder="t('settings.broadcastBox.selectDevice')"
               />
@@ -1359,6 +1468,26 @@ onMounted(refresh);
                 </NuxtLink>
               </template>
             </UAlert>
+            <MissingSources
+              v-if="!refusal"
+              :device="startDevice"
+              :can-change="canManageDevices"
+              @change="changeStartSources"
+            />
+            <StartRefused
+              v-if="refusal"
+              :refusal="refusal"
+              :device="startDevice"
+              :busy="startBusy"
+              @start="submitStart"
+            />
+            <UAlert
+              v-if="startError"
+              :title="startError"
+              color="error"
+              variant="subtle"
+              data-testid="start-error"
+            />
             <div class="flex justify-end gap-2">
               <UButton
                 color="neutral"
@@ -1372,9 +1501,13 @@ onMounted(refresh);
                 :loading="startBusy"
                 :disabled="!startDeviceId || !!busySession"
                 data-testid="start-submit"
-                @click="submitStart"
+                @click="submitStart()"
               >
-                {{ t('settings.broadcastBox.start') }}
+                {{
+                  refusal
+                    ? t('settings.broadcastBox.startRefused.retry')
+                    : t('settings.broadcastBox.start')
+                }}
               </UButton>
             </div>
           </div>

@@ -57,6 +57,120 @@ export interface BroadcastDevice {
     video?: CaptureSource | null;
     audio?: CaptureSource | null;
   };
+  /**
+   * Whether the camera and microphone chosen for it are connected. Absent
+   * when that is not known: it is offline, or too old to say.
+   */
+  sourceReadiness?: {
+    ready: boolean;
+    checkedAt: string;
+    missing: MissingSource[];
+  };
+}
+
+/** A chosen camera or microphone that is not connected. */
+export interface MissingSource {
+  kind: 'video' | 'audio';
+  /** Which camera of a picture-in-picture layout. */
+  role?: 'main' | 'pip' | null;
+  configured: string;
+}
+
+/** Why a start was refused, and what is connected instead. */
+export interface SourceMissing {
+  missing: MissingSource[];
+  available: { video: CaptureSource[]; audio: CaptureSource[] };
+}
+
+/** Another camera or microphone, for one recording only. */
+export interface SourceOverride {
+  video?: string;
+  audio?: string;
+}
+
+/** The error code of a failed `$civicApi` call, when the server gave one. */
+export function apiErrorCode(err: unknown): string | undefined {
+  return (err as { data?: { error?: { code?: string } } } | null)?.data?.error
+    ?.code;
+}
+
+/** The refusal of a start because a chosen source is missing, else null. */
+export function sourceMissingOf(err: unknown): SourceMissing | null {
+  if (apiErrorCode(err) !== 'ERR_SOURCE_MISSING') return null;
+  const details = (
+    err as { data: { error: { details?: Partial<SourceMissing> } } }
+  ).data.error.details;
+  if (!details?.missing?.length) return null;
+  return {
+    missing: details.missing,
+    available: {
+      video: details.available?.video ?? [],
+      audio: details.available?.audio ?? [],
+    },
+  };
+}
+
+/** The appliance's own names end with a colon ("Webcam (usb-…):"). */
+export const cleanSourceName = (src: CaptureSource | null | undefined) =>
+  (src?.name || src?.identifier || '').replace(/:\s*$/, '');
+
+/** The name of a source, also of one that is no longer connected. */
+export function sourceNameOf(
+  device: BroadcastDevice | null | undefined,
+  kind: 'video' | 'audio',
+  identifier: string
+): string {
+  const layout = [device?.pipConfig?.mainSource, device?.pipConfig?.pipSource];
+  const known = [
+    ...((kind === 'video'
+      ? device?.capabilities?.videoSourceObjects
+      : device?.capabilities?.audioSourceObjects) ?? []),
+    device?.activeSources?.[kind],
+    ...(kind === 'video' ? layout : []),
+  ];
+  return cleanSourceName(
+    known.find(
+      (s): s is CaptureSource =>
+        !!s && typeof s === 'object' && s.identifier === identifier && !!s.name
+    ) ?? { identifier }
+  );
+}
+
+/** The connected cameras themselves, without composed sources, each once. */
+export function realCameras(
+  device: BroadcastDevice | null | undefined
+): CaptureSource[] {
+  const list = device?.capabilities?.videoSourceObjects ?? [];
+  return list.filter(
+    (s, i) =>
+      s.available !== false &&
+      s.identifier !== 'pip' &&
+      s.type !== 'virtual' &&
+      list.findIndex((x) => x.identifier === s.identifier) === i
+  );
+}
+
+/** One picture setting of a camera, as the camera reports it. */
+export interface CameraControl {
+  name: string;
+  type: 'int' | 'bool' | 'menu';
+  min: number;
+  max: number;
+  step: number;
+  default: number;
+  value: number;
+  /** Decided by the camera now, because an automatic setting is on. */
+  inactive: boolean;
+  options?: Array<{ value: number; label: string }>;
+}
+
+export interface CameraControls {
+  camera: string;
+  name: string;
+  connected: boolean;
+  /** Put back at every connect; null when nothing is saved. */
+  saved: Record<string, number> | null;
+  controls: CameraControl[];
 }
 
 /** The identifier of one camera of a stored picture-in-picture layout. */
@@ -308,9 +422,13 @@ export function isRecordable(record: RecordableCandidate): boolean {
 export function useBroadcastBox() {
   const { $civicApi } = useNuxtApp();
   const base = '/api/v1/broadcast-box';
+  // For a caller that explains a refusal itself: no generic toast.
+  const quiet = { suppressErrorToast: true } as const;
 
-  async function listDevices(): Promise<BroadcastDevice[]> {
-    const res = (await $civicApi(`${base}/devices`)) as {
+  async function listDevices(
+    options: { suppressErrorToast?: boolean } = {}
+  ): Promise<BroadcastDevice[]> {
+    const res = (await $civicApi(`${base}/devices`, options)) as {
       success: boolean;
       devices?: BroadcastDevice[];
     };
@@ -346,14 +464,17 @@ export function useBroadcastBox() {
     return res.sessions ?? [];
   }
 
+  /** The caller shows a refusal (see `sourceMissingOf`): no generic toast. */
   async function quickStartSession(body: {
     deviceId: string;
     title?: string;
     meetingId?: string;
+    sourceOverride?: SourceOverride;
   }): Promise<{ session: BroadcastSession; civicpressSessionId: string }> {
     const res = (await $civicApi(`${base}/sessions/quick-start`, {
       method: 'POST',
       body,
+      ...quiet,
     })) as {
       success: boolean;
       session: BroadcastSession;
@@ -368,15 +489,18 @@ export function useBroadcastBox() {
   /**
    * Start recording into a session record that already exists — published,
    * or a draft (the agenda written before the meeting). The server refuses a
-   * record that already has a recording or is being recorded.
+   * record that already has a recording or is being recorded. The caller
+   * shows a refusal: no generic toast.
    */
   async function startSessionOnRecord(body: {
     deviceId: string;
     civicpressSessionId: string;
+    sourceOverride?: SourceOverride;
   }): Promise<BroadcastSession> {
     const res = (await $civicApi(`${base}/sessions`, {
       method: 'POST',
       body,
+      ...quiet,
     })) as { success: boolean; session: BroadcastSession };
     return res.session;
   }
@@ -522,6 +646,32 @@ export function useBroadcastBox() {
   }
 
   /**
+   * Read, change or reset the picture settings of one camera. `set` without
+   * `save` is a try-out. Always resolves with the settings as they then are;
+   * rejects with the appliance's reason. The caller shows it.
+   */
+  async function cameraControls(
+    deviceId: string,
+    verb: 'get' | 'set' | 'reset',
+    payload: {
+      camera: string;
+      controls?: Record<string, number>;
+      save?: boolean;
+    }
+  ): Promise<CameraControls> {
+    const res = (await $civicApi(`${base}/devices/${deviceId}/command`, {
+      method: 'POST',
+      body: { action: `camera.controls.${verb}`, payload },
+      ...quiet,
+    })) as { ack?: { payload?: CameraControls } };
+    const answer = res.ack?.payload;
+    if (!Array.isArray(answer?.controls)) {
+      throw new Error('The device sent no picture settings');
+    }
+    return answer;
+  }
+
+  /**
    * Redaction status lives on the CivicPress `session` record at
    * metadata.capture.redaction_status (pending | awaiting_visibility |
    * complete). Undefined = no capture yet. Swallows errors so a missing record
@@ -640,8 +790,6 @@ export function useBroadcastBox() {
   }
 
   // -- Room screen -----------------------------------------------------------
-  // The dialog explains a refusal itself, so these skip the generic toast.
-  const quiet = { suppressErrorToast: true } as const;
   /** The town default (no id) or one appliance. */
   const displayPath = (deviceId?: string) =>
     deviceId
@@ -719,6 +867,7 @@ export function useBroadcastBox() {
     enrollDevice,
     setDeviceSources,
     setDevicePip,
+    cameraControls,
     updateDevice,
     getDeviceLiveState,
     listSessions,

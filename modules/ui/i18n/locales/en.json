@@ -1077,6 +1077,79 @@
           }
         }
       },
+      "notStarted": "The recording did not start.",
+      "missingSources": {
+        "title": "A chosen camera or microphone is not connected",
+        "camera": "Camera: {name}",
+        "inset": "Inset camera: {name}",
+        "microphone": "Microphone: {name}",
+        "change": "Choose camera and microphone"
+      },
+      "startRefused": {
+        "title": "The recording did not start",
+        "videoMissing": "The chosen camera is not connected: {name}",
+        "audioMissing": "The chosen microphone is not connected: {name}",
+        "videoNone": "No other camera is connected.",
+        "audioNone": "No other microphone is connected.",
+        "videoInstead": "Record with this camera instead",
+        "audioInstead": "Record with this microphone instead",
+        "once": "This is for this meeting only. The saved choice does not change.",
+        "connect": "Check the cable, then try again.",
+        "start": "Start with this choice",
+        "retry": "Try again"
+      },
+      "picture": {
+        "title": "Picture settings",
+        "helpSaved": "Changes show on the camera at once. This camera has saved settings: the device puts them back each time the camera connects.",
+        "helpNotSaved": "Changes show on the camera at once. Save them so the device puts them back each time the camera connects.",
+        "recordingWarning": "This device is recording. Changes show in the recording immediately.",
+        "none": "This camera has no picture settings that can be changed here.",
+        "reset": "Reset to camera defaults",
+        "saved": "The picture settings are saved for this camera.",
+        "resetDone": "The camera uses its own default settings again.",
+        "failed": "The picture settings could not be changed.",
+        "notPutBack": "The previous picture settings could not be put back. Open the picture settings to check them.",
+        "tooOld": "The software on this device is too old for picture settings. Update the device first.",
+        "cameraNotConnected": "This camera is not connected.",
+        "deviceNotConnected": "This device is offline.",
+        "noAnswer": "The device did not answer in time. Try again.",
+        "refused": "The camera does not accept this value.",
+        "controls": {
+          "brightness": "Brightness",
+          "contrast": "Contrast",
+          "saturation": "Saturation",
+          "hue": "Hue",
+          "sharpness": "Sharpness",
+          "gain": "Gain",
+          "gamma": "Gamma",
+          "backlight_compensation": "Backlight compensation",
+          "power_line_frequency": "Flicker reduction",
+          "white_balance_automatic": "Automatic white balance",
+          "white_balance_temperature": "White balance temperature",
+          "auto_exposure": "Exposure",
+          "exposure_time_absolute": "Exposure time",
+          "exposure_dynamic_framerate": "Lower frame rate in low light",
+          "focus_automatic_continuous": "Automatic focus",
+          "focus_absolute": "Focus",
+          "zoom_absolute": "Zoom",
+          "pan_absolute": "Pan (left and right)",
+          "tilt_absolute": "Tilt (up and down)"
+        },
+        "options": {
+          "auto_exposure": {
+            "0": "Automatic",
+            "1": "Manual",
+            "2": "Shutter priority",
+            "3": "Automatic"
+          },
+          "power_line_frequency": {
+            "0": "Off",
+            "1": "50 Hz",
+            "2": "60 Hz",
+            "3": "Automatic"
+          }
+        }
+      },
       "device": "Device",
       "selectDevice": "Select a device",
       "sessionTitle": "Session title",
