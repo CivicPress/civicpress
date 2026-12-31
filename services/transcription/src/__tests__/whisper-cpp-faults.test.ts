@@ -158,7 +158,7 @@ describe('CoreRecordsGateway reads a local recording in place (P1-C)', () => {
   const records = {
     listRecords: async () => ({ records: [] }),
     getRecord: async () => null,
-    updateRecord: async () => ({}),
+    mergeCapture: async () => ({}),
   };
 
   it('uses provider_path directly: no copy, no temp dir', async () => {

@@ -71,11 +71,24 @@ export interface RecordStore {
     offset?: number;
   }): Promise<{ records: ScannedRecordRow[] }>;
   getRecord(id: string): Promise<CoreRecord | null>;
-  updateRecord(
+  /**
+   * RecordManager.mergeCapture: one record update under the lock every writer
+   * of the capture block takes. Null when the precondition declined.
+   */
+  mergeCapture(
     id: string,
-    request: { metadata?: Record<string, unknown> },
-    user: CoreUser
-  ): Promise<unknown>;
+    partialCapture: Record<string, unknown>,
+    user: CoreUser,
+    options: {
+      precondition?: (
+        capture: Record<string, unknown>,
+        record: CoreRecord
+      ) => boolean;
+      patchMetadata?: (
+        metadata: Record<string, unknown>
+      ) => Record<string, unknown>;
+    }
+  ): Promise<Record<string, unknown> | null>;
 }
 
 /**
@@ -125,6 +138,8 @@ export interface BlobStore {
     description?: string;
     uploaded_by?: string;
   }): Promise<{ success: boolean; file?: { id: string }; error?: string }>;
+  /** Removes an artifact whose write-back was declined. */
+  deleteFile?(id: string, deletedBy?: string): Promise<unknown>;
 }
 
 /** The service AuthUser shape (matches SessionController's system actor). */
@@ -415,7 +430,10 @@ export class CoreRecordsGateway implements RecordsGateway {
   /**
    * Atomic write-back: set `transcript_status` (the idempotency latch) and the
    * structured transcript under `media.transcript_data`, merged with any
-   * existing `media` so other media fields are preserved.
+   * existing `media` so other media fields are preserved. The decision to
+   * write (`allow`) and the write share the capture lock, so a manifest that
+   * declares a closed part is either seen here or finds the transcript to
+   * take offline. The artifact is stored before, outside the lock.
    */
   async writeTranscript(
     id: string,
@@ -423,45 +441,70 @@ export class CoreRecordsGateway implements RecordsGateway {
       transcript: TranscriptResult;
       status: 'automated';
       topics?: DraftTopic[];
+      allow?: (current: SessionForTranscription) => boolean;
     }
-  ): Promise<void> {
-    const record = await this.opts.records.getRecord(id);
-    const existingMedia =
-      (field<Record<string, unknown>>(record ?? { id }, 'media') as
-        | Record<string, unknown>
-        | undefined) ?? {};
-
-    const media: Record<string, unknown> = {
-      ...existingMedia,
-      transcript_data: payload.transcript,
-    };
-
+  ): Promise<boolean> {
     // Best-effort: render + store the WebVTT artifact and point
     // `media.transcript` (string-typed) at it. A storage gap never blocks the
     // write-back — `transcript_data` still lands.
-    const artifactPath = await this.storeTranscriptArtifact(
+    const artifactId = await this.storeTranscriptArtifact(
       id,
       payload.transcript
     );
-    if (artifactPath) media.transcript = artifactPath;
 
-    const metadata: Record<string, unknown> = {
-      transcript_status: payload.status,
-      media,
-    };
-    // Draft structured minutes (bb-002): write the derived topics + flag the
-    // minutes as a draft for clerk review. Empty/absent topics leave them untouched.
-    if (payload.topics && payload.topics.length > 0) {
-      metadata.topics = payload.topics;
-      metadata.minutes_status = 'draft';
+    let current: CoreRecord = { id };
+    const written = await this.opts.records.mergeCapture(id, {}, this.user, {
+      precondition: (_capture, record) => {
+        current = record;
+        return payload.allow?.(toSession(record)) ?? true;
+      },
+      patchMetadata: () => {
+        const metadata: Record<string, unknown> = {
+          transcript_status: payload.status,
+          media: {
+            ...field<Record<string, unknown>>(current, 'media'),
+            transcript_data: payload.transcript,
+            ...(artifactId
+              ? { transcript: `/api/v1/storage/files/${artifactId}` }
+              : {}),
+          },
+        };
+        // Draft structured minutes (bb-002): write the derived topics + flag
+        // the minutes as a draft for clerk review. Empty/absent topics leave
+        // them untouched, and minutes a clerk has adopted are never replaced
+        // (a transcript can be made again after that).
+        const minutes = field<unknown>(current, 'minutes_status');
+        if (payload.topics?.length && (!minutes || minutes === 'draft')) {
+          metadata.topics = payload.topics;
+          metadata.minutes_status = 'draft';
+        }
+        return metadata;
+      },
+    });
+    if (written) return true;
+    if (artifactId) await this.removeArtifact(id, artifactId);
+    return false;
+  }
+
+  /** Delete an artifact no record refers to. Never throws. */
+  private async removeArtifact(id: string, fileId: string): Promise<void> {
+    try {
+      await this.opts.storage.deleteFile?.(fileId, this.user.username);
+    } catch (error) {
+      this.opts.logger?.warn(
+        'unused transcript artifact could not be deleted from storage',
+        {
+          id,
+          fileId,
+          error: error instanceof Error ? error.message : String(error),
+        }
+      );
     }
-
-    await this.opts.records.updateRecord(id, { metadata }, this.user);
   }
 
   /**
    * Render the transcript to WebVTT, store it via the storage service, and
-   * return its `/api/v1/storage/files/<uuid>` path — or null if storage can't
+   * return its file id — or null if storage can't
    * take it (no uploadFile, upload failure, or a render/store error). Never
    * throws: the transcript_data write must still proceed.
    */
@@ -493,7 +536,7 @@ export class CoreRecordsGateway implements RecordsGateway {
         uploaded_by: this.user.username,
       });
       if (res.success && res.file) {
-        return `/api/v1/storage/files/${res.file.id}`;
+        return res.file.id;
       }
       this.opts.logger?.warn(
         'transcript artifact upload failed — wrote transcript_data only',

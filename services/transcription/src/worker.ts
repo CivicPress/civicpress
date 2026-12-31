@@ -345,27 +345,32 @@ export class TranscriptionWorker {
       }
     }
 
-    try {
-      // Re-read-before-write idempotency guard (§10.4): if the session gained a
-      // transcript_status while we were transcribing (another worker, a retry),
-      // don't overwrite it.
-      const current = await records.getSession(session.id);
-      if (!current || current.transcript_status) {
+    // Re-read-before-write guard (§10.4): if the session gained a
+    // transcript_status while we were transcribing (another worker, a retry),
+    // don't overwrite it; if its public parts changed, start again. Asked here
+    // to save work, and again by the gateway together with the write itself.
+    let present = false;
+    const allow = (current: SessionForTranscription | null): boolean => {
+      present = !current || !!current.transcript_status;
+      return !present && this.stillAllowed(current!, fingerprint, language);
+    };
+    const declined = async (): Promise<Outcome> => {
+      await checkpoints?.clear(session.id);
+      if (present) {
         logger.info('transcript already present — skipping write', {
           id: session.id,
         });
-        await checkpoints?.clear(session.id);
         await lease?.succeed();
         return 'skipped';
       }
-      if (!this.stillAllowed(current, fingerprint, language)) {
-        logger.warn('public parts changed during transcription — discarded', {
-          id: session.id,
-        });
-        await checkpoints?.clear(session.id);
-        await lease?.defer(0, 'the public parts changed; made again');
-        return 'waiting';
-      }
+      logger.warn('public parts changed during transcription — discarded', {
+        id: session.id,
+      });
+      await lease?.defer(0, 'the public parts changed; made again');
+      return 'waiting';
+    };
+    try {
+      if (!allow(await records.getSession(session.id))) return await declined();
 
       // Draft structured minutes (bb-002): align the transcript to the meeting's
       // agenda → draft topics[]. Best-effort — no agenda (or no getAgenda support)
@@ -381,11 +386,13 @@ export class TranscriptionWorker {
         });
       }
 
-      await records.writeTranscript(session.id, {
+      const written = await records.writeTranscript(session.id, {
         transcript,
         status: 'automated',
         topics,
+        allow,
       });
+      if (!written) return await declined();
       logger.info('transcript written', {
         id: session.id,
         language: transcript.language,

@@ -158,6 +158,7 @@ function transcriptionGateway(
     writeTranscript: async (id, payload) => {
       const r = records.byId.get(id)!;
       r.metadata.transcript_status = payload.status;
+      return true;
     },
   };
 }

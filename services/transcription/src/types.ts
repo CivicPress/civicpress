@@ -210,11 +210,15 @@ export interface RecordsGateway {
    */
   getAgenda?(session: SessionForTranscription): Promise<AgendaItem[]>;
   /**
-   * Atomic write-back: `transcript_status` (the idempotency latch) + the
+   * Atomic write-back, serialized with every other writer of the recording's
+   * public parts: `payload.allow` is asked about the session as it is at that
+   * moment. When it declines, nothing is written and the answer is false.
+   * Writes `transcript_status` (the idempotency latch) + the
    * structured transcript + optional draft `topics[]` in one records-API update.
    * NB core `media.transcript` is string-typed (a path/URL), so the adapter writes
    * the structured result to `media.transcript_data` — see the CoreRecordsGateway
-   * + design §10.5. When `topics` are present, `minutes_status: draft` is set too.
+   * + design §10.5. When `topics` are present, `minutes_status: draft` is set
+   * too, unless a clerk has adopted the minutes: those are left as they are.
    */
   writeTranscript(
     id: string,
@@ -222,8 +226,9 @@ export interface RecordsGateway {
       transcript: TranscriptResult;
       status: 'automated';
       topics?: DraftTopic[];
+      allow?: (current: SessionForTranscription) => boolean;
     }
-  ): Promise<void>;
+  ): Promise<boolean>;
 }
 
 export interface Logger {

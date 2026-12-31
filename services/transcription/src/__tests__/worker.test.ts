@@ -41,10 +41,11 @@ class FakeGateway implements RecordsGateway {
   async writeTranscript(
     id: string,
     payload: { transcript: TranscriptResult; status: 'automated' }
-  ): Promise<void> {
+  ): Promise<boolean> {
     this.writes.push({ id, status: payload.status, transcript: payload.transcript });
     const s = this.sessions.find((x) => x.id === id);
     if (s) s.transcript_status = payload.status; // the latch
+    return true;
   }
 }
 

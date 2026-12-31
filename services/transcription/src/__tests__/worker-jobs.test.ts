@@ -55,6 +55,7 @@ class Gateway implements RecordsGateway {
     }
     this.writes++;
     this.sessions.find((s) => s.id === id)!.transcript_status = p.status;
+    return true;
   }
 }
 

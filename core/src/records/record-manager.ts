@@ -669,8 +669,9 @@ export class RecordManager {
    *
    * @param partialCapture  Only these keys are overlaid onto the existing capture.
    * @param options.precondition  Evaluated INSIDE the lock against the current
-   *        capture; returning false skips the write (returns null). Use for
-   *        idempotency latches ("don't overwrite a completed redaction").
+   *        capture (and the record holding it); returning false skips the
+   *        write (returns null). Use for idempotency latches ("don't overwrite
+   *        a completed redaction").
    * @param options.appendAttachedFile  Appended to `attached_files` (if not
    *        already present by id) in the SAME atomic update.
    * @param options.removeAttachedFileIds  Evaluated INSIDE the lock against
@@ -689,7 +690,10 @@ export class RecordManager {
     partialCapture: Record<string, unknown>,
     user: AuthUser,
     options: {
-      precondition?: (existingCapture: Record<string, unknown>) => boolean;
+      precondition?: (
+        existingCapture: Record<string, unknown>,
+        record: RecordData
+      ) => boolean;
       appendAttachedFile?: { id: string } & Record<string, unknown>;
       removeAttachedFileIds?: (
         existingCapture: Record<string, unknown>
@@ -722,7 +726,10 @@ export class RecordManager {
     partialCapture: Record<string, unknown>,
     user: AuthUser,
     options: {
-      precondition?: (existingCapture: Record<string, unknown>) => boolean;
+      precondition?: (
+        existingCapture: Record<string, unknown>,
+        record: RecordData
+      ) => boolean;
       appendAttachedFile?: { id: string } & Record<string, unknown>;
       removeAttachedFileIds?: (
         existingCapture: Record<string, unknown>
@@ -744,7 +751,7 @@ export class RecordManager {
         | undefined) ??
       {};
 
-    if (options.precondition && !options.precondition(existing)) {
+    if (options.precondition && !options.precondition(existing, record)) {
       return null;
     }
 
