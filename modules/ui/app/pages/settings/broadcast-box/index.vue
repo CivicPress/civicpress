@@ -410,6 +410,10 @@ const changeStartSources = () => {
 };
 
 const openStart = async () => {
+  // A refused start made a draft; the dialog was then closed (to plug a
+  // cable back in) without a start. Reopened, it offers that draft instead
+  // of making a second record of the same meeting.
+  const leftover = refusedDraft.value;
   startDeviceId.value = devices.value[0]?.id;
   startTitle.value = '';
   startTarget.value = 'new';
@@ -418,6 +422,9 @@ const openStart = async () => {
   startOpen.value = true;
   if (canViewDevices.value) void refreshReadiness();
   sessionDrafts.value = await bb.listRecordableSessionDrafts();
+  if (leftover && sessionDrafts.value.some((d) => d.id === leftover)) {
+    startTarget.value = leftover;
+  }
 };
 
 // The draft a refused quick-start already made: the next try goes into it.
@@ -452,6 +459,7 @@ const submitStart = async (sourceOverride?: SourceOverride) => {
       color: 'primary',
     });
     startOpen.value = false;
+    refusedDraft.value = undefined; // used: the next meeting gets its own
     // The meeting is run from the session record's own page (live controls).
     await navigateTo(sessionRecordPath(civicpressSessionId));
   } catch (err: unknown) {

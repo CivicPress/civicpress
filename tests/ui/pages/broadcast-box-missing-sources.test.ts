@@ -303,6 +303,38 @@ describe('a start refused for a missing source', () => {
     expect(starts()[3]![0]).toBe(`${BASE}/sessions/quick-start`);
   });
 
+  it('closed after a refusal and opened again, offers the draft the refusal made', async () => {
+    const refused = refusal([missingCamera], [cams[1]]);
+    (refused.data.error as any).civicpressSessionId = 'rec-9';
+    refusals = [refused];
+    const drafts = [
+      {
+        id: 'rec-9',
+        type: 'session',
+        title: 'Council 12 Jan',
+        status: 'draft',
+      },
+    ];
+    const base = civicApiMock.getMockImplementation()!;
+    civicApiMock.mockImplementation(async (url: string, opts?: any) =>
+      url === '/api/v1/records/drafts' ? { data: { drafts } } : base(url, opts)
+    );
+    const w = await mountPage();
+    await openStart(w);
+    await submit(w);
+    // The clerk closes the dialog, plugs the camera back in, opens it again.
+    await openStart(w);
+    expect(
+      (w.find(id('start-target')).element as HTMLSelectElement).value
+    ).toBe('rec-9');
+    await submit(w);
+    expect(starts().map((c) => c[0])).toEqual([
+      `${BASE}/sessions/quick-start`,
+      `${BASE}/sessions`,
+    ]);
+    expect(starts()[1]![1].body.civicpressSessionId).toBe('rec-9');
+  });
+
   it('asks once for a camera when both cameras of a layout are missing, and for a microphone', async () => {
     refusals = [
       refusal(
