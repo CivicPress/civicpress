@@ -676,6 +676,10 @@ export class RecordManager {
    * @param options.removeAttachedFileIds  Evaluated INSIDE the lock against
    *        the current capture: attachments with these ids are removed in the
    *        SAME update (a superseded public recording variant).
+   * @param options.patchMetadata  Evaluated INSIDE the lock, after the
+   *        precondition: other metadata keys to write in the SAME update
+   *        (`undefined` removes the key). Lets a recording and its transcript
+   *        be taken offline together. `capture` in it is ignored.
    * @returns the merged capture that was written, or null when the
    *          precondition declined the write.
    * @throws when the record does not exist or the lock cannot be acquired.
@@ -690,6 +694,9 @@ export class RecordManager {
       removeAttachedFileIds?: (
         existingCapture: Record<string, unknown>
       ) => string[];
+      patchMetadata?: (
+        metadata: Record<string, unknown>
+      ) => Record<string, unknown>;
     } = {}
   ): Promise<Record<string, unknown> | null> {
     const { ResourceLockManager } = await import('../saga/resource-lock.js');
@@ -720,6 +727,9 @@ export class RecordManager {
       removeAttachedFileIds?: (
         existingCapture: Record<string, unknown>
       ) => string[];
+      patchMetadata?: (
+        metadata: Record<string, unknown>
+      ) => Record<string, unknown>;
     }
   ): Promise<Record<string, unknown> | null> {
     const record = await this.getRecord(id);
@@ -740,7 +750,10 @@ export class RecordManager {
 
     const merged = { ...existing, ...partialCapture };
     const request: UpdateRecordRequest = {
-      metadata: { capture: merged },
+      metadata: {
+        ...options.patchMetadata?.({ ...(record.metadata ?? {}) }),
+        capture: merged,
+      },
     };
     const removeIds = new Set(
       (options.removeAttachedFileIds?.(existing) ?? []).filter(

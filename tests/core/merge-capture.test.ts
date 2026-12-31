@@ -263,4 +263,58 @@ describe('RecordManager.mergeCapture (real CivicPress)', () => {
       recordManager.mergeCapture('does-not-exist', { a: 1 }, SYSTEM_USER)
     ).rejects.toThrow(/Record not found/);
   });
+
+  it('patchMetadata changes and removes other fields in the same update', async () => {
+    const id = await seedSession({ device: 'bb-001', public_file: 'p-1' });
+    await recordManager.updateRecord(
+      id,
+      {
+        metadata: {
+          transcript_status: 'automated',
+          media: { transcript: '/api/v1/storage/files/t-1' },
+        },
+      },
+      SYSTEM_USER
+    );
+    const seen: any[] = [];
+    await recordManager.mergeCapture(id, { public_file: null }, SYSTEM_USER, {
+      patchMetadata: (m: any) => {
+        seen.push(m);
+        return {
+          transcript_status: undefined,
+          media: undefined,
+          capture: { ignored: true },
+        };
+      },
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0].capture.public_file).toBe('p-1');
+    expect(seen[0].transcript_status).toBe('automated');
+
+    const rec = await recordManager.getRecord(id);
+    expect(rec.metadata?.transcript_status).toBeUndefined();
+    expect(rec.metadata?.media?.transcript).toBeUndefined();
+    expect(await readCapture(id)).toEqual({
+      device: 'bb-001',
+      public_file: null,
+    });
+    const file = await fs.readFile(
+      path.join(testDir, 'data', rec.path).replace('/data/', '/'),
+      'utf8'
+    );
+    expect(file).not.toContain('transcript');
+    // The database row says the same as the file.
+    const { records } = await recordManager.listRecords({ type: 'session' });
+    expect(String(records[0].metadata)).not.toContain('transcript');
+  });
+
+  it('patchMetadata is not asked when the precondition declines', async () => {
+    const id = await seedSession({ device: 'bb-001' });
+    const patchMetadata = vi.fn(() => ({ media: undefined }));
+    await recordManager.mergeCapture(id, { a: 1 }, SYSTEM_USER, {
+      precondition: () => false,
+      patchMetadata,
+    });
+    expect(patchMetadata).not.toHaveBeenCalled();
+  });
 });
