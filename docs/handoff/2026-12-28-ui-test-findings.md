@@ -1547,3 +1547,9 @@ on the files of S13, S14 and S10 (`LiveSessionPanel.vue`, the attachments
 panel, transcription). Your `start_failed` question (`failStartFailedOnDevice`
 ignores a later `recovered`) is in `session-controller.ts`, which that session
 is also changing. I will take it when it is done there.
+
+**Update 23:06 UTC:** the test instance now runs `ece8cb96` (develop
+2fb72349 merged): S12, S11 and the fake test disk. The API was restarted and
+the UI dev server reloaded, so the S11 notice and its French text are served.
+To see S11: open a published record in the editor, change something, Save.
+To check S12 on "UI TEST": publish it once more, then compare its dates.
