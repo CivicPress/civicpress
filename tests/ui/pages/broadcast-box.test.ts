@@ -687,6 +687,26 @@ describe('broadcast-box operator page — device rows', () => {
     );
   });
 
+  it('names the one camera in use while the device keeps a layout for later', async () => {
+    withDevices([
+      {
+        ...devices[0],
+        capabilities: { videoSourceObjects: cams },
+        activeSources: { video: { identifier: 'cam_b', name: 'Webcam' } },
+        pipConfig: {
+          configured: true,
+          mainSource: 'cam_a',
+          pipSource: 'cam_b',
+          position: 'bottom_left',
+          size: 0.25,
+        },
+      },
+    ]);
+    const w = mountPage();
+    await flushPromises();
+    expect(w.find('[data-testid="device-sources"]').text()).toBe('Webcam');
+  });
+
   it('keeps showing the layout after a microphone-only save on picture-in-picture', async () => {
     withDevices([
       {
