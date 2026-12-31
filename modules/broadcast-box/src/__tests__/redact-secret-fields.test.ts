@@ -51,4 +51,18 @@ describe('redactSecretFields (FA-BB-009)', () => {
     expect(redactSecretFields('x')).toBe('x');
     expect(redactSecretFields(42)).toBe(42);
   });
+
+  it('masks the stream key at the end of a broadcast address', () => {
+    expect(
+      redactSecretFields({
+        url: 'rtmp://live.example.com/app/sk-super-secret',
+        error: 'rtmps://h:443/app/sk-super-secret: Connection refused',
+        query: 'rtmp://h/app?key=sk-super-secret',
+      })
+    ).toEqual({
+      url: 'rtmp://live.example.com/app/***',
+      error: 'rtmps://h:443/app/*** Connection refused',
+      query: 'rtmp://h/app/***',
+    });
+  });
 });
