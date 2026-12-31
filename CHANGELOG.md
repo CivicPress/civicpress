@@ -246,6 +246,17 @@ database guarantee rather than a convention.
 
 ### Added
 
+- **Camera checks and picture settings for the Broadcast Box.** Settings →
+  Broadcast Box and the Start dialogs warn when the camera or microphone chosen
+  for a box is not connected. When a start is refused for that reason
+  (`ERR_SOURCE_MISSING`), the dialog stays open and offers the connected ones,
+  for that meeting only. A "Picture settings" dialog changes brightness,
+  exposure and the like per camera, live, and saves them on the box; leaving it
+  without saving puts the previous values back. It needs
+  `broadcast-box:devices:manage`. A box that does not report `sources.readiness`
+  shows no warning, and one that does not know the `camera.controls.*` commands
+  gets a message to update it.
+
 - **Room screen settings for the Broadcast Box.** Settings → Broadcast Box now
   configures what a box shows on a TV in the meeting room: on or off, a
   background image, which parts are shown, and the text after a meeting. A town

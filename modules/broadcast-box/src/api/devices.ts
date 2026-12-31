@@ -24,6 +24,7 @@ import {
 } from '../services/device-manager.js';
 import { DeviceAuthService } from '../services/device-auth.js';
 import type { DeviceConnectionTracker } from '../services/device-connection-tracker.js';
+import type { SourceReadiness } from '../services/source-readiness.js';
 import {
   rearmedCount,
   type DeviceCommandService,
@@ -60,6 +61,20 @@ function deviceRevokedBody(
 /** The 409 message for an enrollment code asked for a revoked device. */
 function noEnrollmentCodeMessage(deviceId: string): string {
   return `Device ${deviceId} is revoked; revoked is final, so no enrollment code is issued for it. Enroll the hardware again as a new device`;
+}
+
+/**
+ * A device as the API answers it: the stored row, plus whether its chosen
+ * camera and microphone are connected, while the device itself is.
+ */
+function deviceView<T extends { id: string }>(
+  device: T,
+  connectionTracker?: DeviceConnectionTracker
+): T & { sourceReadiness?: SourceReadiness } {
+  const live = connectionTracker?.getConnectionState(device.id);
+  return live?.connected && live.sourceReadiness
+    ? { ...device, sourceReadiness: live.sourceReadiness }
+    : device;
 }
 
 export function createDevicesRouter(
@@ -126,7 +141,7 @@ export function createDevicesRouter(
 
         res.json({
           success: true,
-          devices,
+          devices: devices.map((d) => deviceView(d, connectionTracker)),
         });
       } catch (error) {
         logger.error('Error listing devices', {
@@ -214,7 +229,7 @@ export function createDevicesRouter(
 
         res.json({
           success: true,
-          device,
+          device: deviceView(device, connectionTracker),
           connection: connectionState
             ? {
                 connected: connectionState.connected,
@@ -906,6 +921,9 @@ export function createDevicesRouter(
           'watermark.remove',
           'watermark.status',
           'upload.retry',
+          'camera.controls.get',
+          'camera.controls.set',
+          'camera.controls.reset',
         ];
         if (!allowedActions.includes(req.body.action)) {
           return res.status(400).json({
