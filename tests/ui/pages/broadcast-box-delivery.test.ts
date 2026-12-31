@@ -152,7 +152,11 @@ describe('useBroadcastBox P0-E calls', () => {
     await bb.overrideRedaction('rec-1', 'publish_public');
     expect(civicApiMock).toHaveBeenLastCalledWith(
       '/api/v1/broadcast-box/sessions/records/rec-1/redaction',
-      { method: 'POST', body: { action: 'publish_public' } }
+      {
+        method: 'POST',
+        body: { action: 'publish_public' },
+        suppressErrorToast: true,
+      }
     );
     expect(await bb.retryUploads('dev-1', 'sess-1')).toBe(1);
     expect(civicApiMock).toHaveBeenLastCalledWith(
@@ -346,7 +350,11 @@ describe('redaction hold: reason, Retry, Publish', () => {
     expect(calls('/redaction')).toEqual([
       [
         '/api/v1/broadcast-box/sessions/records/rec-1/redaction',
-        { method: 'POST', body: { action: 'retry' } },
+        {
+          method: 'POST',
+          body: { action: 'retry' },
+          suppressErrorToast: true,
+        },
       ],
     ]);
   });
@@ -374,7 +382,11 @@ describe('redaction hold: reason, Retry, Publish', () => {
     expect(calls('/redaction')).toEqual([
       [
         '/api/v1/broadcast-box/sessions/records/rec-1/redaction',
-        { method: 'POST', body: { action: 'publish_public' } },
+        {
+          method: 'POST',
+          body: { action: 'publish_public' },
+          suppressErrorToast: true,
+        },
       ],
     ]);
   });

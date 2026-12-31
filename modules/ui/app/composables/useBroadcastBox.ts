@@ -381,6 +381,14 @@ export interface BroadcastSession {
     };
     /** The device keeps reporting a different state than `visibility`. */
     visibilityMismatch?: { deviceReports: SessionVisibility; since: string };
+    /** In camera, and no proof yet that the live broadcast has ended. */
+    broadcastEnding?: { since: string; alertedAt?: string };
+    /** Switches to in camera that were not confirmed; closed from `at`. */
+    unconfirmedCloses?: Array<{
+      at: string;
+      confirmedAt?: string;
+      until?: string;
+    }>;
     /** Stopped, and the device has no recording left to send for it. */
     uploadMissing?: { since: string };
     /** Recording from another input than a configured, unplugged one. */
@@ -427,6 +435,25 @@ export function isRecordable(record: RecordableCandidate): boolean {
     !record.metadata?.capture?.av_file &&
     !FINAL_SESSION_STATUSES.includes(record.status || 'draft')
   );
+}
+
+/** Why the server refuses a manual publish (409; nothing was changed). */
+const PUBLISH_REFUSALS: Record<string, string> = {
+  NOTHING_PUBLIC: 'records.attachments.staff.publishNothingPublic',
+  SEGMENTS_UNREADABLE: 'records.attachments.staff.publishUnreadable',
+  CLOSED_PART_UNKNOWN: 'records.attachments.staff.publishClosedPartUnknown',
+};
+
+/** The text to show for a failed redaction Retry / Publish. */
+export function redactionErrorText(
+  err: unknown,
+  t: (key: string) => string
+): string {
+  const e = err as { errorCode?: string; message?: string } | null | undefined;
+  const key = e?.errorCode ? PUBLISH_REFUSALS[e.errorCode] : undefined;
+  return key
+    ? t(key)
+    : e?.message || t('records.attachments.staff.failed');
 }
 
 export function useBroadcastBox() {
@@ -756,8 +783,10 @@ export function useBroadcastBox() {
 
   /**
    * Put a held recording back on the automatic path: `retry` redacts again
-   * from the declared segments; `publish_public` attests the whole recording
-   * is public (declared in-camera segments still win). Needs storage:manage.
+   * from the declared segments; `publish_public` vouches for the time nobody
+   * described (declared closed parts stay hidden) and is refused when nothing
+   * could be published (see redactionErrorText). Needs storage:manage. No
+   * generic error toast: the caller shows why.
    */
   async function overrideRedaction(
     civicpressSessionId: string,
@@ -765,7 +794,7 @@ export function useBroadcastBox() {
   ): Promise<void> {
     await $civicApi(
       `${base}/sessions/records/${encodeURIComponent(civicpressSessionId)}/redaction`,
-      { method: 'POST', body: { action } }
+      { method: 'POST', body: { action }, suppressErrorToast: true }
     );
   }
 

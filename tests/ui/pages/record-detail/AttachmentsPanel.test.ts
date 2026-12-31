@@ -170,7 +170,11 @@ describe('AttachmentsPanel recording notices (P0-E)', () => {
       await new Promise((r) => setTimeout(r, 0));
       expect(civicApi).toHaveBeenCalledWith(
         '/api/v1/broadcast-box/sessions/records/rec-1/redaction',
-        { method: 'POST', body: { action: 'retry' } }
+        {
+          method: 'POST',
+          body: { action: 'retry' },
+          suppressErrorToast: true,
+        }
       );
       expect(notice(w).find('h4').text()).toBe(
         'records.attachments.recordingProcessingTitle'
@@ -200,7 +204,39 @@ describe('AttachmentsPanel recording notices (P0-E)', () => {
       await new Promise((r) => setTimeout(r, 0));
       expect(civicApi).toHaveBeenCalledWith(
         '/api/v1/broadcast-box/sessions/records/rec-1/redaction',
-        { method: 'POST', body: { action: 'publish_public' } }
+        {
+          method: 'POST',
+          body: { action: 'publish_public' },
+          suppressErrorToast: true,
+        }
+      );
+    } finally {
+      (global as any).useNuxtApp = original;
+    }
+  });
+
+  it.each([
+    ['NOTHING_PUBLIC', 'publishNothingPublic'],
+    ['SEGMENTS_UNREADABLE', 'publishUnreadable'],
+    ['CLOSED_PART_UNKNOWN', 'publishClosedPartUnknown'],
+  ])('a publish refused with %s says why', async (errorCode, key) => {
+    const original = (global as any).useNuxtApp;
+    (global as any).useNuxtApp = vi.fn(() => ({
+      $civicApi: vi.fn(async () => {
+        throw { status: 409, errorCode, message: 'server text' };
+      }),
+    }));
+    try {
+      const w = mountPanel({
+        attachedFiles: [],
+        capture: held,
+        recordId: 'rec-1',
+      });
+      await w.find('[data-testid="redaction-publish"]').trigger('click');
+      await w.find('[data-testid="redaction-publish-yes"]').trigger('click');
+      await new Promise((r) => setTimeout(r, 0));
+      expect(w.find('[data-testid="redaction-override-error"]').text()).toBe(
+        `records.attachments.staff.${key}`
       );
     } finally {
       (global as any).useNuxtApp = original;
@@ -294,7 +330,11 @@ describe('AttachmentsPanel staff media recovery (P1-C / P1-D)', () => {
       await flush();
       expect(civicApi).toHaveBeenCalledWith(
         '/api/v1/broadcast-box/sessions/records/rec-1/redaction',
-        { method: 'POST', body: { action: 'retry' } }
+        {
+          method: 'POST',
+          body: { action: 'retry' },
+          suppressErrorToast: true,
+        }
       );
       expect(w.find('[data-testid="manifest-changed"]').exists()).toBe(false);
     });

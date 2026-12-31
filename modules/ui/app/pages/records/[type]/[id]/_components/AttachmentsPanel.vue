@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import MediaPlayer from '@/components/storage/MediaPlayer.vue';
 import { isPlayableMedia, inferMediaMime } from '@/utils/media-preview';
-import { useBroadcastBox } from '~/composables/useBroadcastBox';
+import {
+  redactionErrorText,
+  useBroadcastBox,
+} from '~/composables/useBroadcastBox';
 
 interface AttachedFile {
   id: string;
@@ -111,9 +114,7 @@ const runOverride = async (action: 'retry' | 'publish_public') => {
     publishConfirmOpen.value = false;
     requeued.value = true;
   } catch (err: unknown) {
-    overrideError.value =
-      (err as { message?: string })?.message ||
-      t('records.attachments.staff.failed');
+    overrideError.value = redactionErrorText(err, t);
   } finally {
     overrideBusy.value = null;
   }
