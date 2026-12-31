@@ -14,6 +14,7 @@ import {
   requireRecordPath,
   requireVisibleRecord,
   parseRecordMetadata,
+  versionReader,
 } from './record-paths.js';
 import { compareRecordVersions } from './diff-engine.js';
 import {
@@ -165,6 +166,7 @@ export function registerDiffRoutes(router: Router): void {
             showContent: flag(showContent, true),
             wordLevel: flag(wordLevel, false),
             includeStats: flag(includeStats, true),
+            readable: await versionReader(req.user),
           }
         );
 
@@ -380,9 +382,12 @@ export function registerDiffRoutes(router: Router): void {
           maxCount: parseInt(limit.toString()),
         });
 
+        const readable = await versionReader(req.user);
         const versions = await Promise.all(
           log.all.map(async (commit) => {
-            const content = await getFileContent(git, recordPath, commit.hash);
+            const content = readable(
+              await getFileContent(git, recordPath, commit.hash)
+            );
             const metadata = content ? parseRecordMetadata(content) : {};
 
             return {

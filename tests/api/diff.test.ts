@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import request from 'supertest';
-import { appendFileSync, existsSync } from 'fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { simpleGit } from 'simple-git';
 import { CentralConfigManager } from '@civicpress/core';
@@ -117,6 +117,90 @@ describe('API Diff Integration', () => {
 
       expect(response.status).toBe(200);
       expect(response.body.success).toBe(true);
+    });
+  });
+
+  describe('an earlier version that holds text taken offline since', () => {
+    const SECRET = 'words of a closed part';
+    const RECORDING = `capture:
+  av_file: raw-1
+  segments:
+    - {start: 0, end: 5, visibility: in_camera}
+media:
+  poster: poster-1
+  transcript: /api/v1/storage/files/t-1
+  transcript_data:
+    segments:
+      - text: |
+          ${SECRET}
+topics:
+  - title: Legal
+    description: "${SECRET}"
+transcript_status: automated
+`;
+
+    const readAs = async (role: string) => {
+      const app = context.api.getApp();
+      const login = await request(app)
+        .post('/api/v1/auth/simulated')
+        .send({ username: `reader-${role}`, role });
+      const get = (path: string, query = {}) =>
+        request(app)
+          .get(`/api/v1/diff/test-record${path}`)
+          .query(query)
+          .set('Authorization', `Bearer ${login.body.data.session.token}`);
+      const versions = await get('/versions');
+      expect(versions.status).toBe(200);
+      const [newest, middle, oldest] = versions.body.data.versions;
+      const pairs = [
+        [oldest, middle],
+        [middle, newest],
+      ];
+      const diffs = [];
+      for (const format of ['unified', 'side-by-side', 'json']) {
+        for (const [a, b] of pairs) {
+          const diff = await get('', {
+            commit1: a.commit.hash,
+            commit2: b.commit.hash,
+            format,
+            wordLevel: 'true',
+          });
+          expect([200, 404]).toContain(diff.status);
+          diffs.push(diff.body);
+        }
+      }
+      return { middle, text: JSON.stringify([versions.body, diffs]) };
+    };
+
+    beforeEach(async () => {
+      const dataDir = CentralConfigManager.getDataDir();
+      const file = join(dataDir, 'records', 'bylaw', 'test-record.md');
+      const git = simpleGit(dataDir);
+      const before = readFileSync(file, 'utf-8');
+      const withRecording = before.replace(/\n---\n/, `\n${RECORDING}---\n`);
+      expect(withRecording).toContain(SECRET);
+      for (const [content, message] of [
+        [withRecording, 'transcript written'],
+        [before, 'transcript removed'],
+      ]) {
+        writeFileSync(file, content);
+        await git.add(file);
+        await git.commit(message);
+      }
+    });
+
+    it('does not give it to a caller who sees published records only', async () => {
+      const { middle, text } = await readAs('public');
+      expect(text).not.toContain(SECRET);
+      expect(text).not.toContain('raw-1');
+      expect(text).not.toContain('t-1');
+      // The rest of that version is there.
+      expect(middle.content).toContain('poster-1');
+      expect(middle.metadata.title).toBeDefined();
+    });
+
+    it('gives it to one who may see unpublished records', async () => {
+      expect((await readAs('clerk')).text).toContain(SECRET);
     });
   });
 

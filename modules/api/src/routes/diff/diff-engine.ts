@@ -22,8 +22,12 @@ export async function compareRecordVersions(
 ): Promise<DiffResult | null> {
   try {
     // Get file content from both commits
-    const content1 = await getFileContent(git, recordPath, commit1);
-    const content2 = await getFileContent(git, recordPath, commit2);
+    const content1 = options.readable(
+      await getFileContent(git, recordPath, commit1)
+    );
+    const content2 = options.readable(
+      await getFileContent(git, recordPath, commit2)
+    );
 
     // If file doesn't exist in either commit, return null
     if (!content1 && !content2) {
