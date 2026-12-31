@@ -50,6 +50,12 @@ interface DraftOrRecord {
   isDraft: boolean;
   /** Draft rows only: the version an editor's next save is based on. */
   draftVersion?: number;
+  /**
+   * Draft rows only: the version of the record the public reads, or null
+   * when the record was never published. Lets the editor say "the public
+   * still sees the version of <date>" (S11).
+   */
+  publishedVersion?: { status: string; updatedAt: string | null } | null;
 }
 
 function parseJsonObject(
@@ -177,6 +183,7 @@ export class RecordsFrontmatterAndPublish {
     if (canEdit) {
       const draft = await this.deps.db.getDraft(id);
       if (draft) {
+        const publishedVersion = await this.publishedVersionOf(id);
         const dbWorkflowState = draft.workflow_state;
 
         if (dbWorkflowState === undefined && !('workflow_state' in draft)) {
@@ -229,6 +236,7 @@ export class RecordsFrontmatterAndPublish {
                 ),
                 isDraft: true,
                 draftVersion: refreshedDraft.version,
+                publishedVersion,
               };
             }
           } catch (error) {
@@ -263,6 +271,7 @@ export class RecordsFrontmatterAndPublish {
           last_draft_saved_at: normalizeDateString(draft.last_draft_saved_at),
           isDraft: true,
           draftVersion: draft.version,
+          publishedVersion,
         };
       }
     }
@@ -280,6 +289,22 @@ export class RecordsFrontmatterAndPublish {
     }
 
     return null;
+  }
+
+  /** The record row behind a draft (status, last change), if any. */
+  private async publishedVersionOf(
+    id: string
+  ): Promise<DraftOrRecord['publishedVersion']> {
+    try {
+      const row = await this.deps.db.getRecord(id);
+      if (!row) return null;
+      return {
+        status: String(row.status ?? ''),
+        updatedAt: normalizeDateString(row.updated_at) ?? null,
+      };
+    } catch {
+      return null;
+    }
   }
 
   /**

@@ -62,6 +62,7 @@ vi.mock('~/composables/useRecordStatuses', () => ({
 vi.mock('~/composables/useRecordUtils', () => ({
   useRecordUtils: () => ({
     getStatusConfig: () => ({ label: 'Draft', color: 'primary' }),
+    formatDate: (date: string) => `date(${date})`,
   }),
 }));
 
@@ -659,6 +660,89 @@ describe('EditorHeader — what "published" means comes from configuration', () 
       expect(choice(wrapper).exists()).toBe(false);
       confirm(wrapper);
       expect(wrapper.emitted('publish')).toEqual([['proposed']]);
+    });
+  });
+
+  describe('S11: a saved change to a published record is not public yet', () => {
+    const published = {
+      status: 'published',
+      updatedAt: '2026-12-30T21:33:33.000Z',
+    };
+    const notice = (wrapper: ReturnType<typeof mountHeader>) =>
+      wrapper.find('[data-testid="public-sees-older-version"]');
+
+    it('says the public still sees the published version, with its date', () => {
+      const wrapper = mountHeader({
+        status: 'published',
+        isDraft: true,
+        publishedVersion: published,
+      });
+      expect(notice(wrapper).exists()).toBe(true);
+      expect(notice(wrapper).text()).toContain(
+        `records.editor.publicSeesOlderVersion ${JSON.stringify({
+          date: 'date(2026-12-30T21:33:33.000Z)',
+        })}`
+      );
+    });
+
+    it('puts Publish in sight: the button opens the publish dialog', async () => {
+      const wrapper = mountHeader({
+        status: 'published',
+        isDraft: true,
+        publishedVersion: published,
+      });
+      const publishDialog = () =>
+        wrapper
+          .findAllComponents(UModal)
+          .find((m) =>
+            String(m.props('title')).startsWith('records.editor.publishRecord')
+          )!;
+      expect(publishDialog().props('open')).toBe(false);
+      await wrapper.find('[data-testid="publish-changes"]').trigger('click');
+      expect(publishDialog().props('open')).toBe(true);
+      (wrapper.vm as unknown as { confirmPublish(): void }).confirmPublish();
+      expect(wrapper.emitted('publish')).toEqual([['published']]);
+    });
+
+    it('is not shown for a record that was never published', () => {
+      const wrapper = mountHeader({
+        status: 'draft',
+        isDraft: true,
+        publishedVersion: null,
+      });
+      expect(notice(wrapper).exists()).toBe(false);
+    });
+
+    it('is not shown when the version on record is not public', () => {
+      const wrapper = mountHeader({
+        status: 'approved',
+        isDraft: true,
+        publishedVersion: {
+          status: 'approved',
+          updatedAt: published.updatedAt,
+        },
+      });
+      expect(notice(wrapper).exists()).toBe(false);
+    });
+
+    it('is not shown on the published record itself (no draft)', () => {
+      const wrapper = mountHeader({
+        status: 'published',
+        isDraft: false,
+        publishedVersion: published,
+      });
+      expect(notice(wrapper).exists()).toBe(false);
+    });
+
+    it('says so without a date when the date is unknown', () => {
+      const wrapper = mountHeader({
+        status: 'published',
+        isDraft: true,
+        publishedVersion: { status: 'published', updatedAt: null },
+      });
+      expect(notice(wrapper).text()).toContain(
+        'records.editor.publicSeesOlderVersionNoDate'
+      );
     });
   });
 
