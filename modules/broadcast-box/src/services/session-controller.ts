@@ -1639,10 +1639,14 @@ export class SessionController {
     const at = new Date(input.now).toISOString();
     let lateSwitch: SessionVisibility | null = null;
     let lateUser: number | undefined;
+    let resumeNumber = 1;
     await withSessionLock(session.id, async () => {
       const fresh = await this.sessionModel.getById(session.id);
       if (!fresh) return;
       const metadata: SessionMetadata = { ...(fresh.metadata ?? {}) };
+      resumeNumber =
+        Math.max(metadata.resumeCount ?? 0, metadata.resumes?.length ?? 0) + 1;
+      metadata.resumeCount = resumeNumber;
       metadata.resumes = [
         ...(metadata.resumes ?? []),
         {
@@ -1691,7 +1695,10 @@ export class SessionController {
     });
     if (input.attempt) await this.dismissResumeFailed(input.attempt);
     await this.alerts?.raise({
-      title: `Recording resumed after a device restart: ${labelOf(session)}`,
+      title:
+        `Recording resumed after a device restart` +
+        (resumeNumber > 1 ? ` (restart ${resumeNumber} in this meeting)` : '') +
+        `: ${labelOf(session)}`,
       body:
         `The device restarted during the meeting; recording continues in the ` +
         `same session` +
@@ -1706,8 +1713,9 @@ export class SessionController {
         interruptedAt: input.interruptedAt,
         gapSeconds: input.gapSeconds,
         visibility: input.visibility,
+        resume: resumeNumber,
       },
-      dedupeKey: recordingResumedKey(session.id),
+      dedupeKey: recordingResumedKey(session.id, resumeNumber),
       severity: 'warning',
     });
     coreInfo('Recording resumed after a device restart', {

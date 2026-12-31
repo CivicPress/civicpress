@@ -27,6 +27,8 @@ import {
   redactionEscalatedKey,
   uploadFinalizeFailedKey,
   DISK_LOW_KEY,
+  DISK_FULL_KEY,
+  recordingResumedKey,
   UNCLEAN_BOOT_KEY,
   stuckStoppingKey,
   transcriptionFailingKey,
@@ -67,6 +69,10 @@ describe('dedupe keys (P0 contract section 6)', () => {
     expect(redactionEscalatedKey('r1')).toBe('bb:redaction-escalated:r1');
     expect(transcriptionFailingKey('r1')).toBe('bb:transcription-failing:r1');
     expect(DISK_LOW_KEY).toBe('bb:disk-low');
+    expect(DISK_FULL_KEY).toBe('bb:disk-full');
+    expect(recordingResumedKey('s1')).toBe('bb:recording-resumed:s1');
+    expect(recordingResumedKey('s1', 1)).toBe('bb:recording-resumed:s1');
+    expect(recordingResumedKey('s1', 3)).toBe('bb:recording-resumed:s1:3');
     expect(UNCLEAN_BOOT_KEY).toBe('bb:unclean-boot');
     expect(captureAlertKey('s1', 'process_exited')).toBe(
       'bb:capture-alert:s1:process_exited'
@@ -249,6 +255,30 @@ describe('real inbox', () => {
       part: 1,
       at: '2026-12-30T10:00:00.000Z',
       ...over,
+    });
+
+    it('disk full: its own entry even when a disk watermark entry is still open', async () => {
+      // The API health monitor's watermark entry, read but never dismissed.
+      const watermark = await notifier.systemError({
+        title: 'Server disk 91% full',
+        dedupeKey: DISK_LOW_KEY,
+        severity: 'critical',
+      });
+      await db
+        .getAdapter()
+        .execute("UPDATE operator_notifications SET status = 'read'");
+      const alerts = new BroadcastBoxAlerts(() => notifier);
+      const id = await alerts.diskFull({ reason: 'ENOSPC', uploadId: 'u1' });
+      expect(id).not.toBe(watermark);
+      expect(await dedupeKeyOf(id!)).toBe(DISK_FULL_KEY);
+      const rows = (await notifier.list()).notifications;
+      const full = rows.find((r) => r.id === id)!;
+      expect(full.status).toBe('unread');
+      expect(full.title).toMatch(/recordings cannot be received/);
+      // Repeated refusals still collapse into that one entry.
+      expect(await alerts.diskFull({ reason: 'ENOSPC', uploadId: 'u1' })).toBe(
+        id
+      );
     });
 
     it('stores it on the session and raises one inbox row per session and kind', async () => {

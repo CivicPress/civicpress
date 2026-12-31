@@ -351,6 +351,40 @@ describe('resume capture after a device restart (P2 contract section 5)', () => 
     );
   });
 
+  it('a second restart in the same meeting gets its own inbox entry', async () => {
+    await makeSession('s-1');
+    device.held = 's-1';
+    expect(
+      await controller.handleHeldSession(DEVICE, heldPayload('s-1'), {
+        clientId: 'client-1',
+      })
+    ).toBe('resumed');
+    // The operator has read the first entry; the box restarts again.
+    await db
+      .getAdapter()
+      .execute("UPDATE operator_notifications SET status = 'read'");
+    device.capturing = null;
+    device.held = 's-1';
+    expect(
+      await controller.handleHeldSession(DEVICE, heldPayload('s-1'), {
+        clientId: 'client-2',
+      })
+    ).toBe('resumed');
+
+    expect(await alertKeys()).toEqual([
+      recordingResumedKey('s-1'),
+      recordingResumedKey('s-1', 2),
+    ]);
+    const second = (await inbox()).filter((r) =>
+      /\(restart 2 in this meeting\): Meeting s-1/.test(r.title)
+    );
+    expect(second).toHaveLength(1);
+    expect(second[0].status).toBe('unread');
+    const s = (await sessions.getById('s-1'))!;
+    expect(s.metadata.resumes).toHaveLength(2);
+    expect(s.metadata.resumeCount).toBe(2);
+  });
+
   it('visibility defaults to public when none was ever switched', async () => {
     await makeSession('s-1');
     device.held = 's-1';

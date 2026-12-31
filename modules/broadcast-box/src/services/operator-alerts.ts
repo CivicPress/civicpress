@@ -12,13 +12,17 @@
  *   bb:redaction-escalated:<recordId>      redaction gave up / held for review
  *   bb:transcription-failing:<recordId>    transcription keeps failing
  *   bb:disk-low                            platform disk past a watermark
+ *                                          (raised by the API health monitor)
+ *   bb:disk-full                           recording data refused for disk
  *   bb:unclean-boot                        the API did not shut down cleanly
  *   bb:capture-alert:<sessionId>:<kind>    the device's capture.alert event
  *   bb:session-stuck-stopping:<sessionId>  `stopping` with no device report
  *   bb:manifest-changed-after-redaction:<recordId>
  *                                          a different manifest arrived after
  *                                          the public version was published
- *   bb:recording-resumed:<sessionId>       capture resumed after a restart
+ *   bb:recording-resumed:<sessionId>[:<n>] capture resumed after a restart
+ *                                          (the n-th resume of the session,
+ *                                          from the second one on)
  *   bb:recording-interrupted:<sessionId>   a restart ended the recording
  *   bb:recording-resume-failed:<sessionId> a resume failed, being retried
  *   bb:visibility-not-applied:<sessionId>  a switch kept for a resume failed
@@ -41,6 +45,12 @@ export const redactionEscalatedKey = (recordId: string) =>
 export const transcriptionFailingKey = (recordId: string) =>
   `bb:transcription-failing:${recordId}`;
 export const DISK_LOW_KEY = 'bb:disk-low';
+/**
+ * Recording data refused for lack of disk. Not DISK_LOW_KEY: an open
+ * watermark entry ("Server disk 91% full") would swallow it, and the operator
+ * would never read that uploads are now being refused.
+ */
+export const DISK_FULL_KEY = 'bb:disk-full';
 export const UNCLEAN_BOOT_KEY = 'bb:unclean-boot';
 /** `sessionId` may be empty (an alert outside any session): the device id is used. */
 export const captureAlertKey = (sessionOrDevice: string, kind: string) =>
@@ -49,9 +59,15 @@ export const stuckStoppingKey = (sessionId: string) =>
   `bb:session-stuck-stopping:${sessionId}`;
 export const manifestChangedAfterRedactionKey = (recordId: string) =>
   `bb:manifest-changed-after-redaction:${recordId}`;
-/** P2 section 5: capture resumed into the same session after a restart. */
-export const recordingResumedKey = (sessionId: string) =>
-  `bb:recording-resumed:${sessionId}`;
+/**
+ * P2 section 5: capture resumed into the same session after a restart.
+ * `resume` is the resume's number in the session (1 = first): each one gets
+ * its own entry, so a second gap is not hidden by the first one's entry.
+ */
+export const recordingResumedKey = (sessionId: string, resume = 1) =>
+  resume > 1
+    ? `bb:recording-resumed:${sessionId}:${resume}`
+    : `bb:recording-resumed:${sessionId}`;
 /** P2 section 5: resuming a held session failed (retried); dismissed on success. */
 export const recordingResumeFailedKey = (sessionId: string) =>
   `bb:recording-resume-failed:${sessionId}`;
@@ -144,7 +160,7 @@ export class BroadcastBoxAlerts {
    * The server refused recording data for lack of disk (P2 follow-up). The
    * upload is kept and the device retries after Retry-After, so nothing is
    * lost yet, but nothing will finish until space is freed: say so. One
-   * inbox entry (DISK_LOW_KEY), whatever the number of refused chunks.
+   * inbox entry (DISK_FULL_KEY), whatever the number of refused chunks.
    */
   diskFull(input: {
     reason: string;
@@ -166,7 +182,7 @@ export class BroadcastBoxAlerts {
         usedPercent: input.usedPercent,
         freeBytes: input.freeBytes,
       },
-      dedupeKey: DISK_LOW_KEY,
+      dedupeKey: DISK_FULL_KEY,
     });
   }
 

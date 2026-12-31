@@ -460,6 +460,11 @@ export interface SessionMetadata {
     interruptedAt: string | null;
     gapSeconds: number | null;
   }>;
+  /**
+   * Resumes recorded so far, uncapped (`resumes` keeps only the newest).
+   * Numbers each resume's inbox entry, so a second gap gets its own.
+   */
+  resumeCount?: number;
 }
 
 /** Kinds of `capture.alert` (P0 contract section 3, P1 section 8). */
