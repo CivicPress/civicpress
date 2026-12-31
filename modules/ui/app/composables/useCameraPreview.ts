@@ -15,6 +15,8 @@ export type CameraPreviewState =
 const REASONS: Record<string, CameraPreviewState> = {
   ERR_PREVIEW_UNAVAILABLE: 'unavailable',
   ERR_INVALID_COMMAND: 'unsupported',
+  // What appliances from before this feature answer to its unknown command.
+  ERR_PREVIEW_NOT_ACTIVE: 'unsupported',
   ERR_CAMERA_NOT_CONNECTED: 'cameraNotConnected',
   DEVICE_NOT_CONNECTED: 'deviceNotConnected',
   TIMEOUT: 'noAnswer',

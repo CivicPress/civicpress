@@ -336,6 +336,29 @@ describe('camera preview: a simulated box (real realtime + mounted module)', () 
     40000
   );
 
+  it('is not blocked by a recording that only still has to arrive', async () => {
+    const t = await mount();
+    const stopped = (id: string, secondsAgo: number) =>
+      t.sessions
+        .create({
+          id,
+          deviceId: t.device.id,
+          civicpressSessionId: `r-${id}`,
+          status: 'stopping',
+          metadata: {},
+        })
+        .then(() =>
+          t.sessions.update(id, {
+            stoppedAt: new Date(Date.now() - secondsAgo * 1000),
+          })
+        );
+    await stopped('b-old', 3600);
+    expect((await t.frame()).status).toBe(200);
+    // The box is still closing the camera.
+    await stopped('b-new', 2);
+    expect((await t.frame()).status).toBe(409);
+  }, 40000);
+
   it('shows no picture when a session started while it was on its way', async () => {
     const t = await mount();
     const picture = await t.box.answer();

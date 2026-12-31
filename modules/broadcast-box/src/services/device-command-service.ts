@@ -140,6 +140,13 @@ const PREVIEW_FRAME_TIMEOUT = 8000; // the box gives up on a camera without a pi
 /** Asking again after this long counts as starting to watch again. */
 const WATCH_PAUSE_MS = 60_000;
 
+/**
+ * A session stays `stopping` until its recording has arrived, long after the
+ * camera is free, or for good when it never does. The device itself refuses for
+ * as long as it really records.
+ */
+const JUST_STOPPED_MS = 60_000;
+
 /** While the device has a session in one of these, no preview is asked for. */
 const NO_PREVIEW_SESSION_STATUSES = [
   'pending',
@@ -741,8 +748,14 @@ export class DeviceCommandService {
    */
   private async refusePreviewDuringSession(deviceId: string): Promise<void> {
     for (const status of NO_PREVIEW_SESSION_STATUSES) {
-      const found = await this.sessions?.list({ deviceId, status, limit: 1 });
-      if (found?.length) {
+      const found = (await this.sessions?.list({ deviceId, status })) ?? [];
+      const inTheWay = found.some(
+        ({ stoppedAt }) =>
+          status !== 'stopping' ||
+          !stoppedAt ||
+          Date.now() - stoppedAt.getTime() < JUST_STOPPED_MS
+      );
+      if (inTheWay) {
         throw new BroadcastBoxError(
           BroadcastBoxErrorCode.ERR_PREVIEW_UNAVAILABLE
         );

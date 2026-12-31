@@ -593,19 +593,22 @@ describe('the picture in the dialog', () => {
     expect(asked).toHaveLength(2);
   });
 
-  it('has no picture area for a box from before this feature', async () => {
-    frame = () => {
-      throw refused('ERR_INVALID_COMMAND');
-    };
-    const w = await open();
-    expect(w.find(field('preview')).exists()).toBe(false);
-    expect(w.find(field('brightness')).exists()).toBe(true);
-    move(w, 'camera', 'cam_a');
-    await tick(20_000);
-    await close(w);
-    // Asked once; nothing to stop.
-    expect(verbs()).toEqual(['frame']);
-  });
+  it.each(['ERR_INVALID_COMMAND', 'ERR_PREVIEW_NOT_ACTIVE'])(
+    'has no picture area for a box from before this feature (%s)',
+    async (code) => {
+      frame = () => {
+        throw refused(code);
+      };
+      const w = await open();
+      expect(w.find(field('preview')).exists()).toBe(false);
+      expect(w.find(field('brightness')).exists()).toBe(true);
+      move(w, 'camera', 'cam_a');
+      await tick(20_000);
+      await close(w);
+      // Asked once; nothing to stop.
+      expect(verbs()).toEqual(['frame']);
+    }
+  );
 
   it('has its texts in both languages', () => {
     for (const locale of [en, fr] as any[]) {
