@@ -19,6 +19,7 @@ import { BroadcastSessionModel } from '../models/broadcast-session.js';
 import { DeviceEventModel } from '../models/device-event.js';
 import type {
   BroadcastSession,
+  DeviceGap,
   SessionStatus,
   SessionMetadata,
   SourceOverride,
@@ -32,7 +33,11 @@ import type { RoomManager } from '@civicpress/realtime';
 import type { ProtocolHandler } from '../websocket/protocol.js';
 import type { DeviceCommandService } from './device-command-service.js';
 import type { MediaJobQueue } from './media-jobs.js';
-import { hasProtocolFlag } from './recording-status.js';
+import {
+  hasProtocolFlag,
+  recordingNeedsAttentionKey,
+  recordingUnconfirmedKey,
+} from './recording-status.js';
 import { sessionTitleForDevice } from './display-settings.js';
 import {
   stuckStoppingKey,
@@ -41,11 +46,13 @@ import {
   recordingResumeFailedKey,
   visibilityNotAppliedKey,
   closedPartWithdrawFailedKey,
+  publicNotRecordedKey,
   type BroadcastBoxAlerts,
 } from './operator-alerts.js';
 import { withSessionLock } from './session-metadata-lock.js';
 import { canonicalJson } from './canonical-json.js';
 import {
+  closeAtPauses,
   closedWindows,
   closeWindows,
   declaredDuration,
@@ -55,6 +62,13 @@ import {
   withClosePress,
   withoutClosePress,
 } from './closed-time.js';
+import {
+  closedGapsOf,
+  deviceGaps,
+  gapsOfRecord,
+  listsClosedPeriods,
+  publicSeconds,
+} from './closed-gaps.js';
 import {
   generatedFiles,
   originalInStorage,
@@ -294,19 +308,23 @@ function declaredTime(capture: Record<string, unknown>): string {
 /**
  * Close, in the manifest about to be stored, the time the operator asked to
  * close without a confirmation in `sessions`. Returns the time the device
- * called public that is now closed.
+ * called public that is now closed. `gaps`: the closed periods the manifest
+ * lists, of the session `owner`.
  */
 function closeOnRequest(
   overlay: Record<string, unknown>,
-  sessions: BroadcastSession[]
+  sessions: BroadcastSession[],
+  gaps: DeviceGap[],
+  owner: BroadcastSession | undefined
 ): TimeRange[] {
   const segments = overlay.segments as CaptureSegment[] | undefined;
   if (!Array.isArray(segments) || segments.length === 0) return [];
   const durationS = declaredDuration(segments, overlay.duration_s);
-  const windows = sessions.flatMap((s) => closedWindows(s, durationS));
-  if (windows.length === 0) return [];
+  const windows = sessions.flatMap((s) =>
+    closedWindows(s, durationS, s.id === owner?.id ? gaps : [], segments)
+  );
   const closed = closeWindows(segments, windows);
-  overlay.segments = closed.segments;
+  overlay.segments = closeAtPauses(closed.segments, gaps);
   return closed.hidden;
 }
 
@@ -412,6 +430,45 @@ export class SessionRecordNotFoundError extends Error {
   }
 }
 
+/**
+ * A "nothing recorded" manifest that names no session of this record and
+ * device: it is refused for good, and the device tells its operator.
+ */
+export class ManifestSessionMismatchError extends Error {
+  constructor() {
+    super('The manifest does not name a session of this record and device');
+    this.name = 'ManifestSessionMismatchError';
+  }
+}
+
+/** The capture block of a `session.manifest`. */
+export interface ManifestCapture {
+  device?: string;
+  av_file?: string;
+  started_at?: string;
+  ended_at?: string;
+  duration_s?: number;
+  segments?: Array<{ start: number; end: number; visibility: string }>;
+  /** The closed periods of the meeting (read through deviceGaps). */
+  gaps?: unknown;
+  /** The broadcast session the recording was made in. */
+  device_session_id?: unknown;
+  /** The whole session was closed without recording: there is no file. */
+  nothing_recorded?: unknown;
+}
+
+/** P1 contract section 5, see SessionController.applySessionManifest. */
+export interface ManifestApplyOptions {
+  contentDigest: string;
+  digest?: string;
+  deviceId?: string;
+}
+
+/** Public time of an unrecorded session up to this long is not reported. */
+const PUBLIC_NOT_RECORDED_S = 60;
+
+const SYSTEM_USER = { id: 1, username: 'system', role: 'admin' } as AuthUser;
+
 /** What applySessionManifest did (P1 contract section 5). */
 export interface ManifestApplyResult {
   /** `duplicate`: the same capture block was already applied; nothing written. */
@@ -467,6 +524,8 @@ export const NEVER_STARTED_ON_DEVICE =
 
 /** The device reported `start_failed` for this session (P2 follow-up). */
 function startNeverCaptured(session: BroadcastSession): boolean {
+  // The device's own word that there was nothing to record decides.
+  if (session.metadata?.nothingRecorded) return false;
   return (session.metadata?.captureAlerts ?? []).some(
     (a) => a?.kind === 'start_failed'
   );
@@ -3740,17 +3799,19 @@ export class SessionController {
     if (merged || linkedFileId !== storageFileId) {
       // Update session metadata with media reference (the raw — private;
       // serving it requires storage:read_private)
-      const metadata = {
-        ...session.metadata,
-        recording: {
-          fileId: storageFileId,
-          filePath: `/api/v1/storage/files/${storageFileId}`,
-        },
-        ...(options.recovered ? { recording_recovered: true } : {}),
-      };
-
-      await this.sessionModel.update(sessionId, {
-        metadata,
+      // Read again: the manifest may have been applied meanwhile.
+      await withSessionLock(sessionId, async () => {
+        const fresh = (await this.sessionModel.getById(sessionId)) ?? session;
+        const { nothingRecorded: _there, ...known } = fresh.metadata ?? {};
+        const metadata = {
+          ...known,
+          recording: {
+            fileId: storageFileId,
+            filePath: `/api/v1/storage/files/${storageFileId}`,
+          },
+          ...(options.recovered ? { recording_recovered: true } : {}),
+        };
+        await this.sessionModel.update(sessionId, { metadata });
       });
 
       coreInfo('File linked to session record', {
@@ -3773,24 +3834,62 @@ export class SessionController {
    * We MERGE onto any existing capture block (the A/V upload finalize writes
    * `device` + `av_file` independently — see linkFileToSession) since the
    * records write path shallow-merges `metadata` per key.
+   *
+   * The closed periods of the meeting (`capture.gaps` on the record) are
+   * written after that, at every delivery, a repeated one too: one that was
+   * interrupted in between is completed by the next.
    */
   async applySessionManifest(
     civicpressSessionId: string,
-    capture: {
-      device?: string;
-      av_file?: string;
-      started_at?: string;
-      ended_at?: string;
-      duration_s?: number;
-      segments?: Array<{ start: number; end: number; visibility: string }>;
-    },
+    capture: ManifestCapture,
     /**
      * P1 contract section 5 (idempotent apply). `contentDigest`: the
      * server's own digest of the capture block (manifestContentDigest);
      * `digest`: the one the device sent, echoed in its ack. Without options
      * the manifest is applied exactly as before (no digest bookkeeping).
      */
-    options?: { contentDigest: string; digest?: string; deviceId?: string }
+    options?: ManifestApplyOptions
+  ): Promise<ManifestApplyResult> {
+    if (capture.nothing_recorded === true && !fileId(capture.av_file)) {
+      return this.applyNothingRecorded(civicpressSessionId, capture, options);
+    }
+    // Reading the sessions may fail: then the manifest is not applied and the
+    // device sends it again.
+    const sessions =
+      (await this.sessionModel.list({ civicpressSessionId })) ?? [];
+    const named = fileId(capture.device_session_id);
+    const ofRecording = await this.sessionsOfRecording(
+      sessions,
+      fileId(capture.av_file)
+    );
+    const owners = named
+      ? sessions.filter(
+          (s) =>
+            s.id === named &&
+            (!options?.deviceId || s.deviceId === options.deviceId)
+        )
+      : ofRecording;
+    const result = await this.applyCaptureBlock(
+      civicpressSessionId,
+      capture,
+      options,
+      sessions,
+      ofRecording,
+      owners.length === 1 ? owners[0] : undefined
+    );
+    await this.storeClosedGaps(civicpressSessionId, capture, owners);
+    return result;
+  }
+
+  private async applyCaptureBlock(
+    civicpressSessionId: string,
+    capture: ManifestCapture,
+    options: ManifestApplyOptions | undefined,
+    sessions: BroadcastSession[],
+    /** The session of this recording, or every session it may be of. */
+    ofRecording: BroadcastSession[],
+    /** The session the listed closed periods belong to, when known. */
+    owner: BroadcastSession | undefined
   ): Promise<ManifestApplyResult> {
     const record = await this.recordManager.getRecord(civicpressSessionId);
     if (!record) {
@@ -3816,18 +3915,15 @@ export class SessionController {
     // Which recording the segments describe. The device names it; it never
     // changes the record's own `av_file` (above).
     const named = fileId(capture.av_file);
-    // Reading the sessions may fail: then the manifest is not applied and the
-    // device sends it again.
-    const sessions = capture.segments?.length
-      ? ((await this.sessionModel.list({ civicpressSessionId })) ?? [])
-      : [];
     if (capture.segments !== undefined) {
       overlay.segments_av_file =
         named ?? (sessions.length > 1 ? UNNAMED_RECORDING : null);
     }
     const closedOnRequest = closeOnRequest(
       overlay,
-      await this.sessionsOfRecording(sessions, named)
+      ofRecording,
+      deviceGaps(capture.gaps),
+      owner
     );
 
     const systemUser = {
@@ -4106,6 +4202,201 @@ export class SessionController {
         .catch(() => null);
     }
     return { status: 'applied', changedAfterRedaction, rearmed };
+  }
+
+  /**
+   * The device says that `capture.device_session_id` was closed without
+   * recording from start to end: the session is over and no file will come.
+   * What the record holds of another session's recording is left alone.
+   */
+  private async applyNothingRecorded(
+    recordId: string,
+    capture: ManifestCapture,
+    options?: ManifestApplyOptions
+  ): Promise<ManifestApplyResult> {
+    if (!(await this.recordManager.getRecord(recordId))) {
+      throw new SessionRecordNotFoundError(recordId);
+    }
+    const id = fileId(capture.device_session_id);
+    const session = id ? await this.sessionModel.getById(id) : null;
+    if (
+      !session ||
+      session.civicpressSessionId !== recordId ||
+      session.deviceId !== options?.deviceId
+    ) {
+      throw new ManifestSessionMismatchError();
+    }
+    const hasFile =
+      !!(session.metadata as { recording?: unknown } | undefined)?.recording ||
+      (await this.hasStoredRecording(session.id));
+    const first = !session.metadata?.nothingRecorded;
+    if (hasFile) {
+      coreWarn('The device says nothing was recorded, but a file arrived', {
+        operation: 'broadcast-box:session:nothing-recorded-with-file',
+        sessionId: session.id,
+      });
+    } else {
+      if (first) await this.alertPublicNotRecorded(session);
+      await this.completeNothingRecorded(session.id);
+    }
+    const changed = await this.storeClosedGaps(recordId, capture, [session]);
+    return {
+      status: changed || (first && !hasFile) ? 'applied' : 'duplicate',
+      changedAfterRedaction: false,
+      rearmed: false,
+    };
+  }
+
+  /** A meeting must not go unrecorded in public without a word. */
+  private async alertPublicNotRecorded(
+    session: BroadcastSession
+  ): Promise<void> {
+    const seconds = publicSeconds(session, Date.now());
+    if (seconds <= PUBLIC_NOT_RECORDED_S) return;
+    coreError(
+      'Nothing was recorded of a session that was public for a while',
+      'BROADCAST_PUBLIC_NOT_RECORDED',
+      { sessionId: session.id, publicSeconds: Math.round(seconds) },
+      { operation: 'broadcast-box:session:public-not-recorded' }
+    );
+    await this.alerts?.raise({
+      title: `A public meeting was not recorded: ${labelOf(session)}`,
+      body:
+        `The device says that the whole session was closed and that nothing ` +
+        `was recorded. By CivicPress's own account the session was public ` +
+        `for about ${Math.round(seconds / 60)} min. Check the device before ` +
+        `the next meeting.`,
+      data: {
+        sessionId: session.id,
+        civicpressSessionId: session.civicpressSessionId,
+        deviceId: session.deviceId,
+        publicSeconds: Math.round(seconds),
+      },
+      dedupeKey: publicNotRecordedKey(session.id),
+    });
+  }
+
+  private async completeNothingRecorded(sessionId: string): Promise<void> {
+    const completed = await withSessionLock(sessionId, async () => {
+      const fresh = await this.sessionModel.getById(sessionId);
+      if (!fresh) return null;
+      if (fresh.status === 'complete' && fresh.metadata?.nothingRecorded) {
+        return null;
+      }
+      const now = new Date();
+      const { uploadMissing: _explained, ...metadata } = fresh.metadata ?? {};
+      return this.sessionModel.update(sessionId, {
+        status: 'complete',
+        error: '',
+        ...(fresh.stoppedAt ? {} : { stoppedAt: now }),
+        completedAt: now,
+        metadata: {
+          ...metadata,
+          nothingRecorded: { at: now.toISOString() },
+        },
+      });
+    });
+    for (const key of [
+      stuckStoppingKey(sessionId),
+      recordingUnconfirmedKey(sessionId),
+      recordingNeedsAttentionKey(sessionId),
+    ]) {
+      await this.alerts?.dismissKey?.(key);
+    }
+    if (!completed) return;
+    this.uploadAbsentSince.delete(sessionId);
+    this.stopResends.delete(sessionId);
+    this.lastActiveReport.delete(sessionId);
+    this.missingOnDeviceSince.delete(sessionId);
+    // The device may already be in its next session.
+    const state = this.connectionTracker.getConnectionState(completed.deviceId);
+    if (state?.state?.activeSessionId === sessionId) {
+      this.connectionTracker.updateDeviceState(completed.deviceId, {
+        status: 'idle',
+        activeSessionId: undefined,
+      });
+    }
+    await this.deviceEventModel.create({
+      id: uuidv4(),
+      deviceId: completed.deviceId,
+      eventType: 'session.nothing_recorded',
+      eventData: { sessionId },
+    });
+    coreInfo('Session closed from start to end: nothing was recorded', {
+      operation: 'broadcast-box:session:nothing-recorded',
+      sessionId,
+      deviceId: completed.deviceId,
+    });
+  }
+
+  /**
+   * Store the closed periods of `owners` (the session of the manifest, or
+   * every session it may be of) and rebuild the record's list from all its
+   * sessions. Returns whether the record changed.
+   */
+  private async storeClosedGaps(
+    recordId: string,
+    capture: ManifestCapture,
+    owners: BroadcastSession[]
+  ): Promise<boolean> {
+    const listed = listsClosedPeriods(capture)
+      ? deviceGaps(capture.gaps)
+      : null;
+    if (listed && owners.length !== 1) {
+      coreWarn('Closed periods of an unknown session are not shown', {
+        operation: 'broadcast-box:session:gaps-unknown-session',
+        recordId,
+      });
+      return false;
+    }
+    return withSessionLock(`closed-gaps:${recordId}`, async () => {
+      for (const { id } of owners) {
+        await withSessionLock(id, async () => {
+          const fresh = await this.sessionModel.getById(id);
+          if (!fresh) return;
+          // Another session of the record that is still going on.
+          if (
+            owners.length > 1 &&
+            (fresh.status === 'pending' || fresh.status === 'recording')
+          ) {
+            return;
+          }
+          const closedGaps = closedGapsOf(
+            fresh,
+            listed,
+            Date.parse(capture.ended_at ?? '') || Date.now()
+          );
+          if (
+            canonicalJson(closedGaps) ===
+            canonicalJson(fresh.metadata?.closedGaps ?? [])
+          ) {
+            return;
+          }
+          await this.sessionModel.update(id, {
+            metadata: { ...fresh.metadata, closedGaps },
+          });
+        });
+      }
+      const gaps = gapsOfRecord(
+        (await this.sessionModel.list({ civicpressSessionId: recordId })) ?? []
+      );
+      const record = await this.recordManager.getRecord(recordId);
+      const stored = metadataOf(
+        record as unknown as Record<string, unknown> | null
+      ).capture as Record<string, unknown> | undefined;
+      if (canonicalJson(stored?.gaps ?? []) === canonicalJson(gaps)) {
+        return false;
+      }
+      await this.recordManager.mergeCapture(
+        recordId,
+        {
+          gaps,
+          ...(stored?.device ? {} : { device: owners[0]?.deviceId }),
+        },
+        SYSTEM_USER
+      );
+      return true;
+    });
   }
 
   /**

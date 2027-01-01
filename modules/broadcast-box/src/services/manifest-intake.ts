@@ -25,6 +25,7 @@ import { coreInfo, coreWarn } from '@civicpress/core';
 import { resolveManifestCapture } from './manifest-signature.js';
 import {
   canonicalJson,
+  ManifestSessionMismatchError,
   SessionRecordNotFoundError,
   type SessionController,
 } from './session-controller.js';
@@ -258,6 +259,14 @@ export async function processSessionManifest(
         'The session record does not exist (yet)',
         digest
       );
+    }
+    if (error instanceof ManifestSessionMismatchError) {
+      coreWarn('session.manifest names a session that is not its own', {
+        operation: 'broadcast-box:device-handler:manifest:session-mismatch',
+        deviceId,
+        sessionId,
+      });
+      return nack('ERR_NOT_OWNER', error.message, digest);
     }
     return transient(error, (code, message) => nack(code, message, digest), deviceId, sessionId);
   }

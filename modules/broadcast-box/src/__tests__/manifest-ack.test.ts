@@ -246,6 +246,13 @@ async function makeHarness(
   (controller as any).sessionModel = {
     getByCivicPressSessionId: vi.fn(async () => h.owner),
     list: vi.fn(async () => h.sessions),
+    getById: vi.fn(async (id: string) => h.sessions.find((s) => s.id === id)),
+    update: vi.fn(async (id: string, patch: any) =>
+      Object.assign(
+        h.sessions.find((s) => s.id === id),
+        patch
+      )
+    ),
   };
   h.handler = createDeviceRoomHandler({
     deviceAuthService: {} as any,
@@ -1005,17 +1012,6 @@ describe('a manifest and a manual publish', () => {
         metadata: {} as Record<string, unknown>,
       });
       h.sessions = [session('bs-2'), session('bs-1')];
-      Object.assign((h.controller as any).sessionModel, {
-        getById: vi.fn(async (id: string) =>
-          h.sessions.find((s) => s.id === id)
-        ),
-        update: vi.fn(async (id: string, patch: any) =>
-          Object.assign(
-            h.sessions.find((s) => s.id === id),
-            patch
-          )
-        ),
-      });
       const rec = h.records.byId.get(RECORD);
       rec.attachedFiles = [{ id: PUBLIC_FILE }, { id: 'agenda' }];
       return {
@@ -1458,5 +1454,280 @@ describe('a switch to in camera that was never confirmed', () => {
       retryable: true,
     });
     expect(h.records.writes).toBe(0);
+  });
+});
+
+describe('a closed session that was not recorded', () => {
+  // 20:00 to 21:30, closed from 20:14 to 20:52: a recording of 52 minutes.
+  const iso = (hhmm: string) => `2026-06-01T${hhmm}:00.000Z`;
+  const GAP = {
+    at: 840,
+    wall_start: iso('20:14'),
+    wall_end: iso('20:52'),
+    reason: 'closed',
+    recorded: false,
+    clock_sure: true,
+  };
+  const { clock_sure: _internal, ...SHOWN } = GAP;
+  const pub = (start: number, end: number) => ({
+    start,
+    end,
+    visibility: 'public',
+  });
+  const cam = (start: number, end: number) => ({
+    start,
+    end,
+    visibility: 'in_camera',
+  });
+  const press = (over = {}) => ({
+    unconfirmedCloses: [{ at: iso('20:14'), until: iso('20:52'), ...over }],
+  });
+  const session = (metadata: Record<string, unknown>, over = {}) => ({
+    id: 'bs-1',
+    deviceId: DEVICE,
+    civicpressSessionId: RECORD,
+    status: 'stopping',
+    startedAt: new Date(iso('20:00')),
+    stoppedAt: new Date(iso('21:30')),
+    metadata,
+    ...over,
+  });
+  const block = (over: Record<string, unknown> = {}) => ({
+    device: DEVICE,
+    device_session_id: 'bs-1',
+    duration_s: 3120,
+    segments: [pub(0, 837), cam(837, 840), pub(840, 3120)],
+    gaps: [GAP],
+    ...over,
+  });
+  async function setup(metadata: Record<string, unknown>, capture = {}) {
+    const h = await makeHarness({ redaction_status: 'pending', ...capture });
+    h.sessions = [session(metadata)];
+    const events = vi.fn().mockResolvedValue(undefined);
+    (h.controller as any).deviceEventModel = { create: events };
+    const rec = h.records.byId.get(RECORD);
+    return { h, events, rec, capture: () => rec.metadata.capture };
+  }
+  const keysOf = (h: Harness) =>
+    h.notifier.systemError.mock.calls.map((c: any[]) => c[0].dedupeKey);
+
+  it('public parts stay public although the press was never confirmed', async () => {
+    const t = await setup(press());
+    await t.h.send(signedPayload(block()));
+    expect(lastFrame(t.h).payload.status).toBe('applied');
+    expect(t.capture().segments).toEqual(block().segments);
+    expect(resolveVisibility(t.capture())).toMatchObject({
+      publicRanges: [
+        { start: 0, end: 834 },
+        { start: 845, end: 3120 },
+      ],
+    });
+    expect(t.h.notifier.systemError).not.toHaveBeenCalled();
+  });
+
+  it('a wrong device clock: the wide window stays, the trace has our times', async () => {
+    const t = await setup(press());
+    const gap = {
+      ...GAP,
+      wall_start: iso('17:14'),
+      wall_end: iso('17:52'),
+      clock_sure: false,
+    };
+    await t.h.send(signedPayload(block({ gaps: [gap] })));
+    expect(resolveVisibility(t.capture()).kind).toBe('none_public');
+    expect(t.capture().gaps).toEqual([SHOWN]);
+  });
+
+  it('a missing closed segment: the margins are hidden all the same, no alert', async () => {
+    const t = await setup({});
+    await t.h.send(signedPayload(block({ segments: [pub(0, 3120)] })));
+    expect(t.capture().segments).toEqual([
+      pub(0, 839.9),
+      cam(839.9, 840),
+      pub(840, 3120),
+    ]);
+    // What the video and the transcript are both made from.
+    expect(resolveVisibility(t.capture())).toMatchObject({
+      kind: 'partial',
+      hiddenRanges: [{ start: 836.9, end: 845 }],
+    });
+    expect(t.h.notifier.systemError).not.toHaveBeenCalled();
+  });
+
+  it('the trace: on the record and the session, once, whatever is sent again', async () => {
+    const t = await setup({});
+    await t.h.send(signedPayload(block()));
+    expect(t.capture().gaps).toEqual([SHOWN]);
+    expect(t.h.sessions[0].metadata.closedGaps).toEqual([SHOWN]);
+    const writes = t.h.records.writes;
+    await t.h.send(signedPayload(block()));
+    expect(lastFrame(t.h).payload.status).toBe('duplicate');
+    expect(t.h.records.writes).toBe(writes);
+    expect(t.capture().gaps).toEqual([SHOWN]);
+
+    // Stopped between the two writes: the same manifest completes it.
+    delete t.rec.metadata.capture.gaps;
+    await t.h.send(signedPayload(block()));
+    expect(lastFrame(t.h).payload.status).toBe('duplicate');
+    expect(t.capture().gaps).toEqual([SHOWN]);
+  });
+
+  it('a second recording does not erase the trace of the first', async () => {
+    const t = await setup({});
+    await t.h.send(signedPayload(block()));
+    t.h.sessions.unshift(session({}, { id: 'bs-2' }));
+    const later = { ...GAP, wall_start: iso('22:10'), wall_end: iso('22:20') };
+    await t.h.send(
+      signedPayload(
+        block({ device_session_id: 'bs-2', av_file: 'raw-1', gaps: [later] })
+      )
+    );
+    const { clock_sure: _b, ...shownLater } = later;
+    expect(t.capture().gaps).toEqual([SHOWN, shownLater]);
+  });
+
+  it('closed periods of a session of another device are not shown', async () => {
+    const t = await setup({});
+    t.h.sessions[0].deviceId = 'dev-2';
+    await t.h.send(signedPayload(block()));
+    expect(t.capture().segments).toEqual(block().segments);
+    expect(t.capture().gaps).toBeUndefined();
+  });
+
+  it('an older device: our own switches, always recorded privately', async () => {
+    const t = await setup({
+      visibility: {
+        current: 'public',
+        changedAt: iso('20:52'),
+        transitions: [
+          { visibility: 'in_camera', at: iso('20:14'), recordPrivate: false },
+          { visibility: 'public', at: iso('20:52') },
+        ],
+      },
+    });
+    const { gaps: _g, device_session_id: _s, ...older } = block();
+    await t.h.send(signedPayload(older));
+    const { at: _a, ...unplaced } = SHOWN;
+    expect(t.capture().gaps).toEqual([{ ...unplaced, recorded: true }]);
+  });
+
+  describe('from start to end', () => {
+    const nothing = (over = {}) =>
+      signedPayload({
+        device: DEVICE,
+        device_session_id: 'bs-1',
+        nothing_recorded: true,
+        gaps: [
+          {
+            ...GAP,
+            at: undefined,
+            wall_start: iso('20:00'),
+            wall_end: iso('21:30'),
+          },
+        ],
+        ...over,
+      });
+    const closedAt = (at: string) => ({
+      visibility: {
+        current: 'in_camera',
+        changedAt: at,
+        recordPrivate: false,
+        transitions: [{ visibility: 'in_camera', at }],
+      },
+      uploadMissing: { since: iso('21:31') },
+      captureAlerts: [{ kind: 'start_failed', at, receivedAt: at }],
+    });
+
+    it('ends the session, with the trace and no alert', async () => {
+      const t = await setup(closedAt(iso('20:00')), { av_file: undefined });
+      await t.h.send(nothing());
+      expect(lastFrame(t.h).payload.status).toBe('applied');
+      const s = t.h.sessions[0];
+      expect(s).toMatchObject({
+        status: 'complete',
+        completedAt: expect.any(Date),
+        metadata: { nothingRecorded: { at: expect.any(String) } },
+      });
+      expect(s.metadata.uploadMissing).toBeUndefined();
+      expect(t.h.notifier.systemError).not.toHaveBeenCalled();
+      expect(t.capture().gaps).toHaveLength(1);
+
+      await t.h.send(nothing());
+      expect(lastFrame(t.h).payload.status).toBe('duplicate');
+      expect(t.events).toHaveBeenCalledTimes(1);
+    });
+
+    it('dismisses the alerts that say it has not arrived', async () => {
+      const t = await setup(closedAt(iso('20:00')));
+      const dismiss = vi.fn().mockResolvedValue(true);
+      Object.assign(t.h.notifier, {
+        dismiss,
+        list: async () => ({
+          notifications: [
+            'bb:session-stuck-stopping:bs-1',
+            'bb:recording-unconfirmed:bs-1',
+            'bb:recording-unconfirmed:bs-9',
+          ].map((dedupeKey, id) => ({ id, status: 'new', dedupeKey })),
+        }),
+      });
+      await t.h.send(nothing());
+      expect(dismiss.mock.calls.flat().sort()).toEqual([0, 1]);
+    });
+
+    it('with public time by our own record: one critical alert', async () => {
+      const t = await setup(closedAt(iso('20:14')));
+      await t.h.send(nothing());
+      await t.h.send(nothing());
+      expect(keysOf(t.h)).toEqual(['bb:public-not-recorded:bs-1']);
+      expect(t.h.notifier.systemError).toHaveBeenCalledWith(
+        expect.objectContaining({ severity: 'critical' })
+      );
+    });
+
+    it('a minute of public time is not worth one', async () => {
+      const t = await setup(closedAt(iso('20:01')));
+      await t.h.send(nothing());
+      expect(t.h.notifier.systemError).not.toHaveBeenCalled();
+    });
+
+    it('leaves the recording the record already has alone', async () => {
+      const before = {
+        av_file: 'raw-1',
+        public_file: 'public-1',
+        redaction_status: 'complete',
+        duration_s: 60,
+        segments: SEGMENTS,
+        manifest_digest: 'd',
+        manifest_content_digest: 'd',
+      };
+      const t = await setup(closedAt(iso('20:00')), before);
+      await t.h.send(nothing({ segments: [], duration_s: 0 }));
+      const { gaps, ...kept } = t.capture();
+      expect(kept).toEqual({ device: DEVICE, ...before });
+      expect(gaps).toHaveLength(1);
+    });
+
+    it.each([
+      ['no session', { device_session_id: undefined }, {}],
+      ['a session of another record', {}, { civicpressSessionId: 'pv-2' }],
+      ['a session of another device', {}, { deviceId: 'dev-2' }],
+    ])('is refused for good when it names %s', async (_w, over, of) => {
+      const t = await setup(closedAt(iso('20:00')));
+      Object.assign(t.h.sessions[0], of);
+      await t.h.send(nothing(over));
+      expect(lastFrame(t.h).payload).toMatchObject({
+        code: 'ERR_NOT_OWNER',
+        retryable: false,
+      });
+      expect(t.h.sessions[0].status).toBe('stopping');
+      expect(t.h.records.writes).toBe(0);
+    });
+
+    it('a file that arrived is believed over it', async () => {
+      const t = await setup({ recording: { fileId: 'raw-1' } });
+      await t.h.send(nothing());
+      expect(t.h.sessions[0].status).toBe('stopping');
+      expect(t.h.sessions[0].metadata.nothingRecorded).toBeUndefined();
+    });
   });
 });

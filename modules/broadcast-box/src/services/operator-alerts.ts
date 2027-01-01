@@ -37,6 +37,8 @@
  *   bb:broadcast-not-ended:<sessionId>:<at> no proof that the broadcast ended
  *                                          when the session was closed
  *   bb:reopened-before-proof:<sessionId>:<at> public again before that proof came
+ *   bb:public-not-recorded:<sessionId>     the device recorded nothing of a
+ *                                          session that had been public
  *
  * (`bb:recording-unconfirmed:*` and `bb:recording-needs-attention:*` are
  * raised by RecordingStatusService.)
@@ -100,6 +102,10 @@ export const closedOnRequestKey = (recordId: string) =>
 /** `since`: when the box answered, so a second closed part gets its own entry. */
 export const broadcastNotEndedKey = (sessionId: string, since: string) =>
   `bb:broadcast-not-ended:${sessionId}:${since}`;
+
+/** The device recorded nothing of a session that had been public. */
+export const publicNotRecordedKey = (sessionId: string) =>
+  `bb:public-not-recorded:${sessionId}`;
 
 export const reopenedBeforeProofKey = (sessionId: string, since: string) =>
   `bb:reopened-before-proof:${sessionId}:${since}`;
