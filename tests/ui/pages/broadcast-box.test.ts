@@ -636,6 +636,37 @@ describe('broadcast-box operator page — device rows', () => {
     hasPerm = () => true;
   });
 
+  it('the open control page dialog gets the address once a PIN exists', async () => {
+    const box = {
+      ...devices[0],
+      capabilities: { protocol: { control_page: 1 } },
+    };
+    withDevices([box]);
+    const w = mount(BroadcastBoxPage, {
+      global: {
+        stubs: {
+          ...stubs,
+          ControlPageDialog: {
+            name: 'ControlPageDialog',
+            props: ['device', 'open', 'connected'],
+            emits: ['changed'],
+            template: '<div />',
+          },
+        },
+      },
+    });
+    await flushPromises();
+    await w.find('[data-testid="open-control-page"]').trigger('click');
+    const dialog = w.findComponent({ name: 'ControlPageDialog' });
+    expect(dialog.props('open')).toBe(true);
+    expect(dialog.props('device').control).toBeUndefined();
+    const control = { enabled: true, port: 8792, addresses: ['192.0.2.7'] };
+    withDevices([{ ...box, control }]);
+    dialog.vm.$emit('changed');
+    await flushPromises();
+    expect(dialog.props('device').control).toEqual(control);
+  });
+
   // A revoked device still offered "Sources" and the rename pencil.
   it('offers neither sources nor rename on a revoked device', async () => {
     hasPerm = () => true;
