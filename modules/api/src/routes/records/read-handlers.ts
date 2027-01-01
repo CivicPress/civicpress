@@ -394,7 +394,7 @@ export function registerReadRoutes(
         // draft's id returned 200 with the full body, and until 2026-09-30
         // any login at all was enough. 404 rather than 403: whether an
         // unpublished record exists at a given id is itself not public.
-        if (!(await canSeeStatus(user, record.status))) {
+        if (!(await canSeeStatus(user, record.status, record.workflowState))) {
           throw new HttpError(404, 'Record not found', 'RECORD_NOT_FOUND');
         }
 
@@ -459,51 +459,48 @@ export function registerReadRoutes(
           }
         );
 
-        // For public users, only allow access to published records
-        // For authenticated users with edit permission, allow access to drafts too
+        // An editor gets their draft (getDraftOrRecord returns one only to
+        // callers with records:edit). Everyone else gets the record's file
+        // only if the record route would serve it: the same gate as GET /:id
+        // (status in the public list, not "Internal only", or
+        // records:view_unpublished). It used to check the literal
+        // 'published' for visitors only, so an internal-only record and, for
+        // any signed-in account, a draft file were served whole, while an
+        // archived record was refused.
         const user = req.user;
-
-        if (!user) {
-          // Public users: verify the record is published before allowing access
-          const publishedRecord = await recordsService.getRecord(id);
-          if (!publishedRecord || publishedRecord.status !== 'published') {
+        let record;
+        const draftOrRecord = user
+          ? await recordsService.getDraftOrRecord(id, user)
+          : null;
+        if (draftOrRecord?.isDraft) {
+          // For drafts, construct raw content from draft data
+          const frontmatterYaml = await recordsService.getFrontmatterYaml(
+            id,
+            user
+          );
+          const content =
+            draftOrRecord.markdownBody || draftOrRecord.content || '';
+          record = {
+            id: draftOrRecord.id,
+            title: draftOrRecord.title,
+            type: draftOrRecord.type,
+            status: draftOrRecord.status,
+            content: frontmatterYaml
+              ? `---\n${frontmatterYaml}\n---\n\n${content}`
+              : content,
+            metadata: draftOrRecord.metadata || {},
+            path: draftOrRecord.path,
+            created: draftOrRecord.created_at,
+            author: draftOrRecord.author || draftOrRecord.created_by,
+          };
+        } else {
+          const row = await recordsService.getRecord(id);
+          if (
+            !row ||
+            !(await canSeeStatus(user, row.status, row.workflowState))
+          ) {
             throw new HttpError(404, 'Record not found', 'RECORD_NOT_FOUND');
           }
-        }
-        // For authenticated users, getDraftOrRecord will handle draft vs published logic
-        // But getRawRecord only works for published records (files exist)
-        // So we'll check draft first for authenticated users, then fall back to raw
-        let record;
-        if (user) {
-          // For authenticated users, check if it's a draft first
-          const draftOrRecord = await recordsService.getDraftOrRecord(id, user);
-          if (draftOrRecord?.isDraft) {
-            // For drafts, construct raw content from draft data
-            const frontmatterYaml = await recordsService.getFrontmatterYaml(
-              id,
-              user
-            );
-            const content =
-              draftOrRecord.markdownBody || draftOrRecord.content || '';
-            record = {
-              id: draftOrRecord.id,
-              title: draftOrRecord.title,
-              type: draftOrRecord.type,
-              status: draftOrRecord.status,
-              content: frontmatterYaml
-                ? `---\n${frontmatterYaml}\n---\n\n${content}`
-                : content,
-              metadata: draftOrRecord.metadata || {},
-              path: draftOrRecord.path,
-              created: draftOrRecord.created_at,
-              author: draftOrRecord.author || draftOrRecord.created_by,
-            };
-          } else {
-            // For published records, get raw file content
-            record = await recordsService.getRawRecord(id);
-          }
-        } else {
-          // Public users: only get published records via getRawRecord
           record = await recordsService.getRawRecord(id);
         }
 

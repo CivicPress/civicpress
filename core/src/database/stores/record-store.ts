@@ -46,6 +46,29 @@ const MEDIA_FILE_KEYS = [
   'agenda',
 ] as const;
 
+/**
+ * A date in the one text form the `records` date columns hold: SQLite's own
+ * CURRENT_TIMESTAMP form, UTC, `YYYY-MM-DD HH:MM:SS`. Lists sort these
+ * columns as TEXT, so a second form (`2026-12-31T23:18:08.779Z`) sorts above
+ * every same-day row in the other form, whatever the time (Mac check of
+ * 2fb72349). Null for anything that is not a date. A form with a space and no
+ * zone is read as UTC, as SQLite writes it.
+ */
+export function toDbTimestamp(value: unknown): string | null {
+  let ms = NaN;
+  if (value instanceof Date) ms = value.getTime();
+  else if (typeof value === 'string' && value.trim()) {
+    const v = value.trim();
+    ms = Date.parse(
+      /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(v)
+        ? `${v.replace(' ', 'T')}Z`
+        : v
+    );
+  }
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+}
+
 export class RecordStore {
   private adapter: DatabaseAdapter;
   private searchService?: SearchService;
@@ -361,8 +384,8 @@ export class RecordStore {
         recordData.linked_geography_files,
         recordData.path,
         recordData.author,
-        recordData.created_at ?? null,
-        recordData.updated_at ?? null,
+        toDbTimestamp(recordData.created_at),
+        toDbTimestamp(recordData.updated_at),
       ]
     );
 
@@ -497,8 +520,9 @@ export class RecordStore {
   /**
    * Which records does this storage file belong to, and are any of them public?
    *
-   *   'public'      — a `records` row whose status is in `publicStatuses`
-   *                   references the file.
+   *   'public'      — a `records` row whose status is in `publicStatuses`,
+   *                   and that is not marked "Internal only", references the
+   *                   file.
    *   'unpublished' — only records that are not public yet reference it: a
    *                   `records` row in any other status, or an editor draft in
    *                   `record_drafts`.
@@ -568,12 +592,22 @@ export class RecordStore {
       `%${filePath}#%`,
     ]);
 
-    const statuses = await this.adapter.query<{ status: string | null }>(
-      `SELECT DISTINCT status FROM records
+    const statuses = await this.adapter.query<{
+      status: string | null;
+      workflow_state: string | null;
+    }>(
+      `SELECT DISTINCT status, workflow_state FROM records
        WHERE attached_files LIKE ? OR content LIKE ? OR ${mediaMatch}`,
       [needle, needle, ...mediaParams]
     );
-    if (statuses.some((row) => publicStatuses.includes(String(row.status)))) {
+    // A record marked "Internal only" is not public, nor are its files.
+    if (
+      statuses.some(
+        (row) =>
+          row.workflow_state !== 'internal_only' &&
+          publicStatuses.includes(String(row.status))
+      )
+    ) {
       return 'public';
     }
     if (statuses.length > 0) return 'unpublished';
@@ -592,7 +626,7 @@ export class RecordStore {
     updates: {
       title?: string;
       status?: string;
-      workflow_state?: string;
+      workflow_state?: string | null;
       content?: string;
       metadata?: string;
       // `null` writes SQL NULL — saga compensation uses it to reset fields
@@ -649,9 +683,13 @@ export class RecordStore {
       fields.push('linked_geography_files = ?');
       values.push(updates.linked_geography_files);
     }
-    if (updates.created_at !== undefined) {
+    const createdAt =
+      updates.created_at !== undefined
+        ? toDbTimestamp(updates.created_at)
+        : null;
+    if (createdAt !== null) {
       fields.push('created_at = ?');
-      values.push(updates.created_at);
+      values.push(createdAt);
     }
 
     fields.push('updated_at = CURRENT_TIMESTAMP');
@@ -791,9 +829,10 @@ export class RecordStore {
       linkedGeographyId?: string;
       /**
        * Also return rows whose workflow state is `internal_only`, which are
-       * left out by default. Whether a record can be read by the public is
-       * decided by its status alone, so a service that must see EVERY record
-       * (recordings to redact, check or transcribe) has to ask for them.
+       * left out by default. Such a record is not public whatever its status
+       * (2027-01-01); a service that must see EVERY record (recordings to
+       * redact, check or transcribe) asks for them, and so does the API for
+       * callers who may see unpublished records (staff must find them).
        */
       includeInternalOnly?: boolean;
     } = {}

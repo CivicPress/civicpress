@@ -65,6 +65,21 @@ export class DraftConflictError extends ConflictError {
 }
 
 /**
+ * The draft is marked "Internal only" (workflow state `internal_only`): it is
+ * not published. Publishing it used to clear the mark and publish anyway.
+ */
+export class DraftInternalOnlyError extends ConflictError {
+  override code = 'DRAFT_INTERNAL_ONLY';
+
+  constructor(draftId: string) {
+    super(
+      `Draft '${draftId}' is marked internal only: change its editorial state before publishing`,
+      draftId
+    );
+  }
+}
+
+/**
  * Template Domain Errors
  */
 
@@ -183,7 +198,9 @@ export class GitError extends CivicPressError {
   constructor(message: string, operation?: string, details?: unknown) {
     super(message, {
       operation,
-      ...(details && typeof details === 'object' && details !== null ? { details } : {}),
+      ...(details && typeof details === 'object' && details !== null
+        ? { details }
+        : {}),
     });
   }
 }
@@ -213,7 +230,9 @@ export class WorkflowError extends CivicPressError {
   constructor(message: string, workflowId?: string, details?: unknown) {
     super(message, {
       ...(workflowId && { workflowId }),
-      ...(details && typeof details === 'object' && details !== null ? { details } : {}),
+      ...(details && typeof details === 'object' && details !== null
+        ? { details }
+        : {}),
     });
   }
 }
@@ -239,7 +258,11 @@ export class WorkflowTransitionError extends ValidationError {
 export class ModuleManifestInvalid extends ValidationError {
   override code = 'MODULE_MANIFEST_INVALID';
 
-  constructor(message: string, manifestPath?: string, validationErrors?: unknown) {
+  constructor(
+    message: string,
+    manifestPath?: string,
+    validationErrors?: unknown
+  ) {
     super(message, {
       ...(manifestPath && { manifestPath }),
       ...(validationErrors !== undefined && validationErrors !== null

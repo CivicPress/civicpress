@@ -125,7 +125,9 @@ export class RecordsFrontmatterAndPublish {
     // by-id reads — otherwise it is the way around them. Null becomes a 404 in
     // the handler, which is the right answer: the existence of an unpublished
     // record at a given id is not public either.
-    if (!(await canSeeStatus(user, recordData.status))) {
+    if (
+      !(await canSeeStatus(user, recordData.status, recordData.workflowState))
+    ) {
       return null;
     }
 
@@ -353,6 +355,17 @@ export class RecordsFrontmatterAndPublish {
     if (!hasPermission) {
       throw new Error(
         `Permission denied: Cannot publish records of type '${draft.type}'`
+      );
+    }
+
+    // A draft marked "Internal only" is not published (the publish saga
+    // refuses it too; answered here so the caller gets a 409, not a 500).
+    if (draft.workflow_state === 'internal_only') {
+      throw new HttpError(
+        409,
+        'This draft is marked internal only: change its editorial state before publishing',
+        'DRAFT_INTERNAL_ONLY',
+        { details: { id } }
       );
     }
 

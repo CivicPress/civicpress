@@ -568,6 +568,7 @@ const {
   draftSync,
   savedStatus,
   revertRefusedStatus,
+  publishedVersion,
 });
 
 // Save. Not while someone else holds the lock (the person's own lock never
@@ -769,6 +770,7 @@ defineExpose({
         :is-draft="isDraft"
         :has-unpublished-changes="hasUnpublishedChanges"
         :published-version="publishedVersion"
+        :internal-only="form.workflowState === 'internal_only'"
         :is-editing="isEditing"
         :autosave-status="autosaveStatus"
         :last-saved="lastSaved"

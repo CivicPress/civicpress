@@ -127,7 +127,7 @@ export interface UpdateRecordRequest {
   title?: string;
   content?: string;
   status?: string; // Legal status (stored in YAML + DB)
-  workflowState?: string; // Internal editorial status (DB-only, never in YAML)
+  workflowState?: string | null; // Internal editorial status (DB-only; "Internal only" is also written to the file). null clears it
   relativePath?: string;
   skipSaga?: boolean; // Skip saga pattern (for sync operations that update DB only)
   skipFileGeneration?: boolean; // Skip file generation/updates

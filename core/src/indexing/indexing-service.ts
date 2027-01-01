@@ -9,7 +9,7 @@ import { join, dirname, basename } from 'path';
 import * as yaml from 'js-yaml';
 import { CivicPress } from '../civic-core.js';
 import { Logger } from '../utils/logger.js';
-import { RecordParser } from '../records/record-parser.js';
+import { INTERNAL_ONLY_STATE, RecordParser } from '../records/record-parser.js';
 import { coreWarn, coreError } from '../utils/core-output.js';
 
 export interface CivicIndexEntry {
@@ -550,6 +550,11 @@ export class IndexingService {
         linkedRecords: record.linkedRecords,
         linkedGeographyFiles: record.linkedGeographyFiles,
         status: record.status,
+        // A file marked `internal_only: true` keeps its record hidden after a
+        // rebuild (the public gate reads the database mark).
+        ...(record.workflowState === INTERNAL_ONLY_STATE
+          ? { workflowState: INTERNAL_ONLY_STATE }
+          : {}),
         createdAt: record.created_at,
         updatedAt: record.updated_at,
         relativePath: ['records', entry.file].join('/'),
@@ -601,6 +606,14 @@ export class IndexingService {
         title: record.title,
         content: record.content,
         status: record.status,
+        // Sets the "Internal only" mark from the file, never clears it: a
+        // file without the line may predate it (files did not carry it before
+        // 2027-01-01), and a wrong clear would put a hidden record back in
+        // public view. The mark comes off through the editor, which rewrites
+        // the file.
+        ...(record.workflowState === INTERNAL_ONLY_STATE
+          ? { workflowState: INTERNAL_ONLY_STATE }
+          : {}),
         skipSaga: true, // Skip saga during sync - we're syncing FROM files TO DB
         skipFileGeneration: true, // Don't update files during sync
         skipAudit: true, // Skip audit logging during sync

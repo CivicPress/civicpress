@@ -1932,6 +1932,29 @@ describe('SessionController', () => {
         );
       });
 
+      it('does not fail at once a session whose failed start then recovered', async () => {
+        const sm = prime();
+        const recovered = {
+          ...live,
+          metadata: {
+            captureAlerts: [
+              { kind: 'start_failed', part: null, detail: 'no audio' },
+              { kind: 'recovered', part: 1, detail: '' },
+            ],
+          },
+        };
+        sm.list.mockResolvedValue([recovered]);
+        sm.getById.mockResolvedValue(recovered);
+        const result = await buildController().reconcileWithDeviceReport(
+          'device-id',
+          { sessionId: null },
+          T0
+        );
+        // Not "never started": the normal loss grace applies instead.
+        expect(result).toEqual([]);
+        expect(sm.update).not.toHaveBeenCalled();
+      });
+
       it('does not fail a start_failed session the device still reports recording', async () => {
         const sm = prime();
         const resumed = {

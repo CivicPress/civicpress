@@ -18,6 +18,11 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { parseFrontmatter } from '@civicpress/core';
 import { resolveInsideRecordsRoot } from '../utils/record-path-guard.js';
+// Staff only (records:view_unpublished): the validator reads the record
+// FILES, in every status, and answers with their header and text. With
+// records:view a signed-in public account read drafts and internal-only
+// records through it. Nothing public calls these routes.
+import { VIEW_UNPUBLISHED } from '../services/records-service/visibility.js';
 
 type Severity = 'error' | 'warning' | 'info';
 function isSeverity(val: unknown): val is Severity {
@@ -65,7 +70,7 @@ export function createValidationRouter() {
   // POST /api/validation/record - Validate a single record
   router.post(
     '/record',
-    requirePermission('records:view'),
+    requirePermission(VIEW_UNPUBLISHED),
     [
       body('recordId')
         .isString()
@@ -126,7 +131,7 @@ export function createValidationRouter() {
   // POST /api/validation/bulk - Validate multiple records
   router.post(
     '/bulk',
-    requirePermission('records:view'),
+    requirePermission(VIEW_UNPUBLISHED),
     [
       // Each entry starts a synchronous search of the records tree, so the
       // list is bounded, and its entries are checked: `isArray()` alone said
@@ -209,7 +214,7 @@ export function createValidationRouter() {
   // GET /api/validation/status - Get validation status and issues
   router.get(
     '/status',
-    requirePermission('records:view'),
+    requirePermission(VIEW_UNPUBLISHED),
     [
       isName(query('type').optional(), 'Type'),
       query('severity')
@@ -276,7 +281,7 @@ export function createValidationRouter() {
   // GET /api/validation/record/:recordId - Validate a specific record by ID
   router.get(
     '/record/:recordId',
-    requirePermission('records:view'),
+    requirePermission(VIEW_UNPUBLISHED),
     [
       param('recordId')
         .isString()

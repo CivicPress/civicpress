@@ -14,6 +14,7 @@ import {
   runSimpleColumnMigrations,
   runAuditLogMigrations,
   runDraftVersionMigrations,
+  normalizeRecordDateForms,
   ensureRecordLocksWithoutFk,
   ensureWorkflowStateColumn,
   runUserSecurityMigrations,
@@ -228,6 +229,8 @@ export class SQLiteAdapter implements DatabaseAdapter {
     await ensureWorkflowStateColumn(exec, 'record_drafts');
     // Step 4b: draft version + last editor session (stale-save check)
     await runDraftVersionMigrations(exec);
+    // Step 4c: one text form in the records date columns (sorted as text)
+    await normalizeRecordDateForms(exec);
 
     // Step 5: user security migrations
     await runUserSecurityMigrations(exec);

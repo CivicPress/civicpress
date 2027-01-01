@@ -7,6 +7,7 @@
 import { Saga, SagaContext, SagaStep } from './types.js';
 import { BaseSagaStep } from './saga-step.js';
 import { DatabaseService } from '../database/database-service.js';
+import { toDbTimestamp } from '../database/stores/record-store.js';
 import { RecordManager, RecordData } from '../records/record-manager.js';
 import { GitEngine } from '../git/git-engine.js';
 import { HookSystem } from '../hooks/hook-system.js';
@@ -20,7 +21,10 @@ import { RecordParser } from '../records/record-parser.js';
 import { RecordSchemaValidator } from '../records/record-schema-validator.js';
 import { ensureDirectoryForRecordPath } from '../utils/record-paths.js';
 import { parseFrontmatter } from '../utils/frontmatter.js';
-import { RecordValidationError } from '../errors/domain-errors.js';
+import {
+  DraftInternalOnlyError,
+  RecordValidationError,
+} from '../errors/domain-errors.js';
 import {
   keepServerOwnedFields,
   serverOwnedFieldsLockKey,
@@ -96,6 +100,9 @@ class MoveToRecordsStep extends BaseSagaStep<PublishDraftContext, RecordData> {
     const draft = await this.db.getDraft(context.draftId);
     if (!draft) {
       throw new Error(`Draft not found: ${context.draftId}`);
+    }
+    if (draft.workflow_state === 'internal_only') {
+      throw new DraftInternalOnlyError(context.draftId);
     }
 
     context.draft = draft;
@@ -184,7 +191,10 @@ class MoveToRecordsStep extends BaseSagaStep<PublishDraftContext, RecordData> {
         status: updatedRecord.status,
         workflow_state: null, // Clear editorial state
         updated_at: updatedRecord.updated_at,
-        ...(createdAt !== existingRecord.created_at && {
+        // Compared as times: the row holds the database's text form, so a
+        // text comparison rewrote the date of every older record (Mac check).
+        ...(toDbTimestamp(createdAt) !==
+          toDbTimestamp(existingRecord.created_at) && {
           created_at: createdAt,
         }),
         geography: updatedRecord.geography

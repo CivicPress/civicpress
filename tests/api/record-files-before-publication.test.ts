@@ -286,6 +286,37 @@ describe('S4: a record’s files stay closed to guests until the record is publi
     }
   });
 
+  it('"Internal only" closes a public record’s files to guests at once, and taking the mark off opens them again (2027-01-01)', async () => {
+    const s = await bbSession();
+    await setStatus(clerkToken, s.id, 'published');
+    await expectBoth('guest', s.video, 200);
+    const current = await context.civic.getRecordManager().getRecord(s.id);
+
+    // The clerk marks the record internal only: its draft, saved.
+    const marked = await request(app())
+      .put(`/api/v1/records/${s.id}/draft`)
+      .set('Authorization', `Bearer ${clerkToken}`)
+      .send({
+        title: current.title,
+        type: 'session',
+        workflowState: 'internal_only',
+      });
+    expect(marked.status, JSON.stringify(marked.body)).toBe(200);
+    for (const id of [s.video, s.transcript, s.attachment]) {
+      for (const who of GUESTS) await expectBoth(who, id, 404);
+      await expectBoth('clerk', id, 200);
+    }
+
+    const unmarked = await request(app())
+      .put(`/api/v1/records/${s.id}/draft`)
+      .set('Authorization', `Bearer ${clerkToken}`)
+      .send({ title: current.title, type: 'session', workflowState: 'draft' });
+    expect(unmarked.status).toBe(200);
+    for (const id of [s.video, s.transcript, s.attachment]) {
+      await expectBoth('guest', id, 200);
+    }
+  });
+
   it('check 2b: the public STATUS LIST decides, not the word "published" (draft → archived)', async () => {
     const s = await bbSession();
     await setStatus(adminToken, s.id, 'archived');

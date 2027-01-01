@@ -605,6 +605,8 @@
       "publicSeesOlderVersion": "Your saved changes are not public yet. The public still sees the version published on {date}.",
       "publicSeesOlderVersionNoDate": "Your saved changes are not public yet. The public still sees the published version.",
       "publishChanges": "Publish changes",
+      "internalOnlyNotPublished": "Marked Internal Only: this draft will not be published. Change its editorial state to publish it.",
+      "internalOnlyHiddenFromPublic": "Marked Internal Only: the public can no longer see this record or its files. Change its editorial state to make it public again.",
       "saveOptions": "Save options",
       "publish": "Publish",
       "publishShort": "Pub",

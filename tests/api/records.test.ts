@@ -1083,6 +1083,51 @@ describe('API Records Integration', () => {
       ).toBe(true);
     });
 
+    it('a draft marked internal only is refused at publish (409), and the record leaves public view', async () => {
+      const app = context.api.getApp();
+      const created = await request(app)
+        .post('/api/v1/records')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          type: 'policy',
+          title: 'Public policy',
+          content: '# Public\n\nThe public text.',
+        });
+      const id = created.body.data.id;
+      await request(app)
+        .post(`/api/v1/records/${id}/publish`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ status: 'published' });
+      await request(app)
+        .put(`/api/v1/records/${id}/draft`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          title: 'Public policy',
+          type: 'policy',
+          markdownBody: '# Staff\n\nStaff-only notes.',
+          workflowState: 'internal_only',
+        });
+
+      const refused = await request(app)
+        .post(`/api/v1/records/${id}/publish`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ status: 'published' });
+      expect(refused.status).toBe(409);
+      expect(refused.body.success).toBe(false);
+      expect(JSON.stringify(refused.body)).toContain('DRAFT_INTERNAL_ONLY');
+
+      // Marked internal only: no longer public at all (2027-01-01), and the
+      // staff notes were never published.
+      const publicRead = await request(app).get(`/api/v1/records/${id}`);
+      expect(publicRead.status).toBe(404);
+      expect(JSON.stringify(publicRead.body)).not.toContain('Staff-only');
+      const edit = await request(app)
+        .get(`/api/v1/records/${id}?edit=true`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(edit.body.data.isDraft).toBe(true);
+      expect(edit.body.data.workflowState).toBe('internal_only');
+    });
+
     it('should return published record when edit=false', async () => {
       // Create draft, then publish to create published record
       // Create draft first

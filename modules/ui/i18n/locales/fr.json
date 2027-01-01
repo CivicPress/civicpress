@@ -585,6 +585,8 @@
       "publicSeesOlderVersion": "Vos modifications enregistrées ne sont pas encore publiques. Le public voit toujours la version publiée le {date}.",
       "publicSeesOlderVersionNoDate": "Vos modifications enregistrées ne sont pas encore publiques. Le public voit toujours la version publiée.",
       "publishChanges": "Publier les modifications",
+      "internalOnlyNotPublished": "Marqué « Interne uniquement » : ce brouillon ne sera pas publié. Changez son état éditorial pour le publier.",
+      "internalOnlyHiddenFromPublic": "Marqué « Interne uniquement » : le public ne voit plus ce document ni ses fichiers. Changez son état éditorial pour le rendre de nouveau public.",
       "saveOptions": "Options d'enregistrement",
       "publish": "Publier",
       "publishShort": "Pub",

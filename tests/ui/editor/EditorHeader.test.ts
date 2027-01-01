@@ -734,6 +734,21 @@ describe('EditorHeader — what "published" means comes from configuration', () 
       expect(notice(wrapper).exists()).toBe(false);
     });
 
+    it('offers no Publish button on an archived record, like the menu', () => {
+      const wrapper = mountHeader({
+        status: 'archived',
+        isDraft: true,
+        publishedVersion: {
+          status: 'archived',
+          updatedAt: published.updatedAt,
+        },
+      });
+      expect(notice(wrapper).exists()).toBe(true);
+      expect(wrapper.find('[data-testid="publish-changes"]').exists()).toBe(
+        false
+      );
+    });
+
     it('says so without a date when the date is unknown', () => {
       const wrapper = mountHeader({
         status: 'published',
@@ -743,6 +758,72 @@ describe('EditorHeader — what "published" means comes from configuration', () 
       expect(notice(wrapper).text()).toContain(
         'records.editor.publicSeesOlderVersionNoDate'
       );
+    });
+  });
+
+  describe('a draft marked "Internal only" is not published', () => {
+    const published = {
+      status: 'published',
+      updatedAt: '2026-12-30T21:33:33.000Z',
+    };
+    const notice = (wrapper: ReturnType<typeof mountHeader>) =>
+      wrapper.find('[data-testid="internal-only-not-published"]');
+    const saveAndPublishItem = (wrapper: ReturnType<typeof mountHeader>) =>
+      menuOf(wrapper).find(
+        (item) => item.label === 'records.editor.saveAndPublish'
+      ) as MenuItem & { disabled?: boolean };
+
+    it('does not offer Publish and says why (never published)', () => {
+      const wrapper = mountHeader({
+        status: 'draft',
+        isDraft: true,
+        internalOnly: true,
+      });
+      expect(notice(wrapper).text()).toContain(
+        'records.editor.internalOnlyNotPublished'
+      );
+      expect(saveAndPublishItem(wrapper).disabled).toBe(true);
+    });
+
+    it('says the public no longer sees a record that was public', () => {
+      const wrapper = mountHeader({
+        status: 'published',
+        isDraft: true,
+        publishedVersion: published,
+        internalOnly: true,
+      });
+      expect(notice(wrapper).text()).toContain(
+        'records.editor.internalOnlyHiddenFromPublic'
+      );
+      // the S11 notice (with its Publish button) is replaced, not added to
+      expect(
+        wrapper.find('[data-testid="public-sees-older-version"]').exists()
+      ).toBe(false);
+      expect(wrapper.find('[data-testid="publish-changes"]').exists()).toBe(
+        false
+      );
+      expect(saveAndPublishItem(wrapper).disabled).toBe(true);
+    });
+
+    it('says so too on the published record itself (no draft)', () => {
+      const wrapper = mountHeader({
+        status: 'published',
+        isDraft: false,
+        internalOnly: true,
+      });
+      expect(notice(wrapper).text()).toContain(
+        'records.editor.internalOnlyHiddenFromPublic'
+      );
+    });
+
+    it('leaves everything as before when not marked', () => {
+      const wrapper = mountHeader({
+        status: 'published',
+        isDraft: true,
+        publishedVersion: published,
+      });
+      expect(notice(wrapper).exists()).toBe(false);
+      expect(saveAndPublishItem(wrapper).disabled).toBeFalsy();
     });
   });
 
