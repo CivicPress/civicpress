@@ -80,6 +80,14 @@ UNKNOWN, no stream-copy of the raw, no whole-file transcript), mid-way failure
   names it. Another one than `av_file` → HOLD. What is declared for the
   record's other recordings is kept in `other_recordings`, by file id, and used
   only when that file is the record's; nobody vouches for a new recording.
+- `gaps` — the closed periods of the meeting: when, and whether they were
+  recorded. Public with the record, and nothing but times. The device's list
+  decides; a press it knows nothing about, and every period of a device that
+  sends no list, counts as recorded. Each session keeps its own
+  (`metadata.closedGaps`), and the record's is rebuilt from all of them. Where
+  a period was not recorded and nothing is closed in the file, a 0.1 s closed
+  segment hides the edges. A manifest with `nothing_recorded` writes only
+  `gaps`, and completes its session.
 - The transcription worker reads the ranges declared public; the whole file
   only under `all_public`. `transcript_av_file` says what it was made from.
 

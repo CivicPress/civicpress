@@ -101,7 +101,7 @@ editor, and can land while a clerk already has a draft open:
 
 | Field                   | Written by                                                                                                                                                      |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `capture`               | BroadcastBox — upload finalize (`av_file`, `redaction_status`), the device manifest (timing, `segments`), the redaction worker (`public_file`, latch, attempts) |
+| `capture`               | BroadcastBox — upload finalize (`av_file`, `redaction_status`), the device manifest (timing, `segments`, `gaps`), the redaction worker (`public_file`, latch, attempts) |
 | `transcript_status`     | Transcription service (the transcript's trust label)                                                                                                            |
 | `media.transcript`      | Transcription service (path of the WebVTT artifact)                                                                                                             |
 | `media.transcript_data` | Transcription service (the structured transcript)                                                                                                               |

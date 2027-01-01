@@ -150,7 +150,7 @@ export function closedGapsOf(
     wall_start: new Date(r.start).toISOString(),
     wall_end: new Date(r.end).toISOString(),
     reason: 'closed',
-    recorded: true,
+    recorded: !session.metadata?.nothingRecorded,
   });
   const ours = closedTime(session, endMs);
   if (!listed) return ours.map(recorded);

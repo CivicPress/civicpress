@@ -59,8 +59,8 @@
             "required": ["wall_start", "wall_end", "reason", "recorded"],
             "properties": {
               "at": { "type": "number", "minimum": 0, "description": "Position in the recording in seconds, when known." },
-              "wall_start": { "type": "string", "format": "date-time" },
-              "wall_end": { "type": "string", "format": "date-time" },
+              "wall_start": { "format": "date-time", "description": "ISO 8601, UTC. No `type`: the record is validated as read from YAML, where a timestamp is a date object." },
+              "wall_end": { "format": "date-time", "description": "As wall_start." },
               "reason": { "type": "string", "enum": ["closed"] },
               "recorded": { "type": "boolean", "description": "true = recorded privately, false = not recorded." }
             },

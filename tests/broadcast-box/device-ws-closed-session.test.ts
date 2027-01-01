@@ -501,4 +501,129 @@ describe('a closed session over the real wire (real realtime + mounted module)',
       ])
     );
   }, 30000);
+
+  /** A closed period of `seconds`, ending `ago` seconds ago. */
+  const closedPeriod = (seconds: number, ago: number, over = {}) => ({
+    wall_start: new Date(Date.now() - (ago + seconds) * 1000).toISOString(),
+    wall_end: new Date(Date.now() - ago * 1000).toISOString(),
+    reason: 'closed',
+    recorded: false,
+    clock_sure: true,
+    ...over,
+  });
+  const manifestFor = (recordId: string, capture: unknown, digest: string) => ({
+    type: 'session.manifest',
+    payload: { session_id: recordId, digest: digest.repeat(64), capture },
+  });
+
+  it('a closed part that was not recorded: on the record once, and hidden at its edges', async () => {
+    const { controller, session, recordId, device, send, metadata } =
+      await recording(() => ({ success: true }));
+    await controller.sessionModel.update(session.id, {
+      status: 'stopping',
+      startedAt: new Date(Date.now() - 900_000),
+      stoppedAt: new Date(),
+    });
+    const gap = closedPeriod(300, 300, { at: 300 });
+    const manifest = manifestFor(
+      recordId,
+      {
+        device: device.id,
+        device_session_id: session.id,
+        duration_s: 600,
+        // No closed segment: the device must not be relied on for it.
+        segments: [{ start: 0, end: 600, visibility: 'public' }],
+        gaps: [gap],
+      },
+      'e'
+    );
+    const { clock_sure: _internal, ...shown } = gap;
+    send(manifest);
+    const file = async () =>
+      fs.readFile(
+        path.join(dataDir, (await recordManager.getRecord(recordId)).path),
+        'utf-8'
+      );
+    await vi.waitFor(async () => {
+      const { capture } = (await recordManager.getRecord(recordId)).metadata;
+      expect(capture.gaps).toEqual([shown]);
+      expect(capture.segments).toEqual([
+        { start: 0, end: 299.9, visibility: 'public' },
+        { start: 299.9, end: 300, visibility: 'in_camera' },
+        { start: 300, end: 600, visibility: 'public' },
+      ]);
+    }, 8000);
+    expect((await metadata()).closedGaps).toEqual([shown]);
+    const written = await file();
+    expect(frontmatter(written).capture.gaps).toHaveLength(1);
+
+    send(manifest);
+    await settle();
+    expect(await file()).toBe(written);
+    expect(await inbox()).toEqual([]);
+  }, 30000);
+
+  it('nothing recorded: the session is complete and no alert comes later', async () => {
+    const { controller, session, recordId, device, send } = await recording(
+      () => ({ success: true })
+    );
+    // A device whose missing recordings are alerted on.
+    send({
+      type: 'status',
+      payload: { protocol: { cmd_dedupe: 1, outbox: 1 } },
+    });
+    const now = Date.now();
+    await controller.sessionModel.update(session.id, {
+      status: 'stopping',
+      startedAt: new Date(now - 24 * 3_600_000),
+      stoppedAt: new Date(now - 23 * 3_600_000),
+      metadata: {
+        visibility: {
+          current: 'in_camera',
+          changedAt: new Date(now - 24 * 3_600_000).toISOString(),
+          transitions: [
+            {
+              visibility: 'in_camera',
+              at: new Date(now - 24 * 3_600_000).toISOString(),
+            },
+          ],
+        },
+      },
+    });
+    const gap = closedPeriod(3600, 23 * 3600);
+    const capture = {
+      device: device.id,
+      device_session_id: session.id,
+      nothing_recorded: true,
+      gaps: [gap],
+    };
+    send(manifestFor(recordId, capture, 'f'));
+    await vi.waitFor(async () => {
+      const fresh = await controller.sessionModel.getById(session.id);
+      expect(fresh.status).toBe('complete');
+      expect(fresh.metadata.nothingRecorded).toBeDefined();
+      const rec = await recordManager.getRecord(recordId);
+      expect(rec.metadata.capture.gaps).toHaveLength(1);
+      expect(rec.metadata.capture).not.toHaveProperty('segments');
+    }, 8000);
+
+    // A day later, with reports that no longer mention it.
+    const report = (at: number) =>
+      controller.reconcileWithDeviceReport(
+        device.id,
+        { sessionId: null, uploadsPending: 0, pendingRecordings: [] },
+        at
+      );
+    await report(now);
+    await report(now + 120_000);
+    await controller.sweepStuckStopping(now + 24 * 3_600_000);
+    const recordingStatus = civic
+      .getContainer()
+      .resolve('broadcastBoxRecordingStatus');
+    await recordingStatus.sweepUnconfirmed(new Date(now + 24 * 3_600_000));
+    expect(await inbox()).toEqual([]);
+    expect((await controller.sessionModel.getById(session.id)).status).toBe(
+      'complete'
+    );
+  }, 30000);
 });
