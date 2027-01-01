@@ -26,9 +26,21 @@ export interface BroadcastDevice {
   publicKey?: string;
   activeSources?: ActiveSources; // Currently active sources from status messages
   pipConfig?: PiPConfiguration; // Current PiP configuration from status messages
+  /** What it last said of its control page, while that has a PIN. */
+  lastControl?: LastControl;
   lastSeenAt?: Date;
   createdAt: Date;
   updatedAt: Date;
+}
+
+/** Kept of a device's reports about its control page. */
+export interface LastControl {
+  running: boolean;
+  port: number;
+  addresses: string[];
+  /** The operators were told of these two. */
+  wrongPins: boolean;
+  notOpen: boolean;
 }
 
 export type DeviceStatus =

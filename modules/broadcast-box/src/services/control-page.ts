@@ -9,15 +9,21 @@
 import { randomBytes, randomInt, scrypt, X509Certificate } from 'node:crypto';
 import { BlockList, isIP } from 'node:net';
 import { connect } from 'node:tls';
+import { isLimitedToBox } from './control-certificate.js';
 
 /** `control` of a status report, checked. */
 export interface ControlPageStatus {
+  /** A PIN is set. */
   enabled: boolean;
+  /** The page is open now. */
+  running: boolean;
   port: number;
   /** IP addresses only, as the box reported them. */
   addresses: string[];
   /** SHA-256 of the page's certificate, lower-case hex. */
   fingerprint: string | null;
+  /** Many wrong PINs were tried during the last hour. */
+  wrong_pins: boolean;
   error: string | null;
 }
 
@@ -57,11 +63,13 @@ export function parseControlStatus(input: unknown): ControlPageStatus | null {
       : '';
   return {
     enabled: c.enabled,
+    running: c.running === true,
     port: isPort(c.port) ? c.port : 0,
     addresses: Array.isArray(c.addresses)
       ? c.addresses.filter(isBoxAddress).slice(0, MAX_ADDRESSES)
       : [],
     fingerprint: /^[0-9a-f]{64}$/.test(fingerprint) ? fingerprint : null,
+    wrong_pins: c.wrong_pins === true,
     error:
       typeof c.error === 'string' && c.error
         ? c.error.slice(0, MAX_ERROR)
@@ -130,18 +138,25 @@ function peerCertificate(
 
 /**
  * The page's certificate (PEM), fetched from the addresses the box reported
- * and given out only when it is the one the box named.
+ * and given out only when it is the one the box named and can vouch for
+ * nothing but the box.
  */
 export async function fetchControlCertificate(
   status: Pick<ControlPageStatus, 'addresses' | 'port' | 'fingerprint'>
-): Promise<{ pem: string } | { error: 'unreachable' | 'mismatch' }> {
-  let error: 'unreachable' | 'mismatch' = 'unreachable';
+): Promise<
+  { pem: string } | { error: 'unreachable' | 'mismatch' | 'not_limited' }
+> {
+  let error: 'unreachable' | 'mismatch' | 'not_limited' = 'unreachable';
   for (const address of status.addresses) {
     const cert = await peerCertificate(address, status.port);
     if (!cert) continue;
     const found = cert.fingerprint256.replace(/:/g, '').toLowerCase();
-    if (found === status.fingerprint) return { pem: cert.toString() };
-    error = 'mismatch';
+    if (found === status.fingerprint) {
+      if (isLimitedToBox(cert, address)) return { pem: cert.toString() };
+      error = 'not_limited';
+    } else if (error === 'unreachable') {
+      error = 'mismatch';
+    }
   }
   return { error };
 }

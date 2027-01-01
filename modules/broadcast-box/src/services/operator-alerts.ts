@@ -48,6 +48,9 @@
  *   bb:returned-on-box:<sessionId>:<seq>   a return to public made on the box
  *   bb:resumed-closed:<sessionId>:<at>     resumed closed: the device did not
  *                                          say whether the session was public
+ *   bb:control-page-wrong-pins:<deviceId>  many wrong PINs on the box's page;
+ *                                          never closed by itself
+ *   bb:control-page-not-open:<deviceId>    that page has a PIN but stays closed
  *
  * (`bb:recording-unconfirmed:*` and `bb:recording-needs-attention:*` are
  * raised by RecordingStatusService.)
@@ -130,6 +133,11 @@ export const resumedClosedKey = (sessionId: string, at: string) =>
 
 export const reopenedBeforeProofKey = (sessionId: string, since: string) =>
   `bb:reopened-before-proof:${sessionId}:${since}`;
+
+export const controlPageWrongPinsKey = (deviceId: string) =>
+  `bb:control-page-wrong-pins:${deviceId}`;
+export const controlPageNotOpenKey = (deviceId: string) =>
+  `bb:control-page-not-open:${deviceId}`;
 
 /** The slice of core's OperatorNotifier used here. */
 export interface AlertNotifier {
@@ -655,6 +663,41 @@ export class BroadcastBoxAlerts {
         reported: input.heard ? input.reported : null,
       },
       dedupeKey: recordingNotAsAskedKey(input.sessionId, input.since),
+    });
+  }
+
+  /** Somebody may be guessing the PIN of a box's control page. */
+  controlPageWrongPins(input: {
+    deviceId: string;
+    label: string;
+  }): Promise<number | null> {
+    return this.raise({
+      title: `Many wrong PINs on the box's page: ${input.label}`,
+      body:
+        `Within an hour, many wrong PINs were entered on the control page of ` +
+        `this box. If nobody of your staff did this, find out who can reach ` +
+        `the box on the network, and replace the PIN.`,
+      data: { deviceId: input.deviceId },
+      dedupeKey: controlPageWrongPinsKey(input.deviceId),
+      severity: 'warning',
+    });
+  }
+
+  /** The control page has a PIN but has not been open for a while. */
+  controlPageNotOpen(input: {
+    deviceId: string;
+    label: string;
+    error: string | null;
+  }): Promise<number | null> {
+    return this.raise({
+      title: `The box's own page is not open: ${input.label}`,
+      body:
+        `If CivicPress loses this box during a closed session, nobody can ` +
+        `return to public on the box. The box keeps trying to open the page.` +
+        (input.error ? ` It reports: ${input.error}` : ''),
+      data: { deviceId: input.deviceId },
+      dedupeKey: controlPageNotOpenKey(input.deviceId),
+      severity: 'warning',
     });
   }
 

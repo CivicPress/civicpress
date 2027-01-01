@@ -36,6 +36,8 @@ import type {
   CreateDeviceRequest,
   UpdateDeviceRequest,
   DeviceStatus,
+  BroadcastDevice,
+  LastControl,
 } from '../types/index.js';
 import { BroadcastBoxErrorCode } from '../types/errors.js';
 import { clientIp } from '../utils/client-ip.js';
@@ -68,22 +70,40 @@ function noEnrollmentCodeMessage(deviceId: string): string {
 /**
  * A device as the API answers it: the stored row, plus whether its chosen
  * camera and microphone are connected and where its control page is, while the
- * device itself is connected.
+ * device itself is connected. Until it says so again, `lastControl` is where
+ * that page was open at its last report.
  */
-function deviceView<T extends { id: string }>(
-  device: T,
+function deviceView(
+  { lastControl, ...device }: BroadcastDevice,
   connectionTracker?: DeviceConnectionTracker
-): T & { sourceReadiness?: SourceReadiness; control?: ControlPageStatus } {
+): Omit<BroadcastDevice, 'lastControl'> & {
+  sourceReadiness?: SourceReadiness;
+  control?: ControlPageStatus;
+  lastControl?: Pick<LastControl, 'running' | 'port' | 'addresses'>;
+} {
   const live = connectionTracker?.getConnectionState(device.id);
+  const control = live?.connected ? live.control : undefined;
+  const view = {
+    ...device,
+    ...(!control && lastControl?.running
+      ? {
+          lastControl: {
+            running: true,
+            port: lastControl.port,
+            addresses: lastControl.addresses,
+          },
+        }
+      : {}),
+  };
   return live?.connected
     ? {
-        ...device,
+        ...view,
         ...(live.sourceReadiness
           ? { sourceReadiness: live.sourceReadiness }
           : {}),
-        ...(live.control ? { control: live.control } : {}),
+        ...(control ? { control } : {}),
       }
-    : device;
+    : view;
 }
 
 export function createDevicesRouter(
@@ -939,6 +959,15 @@ export function createDevicesRouter(
           'camera.preview.frame',
           'camera.preview.stop',
         ];
+        if (req.body.action === 'set_visibility') {
+          return res.status(400).json({
+            success: false,
+            error: {
+              message:
+                'set_visibility is no longer a device command. Use POST /api/v1/broadcast-box/sessions/:id/visibility with {"visibility": "in_camera" | "public", "record_private"?: boolean}',
+            },
+          });
+        }
         if (!allowedActions.includes(req.body.action)) {
           return res.status(400).json({
             success: false,

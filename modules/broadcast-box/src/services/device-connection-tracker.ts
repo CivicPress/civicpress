@@ -125,6 +125,10 @@ export class DeviceConnectionTracker {
   /** Realtime-layer closer (set when a realtime server is wired). */
   private connectionCloser: DeviceConnectionCloser | null = null;
   private revokedSweepRunning = false;
+  /** Told of each report about a control page. */
+  private controlListener:
+    | ((deviceId: string, control: ControlPageStatus) => void)
+    | null = null;
 
   constructor(
     private deviceManager: DeviceManager,
@@ -538,6 +542,7 @@ export class DeviceConnectionTracker {
     if (sections.sourceReadiness !== undefined)
       connection.sourceReadiness = sections.sourceReadiness;
     if (sections.control !== undefined) connection.control = sections.control;
+    if (sections.control) this.controlListener?.(deviceId, sections.control);
     this.connections.set(deviceId, connection);
   }
 
@@ -577,6 +582,12 @@ export class DeviceConnectionTracker {
           });
         });
     }, reapIntervalMs);
+  }
+
+  setControlListener(
+    listener: (deviceId: string, control: ControlPageStatus) => void
+  ): void {
+    this.controlListener = listener;
   }
 
   /** Use the realtime server to close sockets of revoked devices. */

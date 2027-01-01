@@ -12,7 +12,7 @@ import {
   vi,
 } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { scryptSync } from 'node:crypto';
+import { scryptSync, X509Certificate } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { createServer, type Server as TlsServer } from 'node:tls';
@@ -23,6 +23,8 @@ import express from 'express';
 import { initializeRoleManager } from '@civicpress/core';
 import { createControlPageRouter } from '../api/control-page.js';
 import { createDevicesRouter } from '../api/devices.js';
+import { isLimitedToBox } from '../services/control-certificate.js';
+import { FIRMWARE_CERTIFICATE } from './helpers/firmware-certificate.js';
 import {
   controlAck,
   fetchControlCertificate,
@@ -46,14 +48,7 @@ beforeAll(async () => {
     join(dir, '.civic', 'roles.yml')
   );
   initializeRoleManager(dir);
-  const [key, crt] = [join(dir, 'k.pem'), join(dir, 'c.pem')];
-  execFileSync(
-    'openssl',
-    // prettier-ignore
-    ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
-      '-nodes', '-days', '2', '-subj', '/CN=box', '-keyout', key, '-out', crt],
-    { stdio: 'ignore' }
-  );
+  const { key, crt } = certificate('box');
   pem = readFileSync(crt, 'utf8');
   fingerprint = execFileSync(
     'openssl',
@@ -73,6 +68,24 @@ afterAll(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+const SAN = 'subjectAltName=IP:127.0.0.1';
+const LIMITED =
+  'nameConstraints=critical,permitted;IP:127.0.0.1/255.255.255.255,permitted;DNS:box.invalid';
+
+/** A self-signed certificate; by default as a box on 127.0.0.1 makes it. */
+function certificate(name: string, extensions = [SAN, LIMITED], days = 820) {
+  const [key, crt] = [join(dir, `${name}.key`), join(dir, `${name}.pem`)];
+  execFileSync(
+    'openssl',
+    // prettier-ignore
+    ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+      '-nodes', '-days', String(days), '-subj', '/CN=box', '-keyout', key, '-out', crt,
+      ...extensions.flatMap((e) => ['-addext', e])],
+    { stdio: 'ignore' }
+  );
+  return { key, crt };
+}
+
 const normal = () => fingerprint.replace(/:/g, '').toLowerCase();
 
 describe('what the box reports', () => {
@@ -80,6 +93,8 @@ describe('what the box reports', () => {
     expect(
       parseControlStatus({
         enabled: true,
+        running: true,
+        wrong_pins: true,
         port: 8792,
         addresses: [
           '192.0.2.10',
@@ -99,6 +114,8 @@ describe('what the box reports', () => {
       })
     ).toEqual({
       enabled: true,
+      running: true,
+      wrong_pins: true,
       port: 8792,
       addresses: ['192.0.2.10', '2001:db8::5'],
       fingerprint: normal(),
@@ -108,6 +125,8 @@ describe('what the box reports', () => {
       parseControlStatus({ enabled: false, port: -1, fingerprint: 'abc' })
     ).toEqual({
       enabled: false,
+      running: false,
+      wrong_pins: false,
       port: 0,
       addresses: [],
       fingerprint: null,
@@ -164,6 +183,50 @@ describe('the certificate', () => {
     expect(await ask({ fingerprint: null })).toEqual({ error: 'mismatch' });
     expect(await ask({ port: 1 })).toEqual({ error: 'unreachable' });
   });
+
+  it('made by the firmware: limited to the addresses in it', () => {
+    const made = new X509Certificate(FIRMWARE_CERTIFICATE);
+    expect(isLimitedToBox(made, '192.0.2.10')).toBe(true);
+    expect(isLimitedToBox(made, '198.51.100.7')).toBe(true);
+    expect(isLimitedToBox(made, '192.0.2.11')).toBe(false);
+  });
+
+  const noSite = 'permitted;DNS:box.invalid';
+  const own = 'permitted;IP:127.0.0.1/255.255.255.255';
+  it.each([
+    ['no limits', [SAN], 820],
+    [
+      'limits that may be ignored',
+      [SAN, LIMITED.replace('critical,', '')],
+      820,
+    ],
+    [
+      'a whole network',
+      [
+        SAN,
+        `nameConstraints=critical,permitted;IP:127.0.0.0/255.0.0.0,${noSite}`,
+      ],
+      820,
+    ],
+    [
+      'another address',
+      [SAN, `${LIMITED},permitted;IP:192.0.2.1/255.255.255.255`],
+      820,
+    ],
+    ['names not shut out', [SAN, `nameConstraints=critical,${own}`], 820],
+    ['another site', [SAN, `${LIMITED},permitted;DNS:example.org`], 820],
+    [
+      'only an exclusion',
+      [SAN, 'nameConstraints=critical,excluded;DNS:example.org'],
+      820,
+    ],
+    ['a name of its own', [`${SAN},DNS:example.org`, LIMITED], 820],
+    ['too long a life', [SAN, LIMITED], 900],
+  ])('with %s is refused', (_what, extensions, days) => {
+    const { crt } = certificate('other', extensions, days);
+    const made = new X509Certificate(readFileSync(crt));
+    expect(isLimitedToBox(made, '127.0.0.1')).toBe(false);
+  });
 });
 
 describe('routes', () => {
@@ -172,6 +235,7 @@ describe('routes', () => {
   let live: any;
   let connected: boolean;
   let status: string;
+  let lastControl: any;
   const logged: unknown[] = [];
   const log = (...a: unknown[]) => void logged.push(a);
   const logger = { info: log, warn: log, error: log, debug: log } as any;
@@ -180,6 +244,7 @@ describe('routes', () => {
     id: UUID,
     deviceUuid: UUID,
     status,
+    lastControl,
     capabilities: { protocol: { control_page: 1 } },
   });
   const devices = {
@@ -203,7 +268,14 @@ describe('routes', () => {
     });
     app.use(
       '/devices',
-      createDevicesRouter(devices, {} as any, logger, tracker)
+      createDevicesRouter(
+        devices,
+        {} as any,
+        logger,
+        tracker,
+        undefined,
+        commands as any
+      )
     );
     app.use(
       '/devices',
@@ -218,6 +290,7 @@ describe('routes', () => {
   beforeEach(() => {
     connected = true;
     status = 'active';
+    lastControl = undefined;
     logged.length = 0;
     visits = 0;
     live = {
@@ -225,6 +298,8 @@ describe('routes', () => {
       protocol: { control_page: 1 },
       control: {
         enabled: true,
+        running: true,
+        wrong_pins: false,
         port: boxPort,
         addresses: ['127.0.0.1'],
         fingerprint: normal(),
@@ -332,9 +407,62 @@ describe('routes', () => {
   it('connects nowhere without a fingerprint from the box', async () => {
     live.control.fingerprint = null;
     expect((await call('GET', CERT)).status).toBe(409);
+    live.control = { ...live.control, fingerprint: normal(), running: false };
+    expect((await call('GET', CERT)).status).toBe(409);
     live.control = undefined;
     expect((await call('GET', CERT)).status).toBe(409);
     expect(visits).toBe(0);
+  });
+
+  it('a switch sent as a device command is told where to go', async () => {
+    const res = await fetch(`${base}/${UUID}/command`, {
+      method: 'POST',
+      headers: { 'x-role': 'admin', 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'set_visibility', payload: {} }),
+    });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error.message).toContain(
+      '/sessions/:id/visibility'
+    );
+    expect(commands.executeCommand).not.toHaveBeenCalled();
+  });
+
+  it('gives out no certificate that is not limited to the box', async () => {
+    const { key, crt } = certificate('open', [SAN]);
+    const cert = readFileSync(crt);
+    const open = createServer({ key: readFileSync(key), cert });
+    await new Promise<void>((r) => open.listen(0, '127.0.0.1', () => r()));
+    live.control.port = (open.address() as AddressInfo).port;
+    live.control.fingerprint = new X509Certificate(cert).fingerprint256
+      .replace(/:/g, '')
+      .toLowerCase();
+    const res = await call('GET', CERT);
+    await new Promise((r) => open.close(r));
+    expect(res.status).toBe(502);
+    const text = await res.text();
+    expect(text).toContain('CERTIFICATE_NOT_LIMITED');
+    expect(text).not.toContain('BEGIN CERTIFICATE');
+    expect(JSON.stringify(logged)).toContain('not_limited');
+  });
+
+  it('gives the last known address only while there is no report', async () => {
+    const seen = async () => (await (await call('GET', '')).json()).devices[0];
+    lastControl = {
+      running: true,
+      port: 8792,
+      addresses: ['192.0.2.7'],
+      wrongPins: true,
+      notOpen: false,
+    };
+    expect((await seen()).lastControl).toBeUndefined();
+    live.connected = false;
+    expect((await seen()).lastControl).toEqual({
+      running: true,
+      port: 8792,
+      addresses: ['192.0.2.7'],
+    });
+    lastControl.running = false;
+    expect((await seen()).lastControl).toBeUndefined();
   });
 
   it('the page is part of the device while it is connected', async () => {

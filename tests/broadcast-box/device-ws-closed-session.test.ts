@@ -730,7 +730,24 @@ describe('a closed session over the real wire (real realtime + mounted module)',
         },
       };
     };
-    const connect = async () => {
+    const status = () =>
+      JSON.stringify({
+        type: 'status',
+        payload: {
+          timestamp: Date.now() / 1000,
+          ...(box.held
+            ? { held_session: block(), session: { session_id: null } }
+            : { session: { ...block(), state: 'capturing' } }),
+          streaming: { configured: true, streaming: box.streaming },
+          control: {
+            enabled: true,
+            running: true,
+            port: 8792,
+            addresses: ['192.0.2.7'],
+          },
+        },
+      });
+    const connect = async (statusAtOnce = false) => {
       const dev = connectDevice(device.deviceUuid, token, (m, sock) => {
         if (m.type === 'control' && m.event === 'connection.ack') {
           sock.send(
@@ -745,6 +762,7 @@ describe('a closed session over the real wire (real realtime + mounted module)',
               },
             })
           );
+          if (statusAtOnce) sock.send(status());
         }
         if (m.type !== 'command' || !m.id || box.deaf) return;
         box.commands.push({ action: m.action, payload: m.payload });
@@ -786,23 +804,12 @@ describe('a closed session over the real wire (real realtime + mounted module)',
         await dev.closed;
         await settle();
       },
-      reconnect: async () => {
-        dev = await connect();
+      reconnect: async (statusAtOnce = false) => {
+        dev = await connect(statusAtOnce);
       },
       report: async () => {
         await new Promise((r) => setTimeout(r, 20));
-        dev.sock.send(
-          JSON.stringify({
-            type: 'status',
-            payload: {
-              timestamp: Date.now() / 1000,
-              ...(box.held
-                ? { held_session: block(), session: { session_id: null } }
-                : { session: { ...block(), state: 'capturing' } }),
-              streaming: { configured: true, streaming: box.streaming },
-            },
-          })
-        );
+        dev.sock.send(status());
         await settle();
       },
       /** As if the press had been made `ms` earlier. */
@@ -1005,6 +1012,27 @@ describe('a closed session over the real wire (real realtime + mounted module)',
     expect((await m.metadata()).visibility).toMatchObject({
       current: 'in_camera',
       recordPrivate: false,
+    });
+  }, 30000);
+
+  it('a status sent right after the connection: the closing made meanwhile, and the page', async () => {
+    const m = await boxMeeting();
+    await m.report();
+    await m.drop();
+    m.switchTo('in_camera', 'box');
+    await m.reconnect(true);
+    expect((await m.metadata()).visibility).toMatchObject({
+      current: 'in_camera',
+      by: 'box',
+    });
+    const device = await civic
+      .getContainer()
+      .resolve('broadcastBoxDeviceManager')
+      .getDevice(m.session.deviceId);
+    expect(device.lastControl).toMatchObject({
+      running: true,
+      port: 8792,
+      addresses: ['192.0.2.7'],
     });
   }, 30000);
 });

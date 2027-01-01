@@ -20,6 +20,21 @@ import { isInUse } from '../services/display-service.js';
 import { hasProtocolFlag } from '../services/recording-status.js';
 import type { BroadcastDevice } from '../types/index.js';
 
+const CERTIFICATE_REFUSALS = {
+  mismatch: [
+    'CERTIFICATE_MISMATCH',
+    'The certificate found is not the one this device reported',
+  ],
+  not_limited: [
+    'CERTIFICATE_NOT_LIMITED',
+    'The certificate is not limited to the addresses of this device',
+  ],
+  unreachable: [
+    'CERTIFICATE_UNREACHABLE',
+    'CivicPress could not reach the control page of this device',
+  ],
+} as const;
+
 type UserRequest = Request & { user?: { id: number } };
 
 const MANAGE = 'broadcast-box:devices:manage';
@@ -120,11 +135,14 @@ export function createControlPageRouter(
     const known = tracker.getConnectionState(device.id)?.control;
     tracker.updateExtendedStatus(device.id, {
       control: {
+        running: false,
         addresses: [],
         fingerprint: null,
+        wrong_pins: false,
         error: null,
         ...known,
         enabled: ack.enabled,
+        ...(ack.enabled ? {} : { running: false }),
         port: ack.port ?? known?.port ?? 0,
       },
     });
@@ -172,7 +190,7 @@ export function createControlPageRouter(
     requirePermission(MANAGE, logger),
     handler(async (_req, res, device) => {
       const control = tracker.getConnectionState(device.id)?.control;
-      if (!control?.enabled || !control.fingerprint || !control.port) {
+      if (!control?.running || !control.fingerprint || !control.port) {
         return refuse(
           res,
           409,
@@ -187,19 +205,8 @@ export function createControlPageRouter(
           deviceId: device.id,
           reason: found.error,
         });
-        return found.error === 'mismatch'
-          ? refuse(
-              res,
-              502,
-              'CERTIFICATE_MISMATCH',
-              'The certificate found is not the one this device reported'
-            )
-          : refuse(
-              res,
-              502,
-              'CERTIFICATE_UNREACHABLE',
-              'CivicPress could not reach the control page of this device'
-            );
+        const [code, message] = CERTIFICATE_REFUSALS[found.error];
+        return refuse(res, 502, code, message);
       }
       res.setHeader('Content-Type', 'application/x-x509-ca-cert');
       res.setHeader(

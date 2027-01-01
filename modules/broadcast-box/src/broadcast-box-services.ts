@@ -28,6 +28,7 @@ import { DeviceAuthService } from './services/device-auth.js';
 import { EnrollmentCleanupService } from './services/enrollment-cleanup.js';
 import { EnrollmentCodeModel } from './models/enrollment-code.js';
 import { DeviceTokenDenylist } from './services/device-token-denylist.js';
+import { ControlPageWatch } from './services/control-page-watch.js';
 import { DeviceConnectionTracker } from './services/device-connection-tracker.js';
 import { DeviceCommandService } from './services/device-command-service.js';
 import { SessionController } from './services/session-controller.js';
@@ -234,6 +235,12 @@ export async function registerBroadcastBoxServices(
         '010_display_settings'
       );
 
+      // Migration 011: what a device last said of its control page
+      await executeMigration(
+        path.join(migrationsDir, '011_last_control.sql'),
+        '011_last_control'
+      );
+
       logger.info('Broadcast Box database migrations completed');
     }
   } catch (migrationError: any) {
@@ -274,6 +281,12 @@ export async function registerBroadcastBoxServices(
         deviceManager,
         deviceEventModel,
         logger
+      );
+      const controlPages = new ControlPageWatch(deviceManager, () =>
+        c.resolve<BroadcastBoxAlerts>('broadcastBoxAlerts')
+      );
+      tracker.setControlListener(
+        (deviceId, control) => void controlPages.note(deviceId, control)
       );
       // P2 contract section 4: a revoked device's open sockets are closed
       // (4003 TOKEN_REVOKED) at once; the reaper's sweep catches the rest.

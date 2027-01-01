@@ -20,6 +20,7 @@ import type {
   PiPConfiguration,
   CreateDeviceRequest,
   UpdateDeviceRequest,
+  LastControl,
 } from '../types/index.js';
 
 /**
@@ -765,6 +766,14 @@ export class DeviceManager {
     await this.deviceModel.update(deviceId, {
       lastSeenAt: new Date(),
     });
+  }
+
+  /** Keep what the device last said of its control page; null: forget it. */
+  async setLastControl(
+    deviceId: string,
+    lastControl: LastControl | null
+  ): Promise<void> {
+    await this.deviceModel.update(deviceId, { lastControl });
   }
 
   /**
