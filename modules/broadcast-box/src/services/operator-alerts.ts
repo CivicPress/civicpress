@@ -31,6 +31,8 @@
  *   bb:closed-part-withdraw-failed:<recordId>  ... and that did not work (yet)
  *   bb:closed-on-request:<recordId>        time kept closed because a switch
  *                                          to in camera was never confirmed
+ *   bb:closed-part-unclear:<recordId>      held: where the closed part is in the
+ *                                          recording cannot be relied on
  *   bb:manifest-other-recording:<recordId>:<file>
  *                                          a manifest of another recording than
  *                                          the record's current one
@@ -104,6 +106,8 @@ export const closedPartWithdrawFailedKey = (recordId: string) =>
   `bb:closed-part-withdraw-failed:${recordId}`;
 export const manifestOfOtherRecordingKey = (recordId: string, file: string) =>
   `bb:manifest-other-recording:${recordId}:${file}`;
+export const closedPartUnclearKey = (recordId: string) =>
+  `bb:closed-part-unclear:${recordId}`;
 export const closedOnRequestKey = (recordId: string) =>
   `bb:closed-on-request:${recordId}`;
 /** `since`: when the box answered, so a second closed part gets its own entry. */
@@ -332,7 +336,9 @@ export class BroadcastBoxAlerts {
       body:
         `The public version of this recording was not produced: ${why}. ` +
         `Open the session record and choose Retry, or Publish if the whole ` +
-        `recording is public.`,
+        `recording is public. If a part was closed, it cannot be published ` +
+        `this way: cut that part out of a copy of the original recording and ` +
+        `add the result to the record as a file.`,
       data: {
         recordId: input.recordId,
         reason: input.reason,
@@ -486,6 +492,29 @@ export class BroadcastBoxAlerts {
       data: { recordId: input.recordId, recording: input.recording },
       dedupeKey: manifestOfOtherRecordingKey(input.recordId, input.recording),
       severity: 'warning',
+    });
+  }
+
+  /**
+   * Nothing is published: the session had a closed part, and the device does
+   * not say where it is in the recording, or its account cannot be right.
+   */
+  closedPartUnclear(input: {
+    recordId: string;
+    title?: string;
+  }): Promise<number | null> {
+    return this.raise({
+      title: `Recording held, closed part unclear: ${input.title || input.recordId}`,
+      body:
+        `This session was closed for a part of the meeting, and the box could ` +
+        `not say reliably where that part is in the recording (its clock may ` +
+        `have been wrong). Nothing is published, and the original recording ` +
+        `is complete and private. Check it, cut the closed part out of a ` +
+        `copy, and add the result to the record as a file. Check the clock ` +
+        `of the box before the next meeting.`,
+      data: { recordId: input.recordId },
+      dedupeKey: closedPartUnclearKey(input.recordId),
+      severity: 'critical',
     });
   }
 

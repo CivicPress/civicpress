@@ -145,6 +145,7 @@ export function closePresses(
 export function hadClosedTime(metadata: SessionMetadata | undefined): boolean {
   return (
     closePresses(metadata).length > 0 ||
+    !!metadata?.closedGaps?.length ||
     metadata?.visibility?.current === 'in_camera' ||
     !!metadata?.visibility?.transitions?.some(
       (t) => t.visibility === 'in_camera'
@@ -389,6 +390,82 @@ export function closeAtPauses(
     )
     .map((g) => ({ start: Math.max(0, g.at! - 0.1), end: g.at! }));
   return closeWindows(segments, windows).segments;
+}
+
+const seconds = (ranges: TimeRange[]): number =>
+  ranges.reduce((sum, r) => sum + r.end - r.start, 0) / 1000;
+
+/** The time both lists cover (ms). */
+const overlap = (a: TimeRange[], b: TimeRange[]): TimeRange[] =>
+  a.flatMap((r) =>
+    b
+      .map((s) => ({
+        start: Math.max(r.start, s.start),
+        end: Math.min(r.end, s.end),
+      }))
+      .filter((s) => s.end > s.start)
+  );
+
+/**
+ * Seconds of closed time that the device confirmed it records privately and
+ * that `segments` do not close: 0 when they account for all of it. Time that
+ * was not recorded, known or only seen in the length of the recording, is not
+ * missing. Closures without a private recording do not count.
+ */
+export function missingPrivateTime(
+  session: TimedSession,
+  durationS: number,
+  gaps: DeviceGap[],
+  segments: CaptureSegment[],
+  nowMs: number
+): number {
+  const metadata = session.metadata ?? {};
+  const startMs = session.startedAt?.getTime() ?? NaN;
+  const ended = recordingEnd(session);
+  const endMs = Number.isFinite(ended) ? ended : nowMs;
+  const inPrivate: TimeRange[] = [];
+  let from: number | null = null;
+  for (const t of metadata.visibility?.transitions ?? []) {
+    const at = Math.min(Date.parse(t.at), endMs);
+    if (t.visibility === 'public') {
+      if (from !== null) inPrivate.push({ start: from, end: at });
+      from = null;
+    } else if (t.recordPrivate === true) {
+      from ??= at;
+    }
+  }
+  if (from !== null) inPrivate.push({ start: from, end: endMs });
+  if (inPrivate.length === 0) return 0;
+
+  const unrecorded = unrecordedTime(
+    metadata,
+    gaps.filter((g) => g.clock_sure)
+  );
+  // Times of an unsure clock say how long, not when.
+  const unplaced = seconds(
+    gaps
+      .filter((g) => !g.clock_sure && !g.recorded)
+      .map((g) => ({
+        start: Date.parse(g.wall_start),
+        end: Math.max(Date.parse(g.wall_start), Date.parse(g.wall_end)),
+      }))
+  );
+  const meeting = [{ start: startMs, end: endMs }];
+  // All the time without a recording, by our clock and the file itself.
+  const short = Number.isFinite(startMs)
+    ? Math.max(0, seconds(meeting) - durationS)
+    : Infinity;
+  const inside = seconds(overlap(inPrivate, unrecorded)) + unplaced;
+  const known = seconds(overlap(meeting, unrecorded)) + unplaced;
+  const notRecorded =
+    Math.min(short, inside) +
+    (Number.isFinite(short) ? Math.max(0, short - known) : 0);
+  const declared = mergeRanges(
+    segments
+      .filter((s) => s?.visibility !== 'public')
+      .map(({ start, end }) => ({ start, end }))
+  ).reduce((sum, r) => sum + r.end - r.start, 0);
+  return Math.max(0, seconds(inPrivate) - notRecorded - declared);
 }
 
 /** Length of the recording a manifest describes, in seconds. */

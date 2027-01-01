@@ -1398,6 +1398,160 @@ describe('a manifest that hides time already public', () => {
   });
 });
 
+describe('a closed part recorded privately', () => {
+  const T0 = Date.parse('2026-06-01T20:00:00.000Z');
+  const at = (min: number) => new Date(T0 + min * 60_000).toISOString();
+  const range = (start: number, end: number, visibility: string) => ({
+    start: start * 60,
+    end: end * 60,
+    visibility,
+  });
+  /** Closed from minute 10 to 31, the box restarted at 30; it ended at 51. */
+  const held = async (recordPrivate = true) => {
+    const h = await makeHarness({ redaction_status: 'pending' });
+    h.sessions = [
+      {
+        id: 's-1',
+        deviceId: DEVICE,
+        civicpressSessionId: RECORD,
+        status: 'complete',
+        startedAt: new Date(T0),
+        stoppedAt: new Date(T0 + 51 * 60_000),
+        metadata: {
+          visibility: {
+            current: 'public',
+            changedAt: at(31),
+            transitions: [
+              { visibility: 'in_camera', at: at(10), recordPrivate },
+              { visibility: 'public', at: at(31) },
+            ],
+          },
+          resumes: [{ at: at(31), interruptedAt: at(30), gapSeconds: 60 }],
+        },
+      },
+    ];
+    const capture = () => h.records.byId.get(RECORD).metadata.capture;
+    const send = (over: Record<string, unknown>) =>
+      h.send(
+        signedPayload({
+          device: DEVICE,
+          av_file: 'raw-1',
+          device_session_id: 's-1',
+          duration_s: 50 * 60,
+          gaps: [],
+          ...over,
+        })
+      );
+    const keys = () =>
+      h.notifier.systemError.mock.calls.map((c: any[]) => c[0].dedupeKey);
+    return { h, capture, send, keys };
+  };
+  const right = [
+    range(0, 10, 'public'),
+    range(10, 30, 'in_camera'),
+    range(30, 50, 'public'),
+  ];
+  const UNCLEAR = `bb:closed-part-unclear:${RECORD}`;
+  const entry = (from: number, to: number, recorded: boolean) => ({
+    wall_start: at(from),
+    wall_end: at(to),
+    reason: 'closed',
+    recorded,
+  });
+
+  it('is published without it when the manifest accounts for it', async () => {
+    const t = await held();
+    await t.send({
+      segments: right,
+      gaps: [{ ...entry(10, 31, true), at: 600, clock_sure: true }],
+    });
+    expect(t.capture().segments).toEqual(right);
+    expect(t.keys()).toEqual([]);
+  });
+
+  it.each([
+    [
+      'a moment instead of it',
+      [
+        range(0, 30, 'public'),
+        range(30, 30.01, 'in_camera'),
+        range(30.01, 50, 'public'),
+      ],
+    ],
+    ['nothing of it', [range(0, 50, 'public')]],
+  ])('a manifest that closes %s is held, with an alert', async (_w, segments) => {
+    const t = await held();
+    await t.send({ segments });
+    expect(t.capture().segments).toEqual([]);
+    expect(resolveVisibility(t.capture()).kind).toBe('hold');
+    expect(t.keys()).toEqual([UNCLEAR]);
+    // The record still says that there was a closed part.
+    expect(t.capture().gaps).toEqual([entry(10, 31, true)]);
+    await expect(
+      t.h.controller.overrideRedaction(RECORD, 'publish_public', 'clerk')
+    ).rejects.toMatchObject({ code: 'CLOSED_PART_UNKNOWN' });
+    await t.send({ segments });
+    expect(lastFrame(t.h).payload.status).toBe('duplicate');
+    expect(t.keys()).toEqual([UNCLEAR]);
+    // A corrected manifest still ends it.
+    await t.send({ segments: right });
+    expect(resolveVisibility(t.capture()).kind).toBe('partial');
+  });
+
+  it('a box that does not trust its clock: held, told, its times are ours', async () => {
+    const t = await held();
+    await t.send({
+      segments: [],
+      gaps: [{ ...entry(10, -29, true), clock_sure: false }],
+    });
+    expect(resolveVisibility(t.capture()).kind).toBe('hold');
+    expect(t.keys()).toEqual([UNCLEAR]);
+    expect(t.capture().gaps).toEqual([entry(10, 31, true)]);
+    const retried = await t.h.controller.overrideRedaction(
+      RECORD,
+      'retry',
+      'clerk'
+    );
+    expect(retried.redaction_status).toBe('pending');
+  });
+
+  it('a closure only the box knows of stands in the way of a manual publish', async () => {
+    const t = await held();
+    t.h.sessions[0].metadata = {};
+    await t.send({
+      segments: [],
+      gaps: [{ ...entry(10, 31, true), clock_sure: false }],
+    });
+    expect(t.keys()).toEqual([UNCLEAR]);
+    await expect(
+      t.h.controller.overrideRedaction(RECORD, 'publish_public', 'clerk')
+    ).rejects.toMatchObject({ code: 'CLOSED_PART_UNKNOWN' });
+  });
+
+  it('one that was not recorded holds nothing', async () => {
+    const t = await held(false);
+    const segments = [
+      range(0, 10, 'public'),
+      range(10, 10.01, 'in_camera'),
+      range(10.01, 30, 'public'),
+    ];
+    await t.send({
+      duration_s: 30 * 60,
+      segments,
+      gaps: [{ ...entry(10, 31, false), at: 600, clock_sure: true }],
+    });
+    expect(t.capture().segments).toEqual(segments);
+    expect(t.keys()).toEqual([]);
+  });
+
+  it('an empty list without any closed part: as before, no alert', async () => {
+    const t = await held();
+    t.h.sessions[0].metadata = {};
+    await t.send({ segments: [] });
+    expect(t.keys()).toEqual([]);
+  });
+});
+
 describe('a switch to in camera that was never confirmed', () => {
   const T0 = Date.parse('2026-06-01T10:00:00.000Z');
   const session = (metadata: Record<string, unknown>) => ({

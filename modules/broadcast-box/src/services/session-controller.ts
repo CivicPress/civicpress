@@ -48,6 +48,7 @@ import {
   recordingInterruptedKey,
   recordingResumeFailedKey,
   visibilityNotAppliedKey,
+  closedPartUnclearKey,
   closedPartWithdrawFailedKey,
   publicNotRecordedKey,
   recordingNotAsAskedKey,
@@ -63,6 +64,7 @@ import {
   closeWindows,
   declaredDuration,
   hadClosedTime,
+  missingPrivateTime,
   openClose,
   settleClosePress,
   withClosePress,
@@ -228,6 +230,8 @@ export const CLOSE_PROOF_MS = 15_000;
 export const RETURN_PROOF_MS = 25_000;
 /** A device's last report counts for this long (they come every 30 s). */
 const REPORT_RECENT_MS = 60_000;
+/** Private recording that the declared closed parts may fall short of. */
+const PRIVATE_TIME_TOLERANCE_S = 30;
 /** A closing that never arrived is sent again this long after the press. */
 export const CLOSE_RESEND_MS = 2 * 60_000;
 
@@ -255,7 +259,7 @@ const PUBLISH_REFUSALS: Record<PublishRefusal, string> = {
   SEGMENTS_UNREADABLE:
     'The list of closed parts sent by the device cannot be read, so nothing can be published. Nothing was changed.',
   CLOSED_PART_UNKNOWN:
-    'This session was in camera for a part of the meeting, and the device has not said which part of the recording that is. Nothing was changed.',
+    'This session was in camera for a part of the meeting, and the device has not said which part of the recording that is. Nothing was changed. You can cut the closed part out of a copy of the original recording and add the result to the record as a file.',
 };
 
 export class PublishRefusedError extends Error {
@@ -382,6 +386,35 @@ function closeOnRequest(
   const closed = closeWindows(segments, windows);
   overlay.segments = closeAtPauses(closed.segments, gaps);
   return closed.hidden;
+}
+
+/**
+ * Does the manifest leave open where the closed parts of its session are? It
+ * declares nothing although there were some, or much less than the device had
+ * confirmed to record privately. Undefined: it says nothing of them.
+ * `session`: its own, when known.
+ */
+function closedPartUnclear(
+  overlay: Record<string, unknown>,
+  gaps: DeviceGap[],
+  session: BroadcastSession | undefined,
+  sessions: BroadcastSession[]
+): boolean | undefined {
+  const segments = overlay.segments as CaptureSegment[] | undefined;
+  if (!Array.isArray(segments)) return undefined;
+  if (segments.length === 0) {
+    return gaps.length > 0 || sessions.some((s) => hadClosedTime(s.metadata));
+  }
+  return (
+    !!session &&
+    missingPrivateTime(
+      session,
+      declaredDuration(segments, overlay.duration_s),
+      gaps,
+      segments,
+      Date.now()
+    ) > PRIVATE_TIME_TOLERANCE_S
+  );
 }
 
 /** `published_by_hand_at` for a publish made before it was recorded. */
@@ -852,6 +885,7 @@ export class SessionController {
           | 'dismissKey'
           | 'closedPartWithdrawn'
           | 'closedOnRequest'
+          | 'closedPartUnclear'
           | 'manifestOfOtherRecording'
           | 'broadcastNotEnded'
           | 'reopenedBeforeProof'
@@ -4969,12 +5003,12 @@ export class SessionController {
       overlay.segments_av_file =
         named ?? (sessions.length > 1 ? UNNAMED_RECORDING : null);
     }
-    const closedOnRequest = closeOnRequest(
-      overlay,
-      ofRecording,
-      deviceGaps(capture.gaps),
-      owner
-    );
+    const gaps = deviceGaps(capture.gaps);
+    const mine = owner ?? (ofRecording.length === 1 ? ofRecording[0] : undefined);
+    const unclear = closedPartUnclear(overlay, gaps, mine, ofRecording);
+    // No position can be relied on: nothing is published from this.
+    if (unclear) overlay.segments = [];
+    const closedOnRequest = closeOnRequest(overlay, ofRecording, gaps, owner);
 
     const systemUser = {
       id: 1,
@@ -4994,6 +5028,7 @@ export class SessionController {
         segments: capture.segments?.length ?? 0,
       });
       await this.alertClosedOnRequest(civicpressSessionId, closedOnRequest);
+      await this.alertClosedPartUnclear(record, unclear);
       return {
         status: 'applied',
         changedAfterRedaction: false,
@@ -5212,6 +5247,7 @@ export class SessionController {
       await this.finishWithdrawal(civicpressSessionId, record.title, withdrawn);
     }
     await this.alertClosedOnRequest(civicpressSessionId, closedOnRequest);
+    if (!ofOther) await this.alertClosedPartUnclear(record, unclear);
     if (ofOther) {
       coreWarn('Manifest of another recording than the current one', {
         operation: 'broadcast-box:session:manifest-other-recording',
@@ -5493,6 +5529,25 @@ export class SessionController {
     });
     await this.alerts
       ?.closedOnRequest?.({ recordId, windows })
+      .catch(() => null);
+  }
+
+  /** Held because nobody can say where the closed part is, or no longer. */
+  private async alertClosedPartUnclear(
+    record: { id: string; title?: string },
+    unclear: boolean | undefined
+  ): Promise<void> {
+    if (unclear === undefined) return;
+    if (!unclear) {
+      await this.alerts?.dismissKey?.(closedPartUnclearKey(record.id));
+      return;
+    }
+    coreWarn('A recording is held: its closed parts are not accounted for', {
+      operation: 'broadcast-box:session:closed-part-unclear',
+      recordId: record.id,
+    });
+    await this.alerts
+      ?.closedPartUnclear?.({ recordId: record.id, title: record.title })
       .catch(() => null);
   }
 

@@ -375,7 +375,7 @@
         "publishYes": "Yes, publish",
         "publishNothingPublic": "The whole meeting was closed: there is nothing to publish. Nothing was changed.",
         "publishUnreadable": "The device's list of closed parts cannot be read, so nothing can be published. Nothing was changed.",
-        "publishClosedPartUnknown": "This session was in camera for a part of the meeting, and the device has not said which part of the recording that is. Nothing was changed.",
+        "publishClosedPartUnknown": "This session was in camera for a part of the meeting, and the device has not said which part of the recording that is. Nothing was changed. You can cut the closed part out of a copy of the original recording and add the result to the record as a file.",
         "failed": "The request did not go through.",
         "manifestChanged": "The device sent a new description of which parts of the meeting were public after this public version was made. It was not changed.",
         "reproduce": "Produce the public version again",

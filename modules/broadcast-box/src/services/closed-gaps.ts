@@ -29,14 +29,23 @@ export function listsClosedPeriods(capture: {
   return Array.isArray(capture.gaps) || !!capture.device_session_id;
 }
 
-/** The well-formed closed periods of a manifest, oldest first. */
+/** Does the entry end after it began? Not when the device's clock went back. */
+const inOrder = (g: ClosedGap): boolean =>
+  Date.parse(g.wall_end) > Date.parse(g.wall_start);
+
+/**
+ * The well-formed closed periods of a manifest, oldest first. One the device
+ * was not sure of is kept whatever its times say, and then all stay in the
+ * order of the device.
+ */
 export function deviceGaps(raw: unknown): DeviceGap[] {
   if (!Array.isArray(raw)) return [];
   const out: DeviceGap[] = [];
   for (const g of raw) {
     const start = Date.parse(g?.wall_start);
     const end = Date.parse(g?.wall_end);
-    if (g?.reason !== 'closed' || !(end > start)) continue;
+    if (g?.reason !== 'closed' || !Number.isFinite(end - start)) continue;
+    if (end <= start && g.clock_sure === true) continue;
     out.push({
       ...(Number.isFinite(g.at) && g.at >= 0 ? { at: g.at } : {}),
       wall_start: new Date(start).toISOString(),
@@ -47,7 +56,9 @@ export function deviceGaps(raw: unknown): DeviceGap[] {
       clock_sure: g.clock_sure === true,
     });
   }
-  return out.sort((a, b) => a.wall_start.localeCompare(b.wall_start));
+  return out.every((g) => g.clock_sure)
+    ? out.sort((a, b) => a.wall_start.localeCompare(b.wall_start))
+    : out;
 }
 
 /** When the session ended, by our own record, or `fallbackMs`. */
@@ -71,21 +82,35 @@ function pressedTime(session: BroadcastSession, endMs: number): TimeRange[] {
   );
 }
 
-/** The closed time by our own record: switches and presses (ms, merged). */
-function closedTime(session: BroadcastSession, endMs: number): TimeRange[] {
-  const closed = pressedTime(session, endMs);
+/** The closures the device confirmed, by our own record (ms). */
+function confirmedTime(
+  session: BroadcastSession,
+  endMs: number
+): Array<TimeRange & { recorded: boolean }> {
+  const closed: Array<TimeRange & { recorded: boolean }> = [];
   let from: number | null = null;
+  let recorded = true;
   for (const t of session.metadata?.visibility?.transitions ?? []) {
     const at = Date.parse(t.at);
     if (t.visibility === 'in_camera') {
+      // No choice known: a device that always records.
+      if (from === null) recorded = t.recordPrivate !== false;
       from ??= at;
     } else if (from !== null) {
-      closed.push({ start: from, end: at });
+      closed.push({ start: from, end: at, recorded });
       from = null;
     }
   }
-  if (from !== null) closed.push({ start: from, end: endMs });
-  return mergeRanges(closed);
+  if (from !== null) closed.push({ start: from, end: endMs, recorded });
+  return closed;
+}
+
+/** The closed time by our own record: switches and presses (ms, merged). */
+function closedTime(session: BroadcastSession, endMs: number): TimeRange[] {
+  return mergeRanges([
+    ...pressedTime(session, endMs),
+    ...confirmedTime(session, endMs).map(({ start, end }) => ({ start, end })),
+  ]);
 }
 
 /** Seconds the session was public, by our own record. */
@@ -112,7 +137,8 @@ function timed(gaps: DeviceGap[], ours: TimeRange[]): DeviceGap[] {
     const last = closures.at(-1)?.at(-1);
     if (
       last &&
-      Date.parse(gap.wall_start) - Date.parse(last.wall_end) <= SAME_CLOSURE_MS
+      Math.abs(Date.parse(gap.wall_start) - Date.parse(last.wall_end)) <=
+        SAME_CLOSURE_MS
     ) {
       closures.at(-1)!.push(gap);
     } else {
@@ -155,7 +181,8 @@ export function closedGapsOf(
   const ours = closedTime(session, endMs);
   if (!listed) return ours.map(recorded);
 
-  const known = timed(listed, ours);
+  const matched = timed(listed, ours);
+  const known = matched.filter(inOrder);
   const knownTime = known.map((g) => ({
     start: Date.parse(g.wall_start),
     end: Date.parse(g.wall_end),
@@ -170,9 +197,25 @@ export function closedGapsOf(
       ? left
       : left.filter((r) => r.end - r.start >= MIN_REMAINDER_MS);
   });
+  // Nothing usable listed, or not for every closure: the ones the device
+  // confirmed and does not show are told from our own record.
+  const untold =
+    known.length === 0 || known.length < matched.length
+      ? confirmedTime(session, endMs).filter(
+          (c) =>
+            c.end > c.start &&
+            ![...knownTime, ...unknown].some(
+              (r) => r.start < c.end && r.end > c.start
+            )
+        )
+      : [];
   return sorted([
     ...known.map(({ clock_sure: _internal, ...gap }) => gap),
     ...unknown.map(recorded),
+    ...untold.map((c) => ({
+      ...recorded(c),
+      recorded: c.recorded && !session.metadata?.nothingRecorded,
+    })),
   ]);
 }
 

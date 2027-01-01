@@ -58,7 +58,18 @@ describe('the closed periods a device lists', () => {
         { ...good, wall_end: good.wall_start },
         good,
       ])
-    ).toEqual([good, device(60, 70, true, false)]);
+    ).toEqual([device(60, 70, true, false), good]);
+  });
+
+  it('keeps the order of the device, and what its clock turned around', () => {
+    // Its clock went back an hour during the first closure.
+    const turned = device(14, -8, true, false);
+    const later = device(5, 9, false, false);
+    expect(deviceGaps([turned, later])).toEqual([turned, later]);
+    expect(deviceGaps([device(60, 70), device(14, 52)])).toEqual([
+      device(14, 52),
+      device(60, 70),
+    ]);
   });
 
   it('only a newer device lists them', () => {
@@ -69,9 +80,41 @@ describe('the closed periods a device lists', () => {
 });
 
 describe('the trace of a session', () => {
-  it('the device decides: nothing listed, nothing shown', () => {
-    expect(gapsOf(switches([14, 52]), [])).toEqual([]);
+  it('the device decides', () => {
+    expect(gapsOf({}, [])).toEqual([]);
     expect(gapsOf({}, [device(14, 52)])).toEqual([entry(14, 52)]);
+    expect(gapsOf(switches([14, 52], [70, 75]), [device(14, 52)])).toEqual([
+      entry(14, 52),
+    ]);
+  });
+
+  it('a closure it confirmed is told when it lists none', () => {
+    const m = switches([14, 52], [70, 75]);
+    Object.assign(m.visibility.transitions[0]!, { recordPrivate: true });
+    Object.assign(m.visibility.transitions[2]!, { recordPrivate: false });
+    expect(gapsOf(m, [])).toEqual([entry(14, 52, true), entry(70, 75)]);
+    expect(gapsOf({ ...m, nothingRecorded: { at: at(90) } }, [])).toEqual([
+      entry(14, 52),
+      entry(70, 75),
+    ]);
+  });
+
+  it('closures whose times the clock of the device turned around', () => {
+    const listed = deviceGaps([
+      device(14, -8, true, false),
+      device(5, 9, false, false),
+    ]);
+    expect(gapsOf(switches([14, 52], [70, 75]), listed)).toEqual([
+      entry(14, 52, true),
+      entry(70, 75),
+    ]);
+    // Not as many as ours: the one without usable times is ours.
+    expect(
+      gapsOf(switches([14, 52], [60, 61], [70, 75]), [
+        device(14, -8, true, false),
+        device(70, 75),
+      ])
+    ).toEqual([entry(14, 52, true), entry(60, 61, true), entry(70, 75)]);
   });
 
   it('a press the device knows nothing about counts as recorded', () => {

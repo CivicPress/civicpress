@@ -355,7 +355,7 @@
         "publishYes": "Oui, publier",
         "publishNothingPublic": "Toute la séance était à huis clos : il n'y a rien à publier. Rien n'a été modifié.",
         "publishUnreadable": "La liste des parties à huis clos envoyée par l'appareil est illisible, donc rien ne peut être publié. Rien n'a été modifié.",
-        "publishClosedPartUnknown": "Cette séance a été à huis clos pendant une partie de la réunion, et l'appareil n'a pas indiqué de quelle partie de l'enregistrement il s'agit. Rien n'a été modifié.",
+        "publishClosedPartUnknown": "Cette séance a été à huis clos pendant une partie de la réunion, et l'appareil n'a pas indiqué de quelle partie de l'enregistrement il s'agit. Rien n'a été modifié. Vous pouvez retirer la partie à huis clos d'une copie de l'enregistrement original et ajouter le résultat au dossier comme fichier.",
         "failed": "La demande n'a pas abouti.",
         "manifestChanged": "L'appareil a envoyé une nouvelle description des parties publiques de la séance après la préparation de cette version publique. Elle n'a pas été modifiée.",
         "reproduce": "Refaire la version publique",
