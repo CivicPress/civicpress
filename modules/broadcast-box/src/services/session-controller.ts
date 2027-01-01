@@ -776,9 +776,12 @@ export class SessionController {
         metadata: { title, ...(sourceOverride ? { sourceOverride } : {}) },
       });
     } catch (error) {
-      // A retry with another input starts into this same draft record.
-      if (error instanceof SourceMissingError) {
-        error.civicpressSessionId = record.id;
+      // Whatever stopped the start, the draft exists now: a retry starts into
+      // it instead of making a second one (the caller reads this id).
+      if (error instanceof Error) {
+        (
+          error as Error & { civicpressSessionId?: string }
+        ).civicpressSessionId = record.id;
       }
       throw error;
     }

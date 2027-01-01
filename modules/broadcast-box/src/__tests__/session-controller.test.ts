@@ -1026,6 +1026,24 @@ describe('SessionController', () => {
       startSession.mockRestore();
     });
 
+    it('a start that fails for any reason names the draft it made, for the retry', async () => {
+      primeConnectedIdleDevice();
+      mockRecordManager.createRecord = vi
+        .fn()
+        .mockResolvedValue({ id: 'record-1', type: 'session' });
+      const startSession = vi
+        .spyOn(sessionController, 'startSession')
+        .mockRejectedValue(new Error('Device did not answer start_session'));
+
+      const err = await sessionController
+        .quickStartSession({ deviceId: 'device-id' })
+        .catch((e) => e);
+
+      expect(err.message).toBe('Device did not answer start_session');
+      expect(err.civicpressSessionId).toBe('record-1');
+      startSession.mockRestore();
+    });
+
     it('rejects a meetingId that resolves to no record (maps to 404)', async () => {
       primeConnectedIdleDevice();
       mockRecordManager.createRecord = vi.fn();
