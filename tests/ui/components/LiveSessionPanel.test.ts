@@ -64,6 +64,18 @@ const stubs = {
     template: '<div><slot v-if="open" name="body" /></div>',
   },
   UIcon: true,
+  URadioGroup: {
+    props: ['modelValue', 'items'],
+    emits: ['update:modelValue'],
+    template: `<div><input v-for="i in items" :key="i.value" type="radio"
+      :value="i.value" :checked="i.value === modelValue"
+      @change="$emit('update:modelValue', i.value)" /></div>`,
+  },
+  StartRefused: {
+    props: ['refusal', 'device', 'returning', 'previous'],
+    emits: ['start'],
+    template: `<button data-testid="refused" @click="$emit('start', { ...previous, ...(previous.video ? { audio: 'mic2' } : { video: 'cam2' }) })">{{ returning !== undefined }}</button>`,
+  },
 };
 const mountPanel = () =>
   mount(LiveSessionPanel, {
@@ -72,9 +84,15 @@ const mountPanel = () =>
   });
 const visibilityText = (w: ReturnType<typeof mountPanel>) =>
   w.find('[data-testid="live-visibility"]').text();
+const goInCamera = async (w: ReturnType<typeof mountPanel>) => {
+  await w.find('[data-testid="go-in-camera"]').trigger('click');
+  await w.find('[data-testid="confirm-close"]').trigger('click');
+  await flushPromises();
+};
 
 beforeEach(() => {
   vi.useFakeTimers();
+  vi.setSystemTime(Date.parse('2026-01-01T00:06:00.000Z'));
   hasPerm = () => true;
   list = [recording];
   onVisibility = () => Promise.resolve({ success: true, session: inCamera });
@@ -97,6 +115,8 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
 });
+
+const DEVICES_URL = '/api/v1/broadcast-box/devices';
 
 describe('LiveSessionPanel', () => {
   it('asks only for the sessions of the record being shown', async () => {
@@ -131,17 +151,25 @@ describe('LiveSessionPanel', () => {
     expect(w.find('[data-testid="resume-public"]').exists()).toBe(false);
   });
 
-  it('goes in camera in one tap and shows the device-confirmed state', async () => {
+  it('goes in camera after the window and shows the device-confirmed state', async () => {
     const w = mountPanel();
     await flushPromises();
 
-    await w.find('[data-testid="go-in-camera"]').trigger('click');
-    await flushPromises();
+    await goInCamera(w);
 
     expect(calls(VIS_URL)).toEqual([
-      [VIS_URL, { method: 'POST', body: { visibility: 'in_camera' } }],
+      [
+        VIS_URL,
+        {
+          method: 'POST',
+          body: { visibility: 'in_camera', record_private: false },
+          suppressErrorToast: true,
+        },
+      ],
     ]);
-    expect(visibilityText(w)).toContain('settings.broadcastBox.live.inCamera');
+    expect(visibilityText(w)).toContain(
+      'settings.broadcastBox.live.closedPrivate'
+    );
     expect(w.find('[data-testid="resume-public"]').exists()).toBe(true);
   });
 
@@ -161,8 +189,7 @@ describe('LiveSessionPanel', () => {
       });
     const w = mountPanel();
     await flushPromises();
-    await w.find('[data-testid="go-in-camera"]').trigger('click');
-    await flushPromises();
+    await goInCamera(w);
     expect(
       w.find('[data-testid="live-visibility-pending-resume"]').text()
     ).toContain('settings.broadcastBox.live.pendingResumeInCamera');
@@ -196,8 +223,7 @@ describe('LiveSessionPanel', () => {
     const w = mountPanel();
     await flushPromises();
 
-    await w.find('[data-testid="go-in-camera"]').trigger('click');
-    await flushPromises();
+    await goInCamera(w);
 
     expect(visibilityText(w)).toContain('settings.broadcastBox.live.public');
     expect(w.find('[data-testid="live-switch-error"]').text()).toContain(
@@ -220,7 +246,14 @@ describe('LiveSessionPanel', () => {
     await w.find('[data-testid="confirm-resume-public"]').trigger('click');
     await flushPromises();
     expect(calls(VIS_URL)).toEqual([
-      [VIS_URL, { method: 'POST', body: { visibility: 'public' } }],
+      [
+        VIS_URL,
+        {
+          method: 'POST',
+          body: { visibility: 'public' },
+          suppressErrorToast: true,
+        },
+      ],
     ]);
     expect(visibilityText(w)).toContain('settings.broadcastBox.live.public');
   });
@@ -242,7 +275,9 @@ describe('LiveSessionPanel', () => {
     list = [inCamera];
     await vi.advanceTimersByTimeAsync(5000);
     await flushPromises();
-    expect(visibilityText(w)).toContain('settings.broadcastBox.live.inCamera');
+    expect(visibilityText(w)).toContain(
+      'settings.broadcastBox.live.closedPrivate'
+    );
   });
 
   it('says the status may be out of date once polling keeps failing, then stops polling', async () => {
@@ -284,8 +319,7 @@ describe('LiveSessionPanel', () => {
       list = [{ ...recording, status: 'failed', createdAt: '2026-01-01' }];
       return Promise.reject({ status: 409 });
     };
-    await w.find('[data-testid="go-in-camera"]').trigger('click');
-    await flushPromises();
+    await goInCamera(w);
 
     expect(w.find('[data-testid="live-interrupted"]').exists()).toBe(true);
     // No controls, and no "try again" for something that cannot succeed.
@@ -349,14 +383,17 @@ describe('LiveSessionPanel', () => {
     await vi.advanceTimersByTimeAsync(5000);
 
     // …the operator goes in camera and the device confirms…
-    await w.find('[data-testid="go-in-camera"]').trigger('click');
-    await flushPromises();
-    expect(visibilityText(w)).toContain('settings.broadcastBox.live.inCamera');
+    await goInCamera(w);
+    expect(visibilityText(w)).toContain(
+      'settings.broadcastBox.live.closedPrivate'
+    );
 
     // …then the stale poll finally lands, still saying "public".
     releasePoll({ success: true, sessions: [recording] });
     await flushPromises();
-    expect(visibilityText(w)).toContain('settings.broadcastBox.live.inCamera');
+    expect(visibilityText(w)).toContain(
+      'settings.broadcastBox.live.closedPrivate'
+    );
   });
 
   describe('the device reports a different state', () => {
@@ -386,7 +423,7 @@ describe('LiveSessionPanel', () => {
       );
       // The page's own state is still shown; the warning sits beside it.
       expect(wrapper.find('[data-testid="live-visibility"]').text()).toContain(
-        'settings.broadcastBox.live.inCamera'
+        'settings.broadcastBox.live.closedPrivate'
       );
     });
 
@@ -609,11 +646,10 @@ describe('LiveSessionPanel', () => {
         };
         const w = mountPanel();
         await flushPromises();
-        await w.find('[data-testid="go-in-camera"]').trigger('click');
-        await flushPromises();
-        expect(w.find('[data-testid="live-broadcast-ending"]').text()).toContain(
-          'settings.broadcastBox.live.broadcastEnding'
-        );
+        await goInCamera(w);
+        expect(
+          w.find('[data-testid="live-broadcast-ending"]').text()
+        ).toContain('settings.broadcastBox.live.broadcastEnding');
         expect(add).not.toHaveBeenCalled();
 
         list = [inCamera];
@@ -639,11 +675,10 @@ describe('LiveSessionPanel', () => {
       };
       const w = mountPanel();
       await flushPromises();
-      await w.find('[data-testid="go-in-camera"]').trigger('click');
-      await flushPromises();
-      expect(
-        w.find('[data-testid="live-close-unconfirmed"]').text()
-      ).toContain('settings.broadcastBox.live.closeNotConfirmed');
+      await goInCamera(w);
+      expect(w.find('[data-testid="live-close-unconfirmed"]').text()).toContain(
+        'settings.broadcastBox.live.closeNotConfirmed'
+      );
       expect(has(w, 'live-switch-error')).toBe(false); // said once
       // Both ways out: ask again, or confirm the session is public.
       expect(has(w, 'go-in-camera')).toBe(true);
@@ -662,6 +697,366 @@ describe('LiveSessionPanel', () => {
       await flushPromises();
       expect(has(w, 'live-close-unconfirmed')).toBe(false);
       expect(has(w, 'live-switch-error')).toBe(false);
+    });
+  });
+
+  describe('a device that can leave the closed part unrecorded', () => {
+    const since = '2026-01-01T00:05:00.000Z';
+    const at = (min: number) =>
+      vi.setSystemTime(Date.parse(since) + min * 60_000);
+    /** A closed session: the choice, and what the device says it records. */
+    const closed = (
+      recordPrivate: boolean,
+      reported: string,
+      more: Record<string, unknown> = {}
+    ) => ({
+      ...recording,
+      metadata: {
+        switchSeq: 1,
+        visibility: { ...inCamera.metadata.visibility, recordPrivate },
+        recordingState: {
+          reported,
+          expected: recordPrivate ? 'private' : 'off',
+          since,
+          ...more,
+        },
+      },
+    });
+    const open = (reported: string, more: Record<string, unknown> = {}) => ({
+      ...recording,
+      metadata: {
+        switchSeq: 2,
+        visibility: { current: 'public', changedAt: since, transitions: [] },
+        recordingState: { reported, expected: 'on', since, ...more },
+      },
+    });
+    const el = (w: ReturnType<typeof mountPanel>, id: string) =>
+      w.find(`[data-testid="${id}"]`);
+    const show = async (session: unknown) => {
+      list = [session];
+      const w = mountPanel();
+      await flushPromises();
+      return w;
+    };
+    let devices: any[];
+    beforeEach(() => {
+      at(1);
+      devices = [
+        {
+          id: 'dev-1',
+          capabilities: { protocol: { closed_recording: 1, control_page: 1 } },
+          control: {
+            enabled: true,
+            port: 8792,
+            addresses: ['192.0.2.7', '2001:db8::7'],
+            fingerprint: null,
+            error: null,
+          },
+        },
+      ];
+      const before = civicApiMock.getMockImplementation()!;
+      civicApiMock.mockImplementation((url: string, o: any) =>
+        url === DEVICES_URL
+          ? Promise.resolve({ success: true, devices })
+          : before(url, o)
+      );
+    });
+
+    it('asks before closing: nothing is sent until then, and "do not record" is chosen', async () => {
+      const w = await show(open('on'));
+      await el(w, 'go-in-camera').trigger('click');
+      expect(calls(VIS_URL)).toHaveLength(0);
+      expect(el(w, 'close-older-box').exists()).toBe(false);
+      expect(el(w, 'close-no-box-page').exists()).toBe(false);
+      const choices = el(w, 'close-choice').findAll('input');
+      expect(
+        choices.map((c) => [
+          (c.element as HTMLInputElement).value,
+          (c.element as HTMLInputElement).checked,
+        ])
+      ).toEqual([
+        ['no', true],
+        ['private', false],
+      ]);
+      await choices[1]!.trigger('change');
+      await el(w, 'confirm-close').trigger('click');
+      await flushPromises();
+      expect(calls(VIS_URL)[0]![1].body).toEqual({
+        visibility: 'in_camera',
+        record_private: true,
+      });
+    });
+
+    it('the choice is asked again at each closing', async () => {
+      const w = await show(open('on'));
+      await el(w, 'go-in-camera').trigger('click');
+      await el(w, 'close-choice').findAll('input')[1]!.trigger('change');
+      await el(w, 'go-in-camera').trigger('click');
+      await el(w, 'confirm-close').trigger('click');
+      await flushPromises();
+      expect(calls(VIS_URL)[0]![1].body.record_private).toBe(false);
+    });
+
+    it('no choice on an older device, and a warning without a page on the box', async () => {
+      devices = [{ id: 'dev-1', capabilities: {} }];
+      const w = await show(recording);
+      await el(w, 'go-in-camera').trigger('click');
+      expect(el(w, 'close-choice').exists()).toBe(false);
+      expect(el(w, 'close-older-box').exists()).toBe(true);
+      expect(el(w, 'close-no-box-page').exists()).toBe(true);
+    });
+
+    it('the window goes away when somebody else closes the session', async () => {
+      const w = await show(open('on'));
+      await el(w, 'go-in-camera').trigger('click');
+      list = [closed(false, 'off')];
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(el(w, 'close-window').exists()).toBe(false);
+    });
+
+    it('closed and not recorded: no red dot, no "Recording", the time since closing', async () => {
+      const w = await show(closed(false, 'off'));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(el(w, 'live-rec-dot').exists()).toBe(false);
+      expect(w.find('h3').text()).toBe(
+        'settings.broadcastBox.live.closedNotRecorded'
+      );
+      expect(el(w, 'live-clock').text()).toBe('01:01');
+      expect(visibilityText(w)).toContain('live.closedNotRecorded');
+      expect(el(w, 'live-still-recording').exists()).toBe(false);
+    });
+
+    it.each(['stopping', 'on', 'private', 'starting'])(
+      'never says "not recorded" while the device says %s',
+      async (reported) => {
+        const w = await show(closed(false, reported));
+        expect(el(w, 'live-still-recording').exists()).toBe(true);
+        expect(w.text()).not.toContain('live.closedNotRecorded');
+      }
+    );
+
+    it('recorded privately, and when that recording stops', async () => {
+      const w = await show(closed(true, 'private'));
+      expect(visibilityText(w)).toContain('live.closedPrivate');
+      expect(el(w, 'live-rec-dot').exists()).toBe(true);
+      expect(el(w, 'live-private-stopped').exists()).toBe(false);
+      list = [closed(true, 'starting')];
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(el(w, 'live-private-stopped').exists()).toBe(true);
+      expect(el(w, 'live-rec-dot').exists()).toBe(false);
+    });
+
+    it('public but not recording: red until the device says on', async () => {
+      const w = await show(open('starting'));
+      expect(el(w, 'live-not-recording').text()).toContain(
+        'live.notRecordingYet'
+      );
+      expect(visibilityText(w)).not.toContain('live.publicHelp');
+      expect(el(w, 'live-rec-dot').exists()).toBe(false);
+      list = [open('on')];
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(el(w, 'live-not-recording').exists()).toBe(false);
+      expect(visibilityText(w)).toContain('live.publicHelp');
+      expect(el(w, 'live-rec-dot').exists()).toBe(true);
+    });
+
+    it.each([
+      [open('starting', { alertedAt: 'x' }), 'returnNotRecording'],
+      [open('starting', { alertedAt: 'x', unheard: true }), 'returnUnknown'],
+      [closed(false, 'on', { alertedAt: 'x' }), 'closeStillRecording'],
+      [closed(false, 'on', { alertedAt: 'x', unheard: true }), 'closeUnknown'],
+    ])('says what the operators were alerted of (%#)', async (session, key) => {
+      const w = await show(session);
+      expect(w.text()).toContain(`live.${key}`);
+    });
+
+    it('a return sends the switch number the window showed, and no success before it records', async () => {
+      const add = vi.fn();
+      (global as any).useToast = vi.fn(() => ({ add }));
+      const w = await show(closed(false, 'off'));
+      await el(w, 'resume-public').trigger('click');
+      expect(el(w, 'confirm-public-recording').exists()).toBe(true);
+      list = [
+        {
+          ...closed(false, 'off'),
+          metadata: { ...closed(false, 'off').metadata, switchSeq: 3 },
+        },
+      ];
+      await vi.advanceTimersByTimeAsync(5000);
+      onVisibility = () =>
+        Promise.resolve({ success: true, session: open('starting') });
+      await el(w, 'confirm-resume-public').trigger('click');
+      await flushPromises();
+      expect(calls(VIS_URL)[0]![1].body).toEqual({
+        visibility: 'public',
+        after_seq: 1,
+      });
+      expect(add).not.toHaveBeenCalled();
+      (global as any).useToast = vi.fn(() => ({ add: vi.fn() }));
+    });
+
+    const refuse =
+      (code: string, details: unknown = null) =>
+      () =>
+        Promise.reject({
+          status: 409,
+          data: { success: false, error: { code, message: 'x', details } },
+        });
+    const goPublic = async (w: ReturnType<typeof mountPanel>) => {
+      await el(w, 'resume-public').trigger('click');
+      await el(w, 'confirm-resume-public').trigger('click');
+      await flushPromises();
+    };
+
+    it.each([
+      ['ERR_CLOSED_ON_BOX', 'closedOnBox'],
+      ['ERR_STATE_CHANGED', 'stateChanged'],
+      ['ERR_SUPERSEDED', 'stateChanged'],
+    ])('%s: says why, still closed', async (code, key) => {
+      const w = await show(closed(false, 'off'));
+      onVisibility = refuse(code, { switch: { seq: 2, age_s: 60 } });
+      await goPublic(w);
+      expect(el(w, 'live-switch-error').text()).toContain(`live.${key}`);
+      expect(visibilityText(w)).toContain('live.closedNotRecorded');
+      expect(el(w, 'live-interrupted').exists()).toBe(false);
+    });
+
+    it('a missing input: still closed, and another one can be chosen', async () => {
+      const w = await show(closed(false, 'off'));
+      onVisibility = refuse('ERR_SOURCE_MISSING', {
+        missing: [{ kind: 'video', configured: 'cam1' }],
+        available: { video: [{ identifier: 'cam2' }], audio: [] },
+      });
+      await goPublic(w);
+      expect(el(w, 'refused').text()).toBe('true');
+      expect(el(w, 'live-switch-error').exists()).toBe(false);
+      await el(w, 'refused').trigger('click'); // now the microphone is missing
+      await flushPromises();
+      expect(calls(VIS_URL)[1]![1].body).toEqual({
+        visibility: 'public',
+        after_seq: 1,
+        source_override: { video: 'cam2' },
+      });
+      onVisibility = () =>
+        Promise.resolve({ success: true, session: open('starting') });
+      await el(w, 'refused').trigger('click');
+      await flushPromises();
+      expect(calls(VIS_URL)[2]![1].body.source_override).toEqual({
+        video: 'cam2',
+        audio: 'mic2',
+      });
+      expect(el(w, 'refused').exists()).toBe(false);
+    });
+
+    it('a closing that never arrived is asked about, with both buttons', async () => {
+      const session = open('on') as any;
+      session.metadata.unconfirmedCloses = [{ at: since, lostAlertedAt: 'x' }];
+      const w = await show(session);
+      expect(el(w, 'live-close-never-arrived').text()).toContain(
+        'live.closeNeverArrived'
+      );
+      expect(el(w, 'live-close-unconfirmed').exists()).toBe(false);
+      expect(el(w, 'go-in-camera').exists()).toBe(true);
+      expect(el(w, 'resume-public').exists()).toBe(true);
+      const fresh = open('on') as any;
+      fresh.metadata.unconfirmedCloses = [{ at: since }];
+      list = [fresh];
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(el(w, 'live-close-unconfirmed').text()).toContain(
+        'live.orCloseOnBox'
+      );
+    });
+
+    it("shows the box's own page, also once the box is offline", async () => {
+      const w = await show(closed(false, 'off'));
+      const links = () =>
+        el(w, 'live-control-page')
+          .findAll('a')
+          .map((a) => a.attributes('href'));
+      const both = ['https://192.0.2.7:8792/', 'https://[2001:db8::7]:8792/'];
+      expect(links()).toEqual(both);
+      devices = [{ ...devices[0], control: undefined }];
+      list = [open('on')];
+      await vi.advanceTimersByTimeAsync(5000);
+      await el(w, 'go-in-camera').trigger('click'); // asks for the device again
+      await flushPromises();
+      expect(links()).toEqual(both);
+      expect(el(w, 'close-no-box-page').exists()).toBe(false);
+    });
+
+    it('a return made on the box, and a restart while closed', async () => {
+      const returned = open('on') as any;
+      returned.metadata.visibility.by = 'box';
+      const w = await show(returned);
+      expect(el(w, 'live-returned-on-box').exists()).toBe(true);
+      const held = closed(false, 'off') as any;
+      held.metadata.interruptedAt = since;
+      list = [held];
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(el(w, 'live-returned-on-box').exists()).toBe(false);
+      expect(el(w, 'live-restarted-closed').exists()).toBe(true);
+    });
+
+    it('a camera lost before the closing: not shown while nothing is recorded, over after the return', async () => {
+      let alerts = [
+        {
+          kind: 'device_lost',
+          detail: '',
+          part: 1,
+          at: '2026-01-01T00:04:00.000Z',
+        },
+      ];
+      const withAlerts = (s: any) => ({
+        ...s,
+        metadata: { ...s.metadata, captureAlerts: alerts },
+      });
+      const w = await show(withAlerts(closed(false, 'off')));
+      expect(el(w, 'live-capture-lost').exists()).toBe(false);
+      list = [withAlerts(open('on'))];
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(el(w, 'live-capture-lost').exists()).toBe(false);
+      expect(el(w, 'live-capture-back').exists()).toBe(true);
+      // Lost again since: that is now.
+      alerts = [
+        {
+          kind: 'device_lost',
+          detail: '',
+          part: 2,
+          at: '2026-01-01T00:06:00.000Z',
+        },
+      ];
+      list = [withAlerts(open('on'))];
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(el(w, 'live-capture-lost').exists()).toBe(true);
+    });
+
+    it('reminds after 15 minutes, then every 5: page, toast and tab', async () => {
+      const add = vi.fn();
+      (global as any).useToast = vi.fn(() => ({ add }));
+      const head = vi.fn();
+      (global as any).useHead = head;
+      at(14);
+      const w = await show(closed(false, 'off'));
+      const tab = () => head.mock.calls[0]![0].title();
+      expect(el(w, 'live-closed-reminder').exists()).toBe(false);
+      expect(tab()).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(el(w, 'live-closed-reminder').text()).toContain(
+        'live.reminderNotRecorded'
+      );
+      expect(tab()).toBe('settings.broadcastBox.live.reminderTab');
+      expect(add).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(4 * 60_000);
+      expect(add).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(add).toHaveBeenCalledTimes(2);
+      expect(calls(VIS_URL)).toHaveLength(0); // never a return by itself
+      list = [open('on')];
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(el(w, 'live-closed-reminder').exists()).toBe(false);
+      expect(tab()).toBeUndefined();
+      (global as any).useToast = vi.fn(() => ({ add: vi.fn() }));
+      (global as any).useHead = vi.fn();
     });
   });
 });

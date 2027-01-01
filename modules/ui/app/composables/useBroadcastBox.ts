@@ -67,7 +67,39 @@ export interface BroadcastDevice {
     checkedAt: string;
     missing: MissingSource[];
   };
+  /**
+   * The control page the appliance serves itself. Absent when that is not
+   * known: it is offline, or has no such page.
+   */
+  control?: ControlPage;
 }
+
+/** What an appliance reports about its own control page. */
+export interface ControlPage {
+  /** On: somebody created a PIN for it. */
+  enabled: boolean;
+  port: number;
+  addresses: string[];
+  /** SHA-256 of its certificate, lower-case hex. */
+  fingerprint: string | null;
+  error: string | null;
+}
+
+/** The web addresses of an appliance's control page, while it is on. */
+export function controlPageUrls(control: ControlPage | undefined): string[] {
+  if (!control?.enabled || !control.port) return [];
+  return control.addresses.map((a) =>
+    a.includes(':')
+      ? `https://[${a}]:${control.port}/`
+      : `https://${a}:${control.port}/`
+  );
+}
+
+/** Does the appliance advertise this protocol feature? */
+export const hasFeature = (
+  device: BroadcastDevice | null | undefined,
+  name: string
+): boolean => (device?.capabilities?.protocol?.[name] ?? 0) >= 1;
 
 /** A chosen camera or microphone that is not connected. */
 export interface MissingSource {
@@ -77,7 +109,7 @@ export interface MissingSource {
   configured: string;
 }
 
-/** Why a start was refused, and what is connected instead. */
+/** Why a start or a return to public was refused, and what is connected instead. */
 export interface SourceMissing {
   missing: MissingSource[];
   available: { video: CaptureSource[]; audio: CaptureSource[] };
@@ -104,7 +136,7 @@ export function refusedRecordOf(err: unknown): string | undefined {
     ?.data?.error?.civicpressSessionId;
 }
 
-/** The refusal of a start because a chosen source is missing, else null. */
+/** The refusal of a start or return because a chosen source is missing, else null. */
 export function sourceMissingOf(err: unknown): SourceMissing | null {
   if (apiErrorCode(err) !== 'ERR_SOURCE_MISSING') return null;
   const details = (
@@ -290,6 +322,31 @@ export interface SessionVisibilityState {
   current: SessionVisibility;
   changedAt: string;
   transitions: Array<{ visibility: SessionVisibility; at: string }>;
+  /** In camera: recorded privately. Absent on an older appliance. */
+  recordPrivate?: boolean;
+  /** The latest change was made on the appliance's own page. */
+  by?: 'box';
+}
+
+/** What the appliance records, as it reports it, against what was asked. */
+export interface SessionRecordingState {
+  reported: 'on' | 'starting' | 'private' | 'stopping' | 'off';
+  since: string;
+  expected: 'off' | 'private' | 'on';
+  /** No proof in time: the operators were alerted. */
+  alertedAt?: string;
+  /** With `alertedAt`: the appliance had sent no report since. */
+  unheard?: boolean;
+}
+
+/** What goes with a switch of `setSessionVisibility`. */
+export interface SwitchOptions {
+  /** Going in camera: record the closed part privately. */
+  recordPrivate?: boolean;
+  /** Back to public: the switch number the page showed at the press. */
+  afterSeq?: number;
+  /** Back to public: other inputs, after a refusal. */
+  sourceOverride?: SourceOverride;
 }
 
 /** Where the device says a recording's delivery stands (its durable outbox). */
@@ -378,7 +435,14 @@ export interface BroadcastSession {
       visibility: SessionVisibility;
       at: string;
       userId?: number;
+      recordPrivate?: boolean;
     };
+    /** Absent on an appliance that does not report what it records. */
+    recordingState?: SessionRecordingState;
+    /** The number of the appliance's latest known switch. */
+    switchSeq?: number;
+    /** The appliance restarted and holds the session since. */
+    interruptedAt?: string;
     /** The device keeps reporting a different state than `visibility`. */
     visibilityMismatch?: { deviceReports: SessionVisibility; since: string };
     /** In camera, and no proof yet that the live broadcast has ended. */
@@ -388,6 +452,8 @@ export interface BroadcastSession {
       at: string;
       confirmedAt?: string;
       until?: string;
+      /** Set once it is known that the appliance never closed. */
+      lostAlertedAt?: string;
     }>;
     /** Stopped, and the device has no recording left to send for it. */
     uploadMissing?: { since: string };
@@ -451,9 +517,7 @@ export function redactionErrorText(
 ): string {
   const e = err as { errorCode?: string; message?: string } | null | undefined;
   const key = e?.errorCode ? PUBLISH_REFUSALS[e.errorCode] : undefined;
-  return key
-    ? t(key)
-    : e?.message || t('records.attachments.staff.failed');
+  return key ? t(key) : e?.message || t('records.attachments.staff.failed');
 }
 
 export function useBroadcastBox() {
@@ -493,10 +557,12 @@ export function useBroadcastBox() {
 
   /** The broadcast sessions recorded against one CivicPress session record. */
   async function listSessionsForRecord(
-    civicpressSessionId: string
+    civicpressSessionId: string,
+    options: { suppressErrorToast?: boolean } = {}
   ): Promise<BroadcastSession[]> {
     const res = (await $civicApi(`${base}/sessions`, {
       query: { civicpressSessionId },
+      ...options,
     })) as { success: boolean; sessions?: BroadcastSession[] };
     return res.sessions ?? [];
   }
@@ -571,17 +637,58 @@ export function useBroadcastBox() {
   /**
    * Switch a recording session between public and in-camera. Resolves only
    * once the DEVICE has confirmed the change; it rejects (502) when the device
-   * did not confirm, in which case nothing changed.
+   * did not confirm, and with 409 and a code when it refuses a return, in
+   * which case nothing changed. The caller shows it: no generic toast.
    */
   async function setSessionVisibility(
     id: string,
-    visibility: SessionVisibility
+    visibility: SessionVisibility,
+    options: SwitchOptions = {}
   ): Promise<BroadcastSession> {
     const res = (await $civicApi(`${base}/sessions/${id}/visibility`, {
       method: 'POST',
-      body: { visibility },
+      body:
+        visibility === 'in_camera'
+          ? { visibility, record_private: options.recordPrivate === true }
+          : {
+              visibility,
+              ...(options.afterSeq !== undefined
+                ? { after_seq: options.afterSeq }
+                : {}),
+              ...(options.sourceOverride
+                ? { source_override: options.sourceOverride }
+                : {}),
+            },
+      ...quiet,
     })) as { success: boolean; session: BroadcastSession };
     return res.session;
+  }
+
+  // -- The control page of an appliance. The caller shows failures. --
+  /** Create or replace its PIN. The PIN is in this answer only. */
+  async function createControlPin(
+    deviceId: string
+  ): Promise<{ pin: string; enabled: boolean }> {
+    return (await $civicApi(`${base}/devices/${deviceId}/control-pin`, {
+      method: 'POST',
+      ...quiet,
+    })) as { pin: string; enabled: boolean };
+  }
+
+  /** Remove the PIN, which switches the page off. */
+  async function removeControlPin(deviceId: string): Promise<void> {
+    await $civicApi(`${base}/devices/${deviceId}/control-pin`, {
+      method: 'DELETE',
+      ...quiet,
+    });
+  }
+
+  /** Its certificate, which the server compared with the fingerprint. */
+  async function getControlCertificate(deviceId: string): Promise<Blob> {
+    return (await $civicApi(
+      `${base}/devices/${deviceId}/control-certificate`,
+      quiet
+    )) as Blob;
   }
 
   /** Rename a device or change where it is. Returns the device as saved. */
@@ -945,6 +1052,9 @@ export function useBroadcastBox() {
     listRecordableSessionDrafts,
     stopSession,
     setSessionVisibility,
+    createControlPin,
+    removeControlPin,
+    getControlCertificate,
     getRedactionStatus,
     getRedactionState,
     overrideRedaction,
@@ -958,9 +1068,9 @@ export function useBroadcastBox() {
 const READINESS_POLL_MS = 10_000;
 
 /**
- * Keeps `sourceReadiness` of the listed devices up to date while `active`:
- * unplugging a camera, or plugging it back, must show without a click on
- * Refresh. Nothing else is taken from the answer: right after a save the
+ * Keeps `sourceReadiness` and `control` of the listed devices up to date while
+ * `active`: unplugging a camera, or plugging it back, must show without a click
+ * on Refresh. Nothing else is taken from the answer: right after a save the
  * server still has the sources of the last report. Returns the refresh.
  */
 export function useSourceReadiness(
@@ -974,7 +1084,9 @@ export function useSourceReadiness(
       .catch(() => []);
     for (const f of fresh) {
       const d = devices.value.find((x) => x.id === f.id);
-      if (d) d.sourceReadiness = f.sourceReadiness;
+      if (!d) continue;
+      d.sourceReadiness = f.sourceReadiness;
+      d.control = f.control;
     }
   };
   let timer: ReturnType<typeof setInterval> | undefined;
