@@ -6,6 +6,11 @@ import {
 } from '../middleware/auth.js';
 import { Logger } from '@civicpress/core';
 import type { GitCommit } from '@civicpress/core';
+import { HttpError } from '../utils/http-error.js';
+import {
+  canSeeStatus,
+  canSeeUnpublished,
+} from '../services/records-service/visibility.js';
 import {
   sendSuccess,
   handleApiError,
@@ -53,6 +58,32 @@ async function resolveRecordPathspec(
     });
   }
   return { messageFallback: true };
+}
+
+/**
+ * The published-only gate for git history. Commit messages name records and
+ * their authors, so a caller without `records:view_unpublished` (which every
+ * self-registered `public` account lacks) gets a record's history only when
+ * the record itself is public (status, and not marked "Internal only"), with
+ * the same 404 as the record routes otherwise, and never the whole log, which
+ * names every draft's commits.
+ */
+async function requireVisibleHistory(
+  req: AuthenticatedRequest,
+  record: string | undefined
+): Promise<void> {
+  if (await canSeeUnpublished(req.user)) return;
+  if (!record) {
+    throw new HttpError(
+      403,
+      'The full history is only available to staff',
+      'HISTORY_FORBIDDEN'
+    );
+  }
+  const row = await req.civicPress?.getDatabaseService().getRecord(record);
+  if (!row || !(await canSeeStatus(req.user, row.status, row.workflow_state))) {
+    throw new HttpError(404, `Record not found: ${record}`, 'RECORD_NOT_FOUND');
+  }
 }
 
 /** Fallback: message match (id or `<id>.md`), no no-op replace. */
@@ -205,6 +236,7 @@ export function createHistoryRouter() {
         if (!civicPress) {
           throw new Error('CivicPress not initialized');
         }
+        await requireVisibleHistory(req, record as string | undefined);
 
         logger.info('Getting Git history', {
           record,
@@ -332,6 +364,7 @@ export function createHistoryRouter() {
         if (!civicPress) {
           throw new Error('CivicPress not initialized');
         }
+        await requireVisibleHistory(req, record);
 
         logger.info('Getting record history', {
           record,
