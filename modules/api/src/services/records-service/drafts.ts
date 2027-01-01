@@ -238,6 +238,10 @@ export class RecordsDrafts {
         version,
         last_edit_session: guard?.editSession ?? null,
       });
+      await this.syncInternalOnlyToRecord(
+        finalRecordId,
+        data.workflowState || 'draft'
+      );
     } catch (error: unknown) {
       // A versioned first save lost a create race: another save made the row
       // between the caller's read and this INSERT (primary key). Decide it by
@@ -476,6 +480,7 @@ export class RecordsDrafts {
     if (!updatedDraft) {
       throw new Error(`Draft not found after update: ${id}`);
     }
+    await this.syncInternalOnlyToRecord(id, updatedDraft.workflow_state);
 
     // Determine workflowState value with priority:
     // 1. Explicitly provided value (highest priority)
@@ -733,5 +738,26 @@ export class RecordsDrafts {
    */
   async deleteDraft(id: string): Promise<void> {
     await this.deps.db.deleteDraft(id);
+  }
+
+  /**
+   * "Internal only" takes a published record out of public view at once
+   * (maintainer decision 2027-01-01), not at the next publish: the editor's
+   * editorial state belongs to the draft, so saving the draft with that state
+   * marks the published row too, and saving it with another state takes the
+   * mark off. The public read gate reads the row (visibility.ts).
+   */
+  private async syncInternalOnlyToRecord(
+    id: string,
+    draftWorkflowState: string | null | undefined
+  ): Promise<void> {
+    const record = await this.deps.db.getRecord(id);
+    if (!record) return;
+    const marked = record.workflow_state === 'internal_only';
+    const wantMarked = draftWorkflowState === 'internal_only';
+    if (marked === wantMarked) return;
+    await this.deps.db.updateRecord(id, {
+      workflow_state: wantMarked ? 'internal_only' : null,
+    });
   }
 }

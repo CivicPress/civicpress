@@ -125,7 +125,9 @@ export class RecordsFrontmatterAndPublish {
     // by-id reads — otherwise it is the way around them. Null becomes a 404 in
     // the handler, which is the right answer: the existence of an unpublished
     // record at a given id is not public either.
-    if (!(await canSeeStatus(user, recordData.status))) {
+    if (
+      !(await canSeeStatus(user, recordData.status, recordData.workflowState))
+    ) {
       return null;
     }
 

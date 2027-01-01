@@ -53,8 +53,11 @@ export async function authenticateConnection(
   // Check if record exists (published records or drafts). Only `type` is read
   // downstream, and a published record and a draft row expose it differently,
   // so the lookup is narrowed to the shared shape.
-  let record: { type: string; status?: string } | null =
-    await recordManager.getRecord(recordId);
+  let record: {
+    type: string;
+    status?: string;
+    workflowState?: string | null;
+  } | null = await recordManager.getRecord(recordId);
   let isDraft = false;
   if (!record && databaseService?.getDraft) {
     // Record may be a draft that hasn't been published yet
@@ -101,6 +104,8 @@ export async function authenticateConnection(
   // draft's collaboration room by id.
   const unpublished =
     isDraft ||
+    // "Internal only" takes a record out of public view (2027-01-01).
+    record.workflowState === 'internal_only' ||
     !CentralConfigManager.getPublicRecordStatuses().includes(
       String(record.status ?? '')
     );

@@ -497,8 +497,9 @@ export class RecordStore {
   /**
    * Which records does this storage file belong to, and are any of them public?
    *
-   *   'public'      — a `records` row whose status is in `publicStatuses`
-   *                   references the file.
+   *   'public'      — a `records` row whose status is in `publicStatuses`,
+   *                   and that is not marked "Internal only", references the
+   *                   file.
    *   'unpublished' — only records that are not public yet reference it: a
    *                   `records` row in any other status, or an editor draft in
    *                   `record_drafts`.
@@ -568,12 +569,22 @@ export class RecordStore {
       `%${filePath}#%`,
     ]);
 
-    const statuses = await this.adapter.query<{ status: string | null }>(
-      `SELECT DISTINCT status FROM records
+    const statuses = await this.adapter.query<{
+      status: string | null;
+      workflow_state: string | null;
+    }>(
+      `SELECT DISTINCT status, workflow_state FROM records
        WHERE attached_files LIKE ? OR content LIKE ? OR ${mediaMatch}`,
       [needle, needle, ...mediaParams]
     );
-    if (statuses.some((row) => publicStatuses.includes(String(row.status)))) {
+    // A record marked "Internal only" is not public, nor are its files.
+    if (
+      statuses.some(
+        (row) =>
+          row.workflow_state !== 'internal_only' &&
+          publicStatuses.includes(String(row.status))
+      )
+    ) {
       return 'public';
     }
     if (statuses.length > 0) return 'unpublished';
@@ -592,7 +603,7 @@ export class RecordStore {
     updates: {
       title?: string;
       status?: string;
-      workflow_state?: string;
+      workflow_state?: string | null;
       content?: string;
       metadata?: string;
       // `null` writes SQL NULL — saga compensation uses it to reset fields
@@ -791,9 +802,10 @@ export class RecordStore {
       linkedGeographyId?: string;
       /**
        * Also return rows whose workflow state is `internal_only`, which are
-       * left out by default. Whether a record can be read by the public is
-       * decided by its status alone, so a service that must see EVERY record
-       * (recordings to redact, check or transcribe) has to ask for them.
+       * left out by default. Such a record is not public whatever its status
+       * (2027-01-01); a service that must see EVERY record (recordings to
+       * redact, check or transcribe) asks for them, and so does the API for
+       * callers who may see unpublished records (staff must find them).
        */
       includeInternalOnly?: boolean;
     } = {}

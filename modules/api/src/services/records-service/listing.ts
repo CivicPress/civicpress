@@ -268,6 +268,9 @@ export class RecordsListing {
       offset: offset,
       sort: sort,
       linkedGeographyId,
+      // "Internal only" records are hidden from the public, not from staff:
+      // they must be able to find one and take the mark off.
+      includeInternalOnly: gate.visible === 'all',
     });
 
     // Records are already sorted by database (kind priority + user sort)
