@@ -21,6 +21,7 @@ function make() {
     getOrCreateRoom: vi.fn(() => room),
   };
   const device = { id: 'dev-1', deviceUuid: 'uuid-1', status: 'active' };
+  const events = { create: vi.fn(async (_e: any) => undefined) };
   const svc = new DeviceCommandService(
     {
       createCommand: (action: string, payload: any, id: string) => ({
@@ -37,7 +38,7 @@ function make() {
       getConnectionState: () => null,
       getCurrentClientId: () => 'c-1',
     } as any,
-    { create: vi.fn(async () => undefined) } as any,
+    events as any,
     {
       getDeviceByUuid: vi.fn(async () => device),
       getDevice: vi.fn(async () => device),
@@ -45,7 +46,7 @@ function make() {
     logger,
     { resolve: () => roomManager } as any
   );
-  return { svc, sent };
+  return { svc, sent, events };
 }
 
 async function untilSent(sent: any[], n = 1) {
@@ -191,5 +192,32 @@ describe('DeviceCommandService: resume start_session (P2 section 5)', () => {
     const result = await pending;
     expect(result.success).toBe(false);
     expect(result.errorCode).toBe('ERR_NOTHING_TO_RESUME');
+  });
+});
+
+describe('DeviceCommandService: the command audit names the device row', () => {
+  it('a command addressed by the device UUID is logged under its row id', async () => {
+    // device_events.device_id references broadcast_devices.id: the UUID the
+    // devices route passes made every "pending" entry fail its foreign key.
+    const { svc, sent, events } = make();
+    const pending = svc.executeCommand({
+      deviceId: 'uuid-1',
+      action: 'get_status',
+      payload: {},
+      source: { type: 'api' },
+    });
+    await untilSent(sent);
+    svc.handleAckResponse({
+      type: 'ack',
+      commandId: sent[0].id,
+      success: true,
+    } as any);
+    await pending;
+    const logged = events.create.mock.calls.map((c) => c[0]);
+    expect(logged.map((e) => e.eventType)).toEqual([
+      'command.get_status.pending',
+      'command.get_status.success',
+    ]);
+    expect(logged.map((e) => e.deviceId)).toEqual(['dev-1', 'dev-1']);
   });
 });

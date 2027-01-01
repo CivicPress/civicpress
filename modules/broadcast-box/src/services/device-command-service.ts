@@ -319,8 +319,15 @@ export class DeviceCommandService {
         );
       }
 
-      // Log command execution (audit trail)
-      if (!quiet) await this.logCommand(request, commandId, 'pending');
+      // Log command execution (audit trail). device_events references the
+      // device row: callers may name the device by its UUID.
+      if (!quiet) {
+        await this.logCommand(
+          { ...request, deviceId: deviceDatabaseId },
+          commandId,
+          'pending'
+        );
+      }
 
       // Determine timeout - preview and source commands may need more time
       const isPreviewCommand =
