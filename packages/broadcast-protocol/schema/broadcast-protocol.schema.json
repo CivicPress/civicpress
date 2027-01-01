@@ -245,13 +245,15 @@
     "controlStatus": {
       "type": "object",
       "description": "`payload.control` of a status message: the control page on the device. Never the PIN or its hash.",
-      "required": ["enabled", "port", "addresses", "fingerprint", "error"],
+      "required": ["enabled", "running", "port", "addresses", "fingerprint", "wrong_pins", "error"],
       "properties": {
-        "enabled": { "type": "boolean" },
+        "enabled": { "type": "boolean", "description": "A PIN is set." },
+        "running": { "type": "boolean", "description": "The page is open now and answers on the addresses listed." },
         "port": { "type": "integer", "minimum": 0, "maximum": 65535 },
-        "addresses": { "type": "array", "items": { "type": "string" } },
+        "addresses": { "type": "array", "items": { "type": "string" }, "description": "Only addresses that the page's certificate covers." },
         "fingerprint": { "type": ["string", "null"], "description": "SHA-256 of the page's certificate." },
-        "error": { "type": ["string", "null"] }
+        "wrong_pins": { "type": "boolean", "description": "Many wrong PINs were tried during the last hour." },
+        "error": { "type": ["string", "null"], "description": "Why the page is not open or needs attention, in English." }
       },
       "additionalProperties": true
     },

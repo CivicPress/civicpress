@@ -241,9 +241,11 @@ describe('closed sessions', () => {
       'controlStatus',
       {
         enabled: true,
+        running: true,
         port: 8792,
         addresses: ['192.0.2.10'],
         fingerprint: null,
+        wrong_pins: false,
         error: null,
       },
       { enabled: true },
