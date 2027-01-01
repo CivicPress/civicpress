@@ -111,7 +111,7 @@ describe('the trace of a session', () => {
     // Not as many as ours: the one without usable times is ours.
     expect(
       gapsOf(switches([14, 52], [60, 61], [70, 75]), [
-        device(14, -8, true, false),
+        device(14, 14.00002, true, false), // sent with one millisecond
         device(70, 75),
       ])
     ).toEqual([entry(14, 52, true), entry(60, 61, true), entry(70, 75)]);

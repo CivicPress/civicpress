@@ -29,9 +29,13 @@ export function listsClosedPeriods(capture: {
   return Array.isArray(capture.gaps) || !!capture.device_session_id;
 }
 
-/** Does the entry end after it began? Not when the device's clock went back. */
-const inOrder = (g: ClosedGap): boolean =>
-  Date.parse(g.wall_end) > Date.parse(g.wall_start);
+/**
+ * Can the entry's times be shown? When the device's clock went back, one ends
+ * before it began, or is sent with no length to speak of.
+ */
+const hasTimes = (g: DeviceGap): boolean =>
+  Date.parse(g.wall_end) - Date.parse(g.wall_start) >
+  (g.clock_sure ? 0 : SAME_CLOSURE_MS);
 
 /**
  * The well-formed closed periods of a manifest, oldest first. One the device
@@ -182,7 +186,7 @@ export function closedGapsOf(
   if (!listed) return ours.map(recorded);
 
   const matched = timed(listed, ours);
-  const known = matched.filter(inOrder);
+  const known = matched.filter(hasTimes);
   const knownTime = known.map((g) => ({
     start: Date.parse(g.wall_start),
     end: Date.parse(g.wall_end),
