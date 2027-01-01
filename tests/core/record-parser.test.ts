@@ -72,7 +72,7 @@ describe('RecordParser - workflowState Handling', () => {
       expect(markdown).not.toContain('workflowState');
     });
 
-    it('should preserve all other fields except workflowState', () => {
+    it('should preserve all other fields; internal_only is the one editorial state written (2027-01-01)', () => {
       const record: RecordData = {
         id: 'test-record-4',
         title: 'Test Record 4',
@@ -97,9 +97,11 @@ describe('RecordParser - workflowState Handling', () => {
       expect(markdown).toContain('status: published');
       expect(markdown).toContain('author: testuser');
 
-      // Verify workflowState is NOT present
+      // workflowState itself never reaches the file; "Internal only" does, as
+      // `internal_only: true`, so a rebuild from files keeps the record
+      // hidden (maintainer decision 2027-01-01).
       expect(markdown).not.toContain('workflowState');
-      expect(markdown).not.toContain('internal_only');
+      expect(markdown).toMatch(/^internal_only: true$/m);
     });
   });
 
