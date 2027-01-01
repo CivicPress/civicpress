@@ -34,6 +34,7 @@ import {
 import {
   hasProtocolFlag,
   parseProtocolFlags,
+  parseRecordingStatus,
 } from '../services/recording-status.js';
 import { DeviceEventModel } from '../models/device-event.js';
 import { carriesPicture } from '../utils/camera-preview.js';
@@ -765,6 +766,7 @@ export class DeviceRoomHandler implements RoomTypeHandler {
             uploadsPending: pendingUploads(
               (payload?.eventData ?? payload)?.upload
             ),
+            pendingRecordings: pendingRecordings(body?.outbox),
           }
         );
       } catch (error) {
@@ -1002,6 +1004,28 @@ export function isCapturing(body: unknown): boolean {
     | null
     | undefined;
   return b?.state === 'capturing' || b?.session?.state === 'capturing';
+}
+
+/**
+ * The recordings a status report's `outbox` list says are still on their way
+ * (every row not yet confirmed). Null when the report carries no list.
+ */
+export function pendingRecordings(
+  outbox: unknown
+): { sessionId: string; civicpressSessionId?: string }[] | null {
+  if (!Array.isArray(outbox)) return null;
+  const out: { sessionId: string; civicpressSessionId?: string }[] = [];
+  for (const raw of outbox) {
+    const row = parseRecordingStatus(raw);
+    if (!row || row.state === 'confirmed') continue;
+    out.push({
+      sessionId: row.sessionId,
+      ...(row.civicpressSessionId
+        ? { civicpressSessionId: row.civicpressSessionId }
+        : {}),
+    });
+  }
+  return out;
 }
 
 export function pendingUploads(upload: unknown): number | null {

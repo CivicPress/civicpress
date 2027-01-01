@@ -83,6 +83,36 @@ import {
 export { canonicalJson };
 
 /**
+ * A recording the device still has to deliver: one of the status report's
+ * `outbox` rows that is not confirmed yet.
+ */
+export interface PendingRecording {
+  /** The device's session id (normally our broadcast session id). */
+  sessionId: string;
+  civicpressSessionId?: string;
+}
+
+/**
+ * Is this outbox row the stopped session's recording? By session id, or —
+ * the same rule `recording.status` uses — by record, when the session is not
+ * already tracking a different device recording.
+ */
+export function isPendingFor(
+  row: PendingRecording,
+  session: Pick<BroadcastSession, 'id' | 'civicpressSessionId' | 'metadata'>
+): boolean {
+  if (row.sessionId === session.id) return true;
+  if (
+    !row.civicpressSessionId ||
+    row.civicpressSessionId !== session.civicpressSessionId
+  ) {
+    return false;
+  }
+  const tracked = session.metadata?.deviceRecording?.deviceSessionId;
+  return !tracked || tracked === row.sessionId;
+}
+
+/**
  * The device refused start_session: the chosen camera or microphone is not
  * connected (maintainer decision 2026-12-31: refuse, offer another input).
  * `details` is the device's {missing, available}; after a quick-start,
@@ -1948,6 +1978,12 @@ export class SessionController {
       reportedAtMs?: number | null;
       /** Recordings the device still has queued or is uploading. */
       uploadsPending?: number | null;
+      /**
+       * Which recordings those are: the report's `outbox` rows not yet
+       * confirmed. Null when the report has no outbox list (older firmware):
+       * then only the count above is known.
+       */
+      pendingRecordings?: PendingRecording[] | null;
       /** The device's session state (`capturing`, `idle`, …), when sent. */
       state?: string | null;
       /**
@@ -3215,11 +3251,15 @@ export class SessionController {
     report: {
       sessionId?: string | null;
       uploadsPending?: number | null;
+      pendingRecordings?: PendingRecording[] | null;
       heldSessionId?: string | null;
     },
     now: number
   ): Promise<void> {
-    if (typeof report.uploadsPending !== 'number') return;
+    const pending = Array.isArray(report.pendingRecordings)
+      ? report.pendingRecordings
+      : null;
+    if (pending === null && typeof report.uploadsPending !== 'number') return;
     const stopping = await this.sessionModel.list({
       deviceId,
       status: 'stopping',
@@ -3228,7 +3268,9 @@ export class SessionController {
       const onItsWay =
         report.sessionId === session.id ||
         report.heldSessionId === session.id ||
-        report.uploadsPending > 0;
+        (pending
+          ? pending.some((row) => isPendingFor(row, session))
+          : (report.uploadsPending ?? 0) > 0);
       const flagged = session.metadata?.uploadMissing;
       if (onItsWay) {
         this.uploadAbsentSince.delete(session.id);

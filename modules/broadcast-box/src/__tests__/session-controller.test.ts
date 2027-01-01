@@ -2161,6 +2161,83 @@ describe('SessionController', () => {
         });
       });
 
+      describe('when the report lists its outbox (which recordings are pending)', () => {
+        const withOutbox = (rows: any[]) => ({
+          sessionId: null,
+          uploadsPending: rows.length,
+          pendingRecordings: rows,
+        });
+
+        it("another session's upload does not keep this one on its way", async () => {
+          const sm = primeStopped(stopped());
+          const controller = buildController();
+          const other = withOutbox([{ sessionId: 'other' }]);
+          await report(controller, other, T0);
+          await report(controller, other, T0 + 60_000);
+          expect(sm.update).toHaveBeenCalledTimes(1);
+          expect(sm.update.mock.calls[0][1].metadata.uploadMissing).toEqual({
+            since: new Date(T0).toISOString(),
+          });
+        });
+
+        it('a flagged session keeps its flag while another session uploads (no flapping)', async () => {
+          const sm = primeStopped(stopped({ uploadMissing: { since: 'x' } }));
+          const events = (sessionController as any).deviceEventModel;
+          events.create.mockClear();
+          const controller = buildController();
+          for (const t of [T0, T0 + 60_000, T0 + 120_000]) {
+            await report(controller, withOutbox([{ sessionId: 'other' }]), t);
+            await report(controller, idle, t + 30_000);
+          }
+          expect(sm.update).not.toHaveBeenCalled();
+          expect(events.create).not.toHaveBeenCalled();
+        });
+
+        it('its own outbox row keeps it on its way, however long', async () => {
+          const sm = primeStopped(stopped());
+          const controller = buildController();
+          for (const t of [T0, T0 + 60_000, T0 + 3_600_000]) {
+            await report(controller, withOutbox([{ sessionId: 'bsid' }]), t);
+          }
+          expect(sm.update).not.toHaveBeenCalled();
+        });
+
+        it('a row for its record counts, unless the session tracks another device recording', async () => {
+          const row = { sessionId: 'dev-1', civicpressSessionId: 'rec-1' };
+          const sm = primeStopped({
+            ...stopped(),
+            civicpressSessionId: 'rec-1',
+          });
+          const controller = buildController();
+          for (const t of [T0, T0 + 600_000]) {
+            await report(controller, withOutbox([row]), t);
+          }
+          expect(sm.update).not.toHaveBeenCalled();
+
+          const sm2 = primeStopped({
+            ...stopped({ deviceRecording: { deviceSessionId: 'dev-2' } }),
+            civicpressSessionId: 'rec-1',
+          });
+          const controller2 = buildController();
+          await report(controller2, withOutbox([row]), T0);
+          await report(controller2, withOutbox([row]), T0 + 60_000);
+          expect(sm2.update).toHaveBeenCalledTimes(1);
+        });
+
+        it('an empty list is "nothing on its way", even if the count says otherwise', async () => {
+          const sm = primeStopped(stopped());
+          const controller = buildController();
+          const r = {
+            sessionId: null,
+            uploadsPending: 3,
+            pendingRecordings: [],
+          };
+          await report(controller, r, T0);
+          await report(controller, r, T0 + 60_000);
+          expect(sm.update).toHaveBeenCalledTimes(1);
+        });
+      });
+
       it('loses the flag if the device starts sending after all', async () => {
         const sm = primeStopped(
           stopped({ quality: 'high', uploadMissing: { since: 'x' } })
