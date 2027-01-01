@@ -26,6 +26,17 @@
  *   bb:recording-interrupted:<sessionId>   a restart ended the recording
  *   bb:recording-resume-failed:<sessionId> a resume failed, being retried
  *   bb:visibility-not-applied:<sessionId>  a switch kept for a resume failed
+ *   bb:closed-part-withdrawn:<recordId>    a public recording was taken offline
+ *                                          to hide a declared closed part
+ *   bb:closed-part-withdraw-failed:<recordId>  ... and that did not work (yet)
+ *   bb:closed-on-request:<recordId>        time kept closed because a switch
+ *                                          to in camera was never confirmed
+ *   bb:manifest-other-recording:<recordId>:<file>
+ *                                          a manifest of another recording than
+ *                                          the record's current one
+ *   bb:broadcast-not-ended:<sessionId>:<at> no proof that the broadcast ended
+ *                                          when the session was closed
+ *   bb:reopened-before-proof:<sessionId>:<at> public again before that proof came
  *
  * (`bb:recording-unconfirmed:*` and `bb:recording-needs-attention:*` are
  * raised by RecordingStatusService.)
@@ -78,6 +89,21 @@ export const visibilityNotAppliedKey = (sessionId: string) =>
 export const recordingInterruptedKey = (sessionId: string) =>
   `bb:recording-interrupted:${sessionId}`;
 
+export const closedPartWithdrawnKey = (recordId: string) =>
+  `bb:closed-part-withdrawn:${recordId}`;
+export const closedPartWithdrawFailedKey = (recordId: string) =>
+  `bb:closed-part-withdraw-failed:${recordId}`;
+export const manifestOfOtherRecordingKey = (recordId: string, file: string) =>
+  `bb:manifest-other-recording:${recordId}:${file}`;
+export const closedOnRequestKey = (recordId: string) =>
+  `bb:closed-on-request:${recordId}`;
+/** `since`: when the box answered, so a second closed part gets its own entry. */
+export const broadcastNotEndedKey = (sessionId: string, since: string) =>
+  `bb:broadcast-not-ended:${sessionId}:${since}`;
+
+export const reopenedBeforeProofKey = (sessionId: string, since: string) =>
+  `bb:reopened-before-proof:${sessionId}:${since}`;
+
 /** The slice of core's OperatorNotifier used here. */
 export interface AlertNotifier {
   systemError(input: {
@@ -89,6 +115,9 @@ export interface AlertNotifier {
   }): Promise<number | null>;
   /** Present on core's OperatorNotifier: close one row. */
   dismiss?(id: number): Promise<boolean>;
+  list?(): Promise<{
+    notifications: Array<{ id: number; status: string; dedupeKey?: string }>;
+  }>;
 }
 
 export type AlertSeverity = 'warning' | 'critical';
@@ -152,6 +181,27 @@ export class BroadcastBoxAlerts {
         error: errorText(error),
       });
       return false;
+    }
+  }
+
+  /**
+   * Close the open alert raised under `key`, also one from before a restart:
+   * what it reports is over. Never throws.
+   */
+  async dismissKey(key: string): Promise<void> {
+    try {
+      const open = await this.resolveNotifier()?.list?.();
+      for (const row of open?.notifications ?? []) {
+        if (row.dedupeKey === key && row.status !== 'dismissed') {
+          await this.dismiss(row.id);
+        }
+      }
+    } catch (error) {
+      coreWarn('Operator alert could not be dismissed', {
+        operation: 'broadcast-box:alerts:dismiss-failed',
+        dedupeKey: key,
+        error: errorText(error),
+      });
     }
   }
 
@@ -301,6 +351,210 @@ export class BroadcastBoxAlerts {
       },
       dedupeKey: manifestChangedAfterRedactionKey(input.recordId),
       severity: 'critical',
+    });
+  }
+
+  /** A published recording with a declared closed part is taken offline. */
+  closedPartWithdrawn(input: {
+    recordId: string;
+    title?: string;
+    /** Told before the record is changed; see closedPartWithdrawFailed. */
+    underway?: boolean;
+    /** Is the private original there, so that both can be made again? */
+    original: 'present' | 'missing' | 'unknown';
+    /** Minutes that may hold transcript text: left in the record, or not. */
+    minutes?: 'kept' | 'removed';
+    /** The transcript had been reviewed by a clerk. */
+    reviewed?: boolean;
+    /** Time nobody declared, vouched for by a manual publish, is hidden. */
+    vouchedTimeHidden?: boolean;
+    /** They were made from an earlier recording than the current one. */
+    earlierRecording?: boolean;
+  }): Promise<number | null> {
+    const verb = input.underway ? 'are being taken' : 'were taken';
+    const minutes =
+      input.minutes === 'kept'
+        ? 'CHECK THE MINUTES NOW: the topics in this record are kept and may ' +
+          'contain text from the closed part. Check any open draft of the ' +
+          'record too. '
+        : input.minutes === 'removed'
+          ? 'The draft minutes made from the transcript are removed with it. ' +
+            'An open draft of the record may still contain them: check its ' +
+            'topics before it is published. '
+          : '';
+    return this.raise({
+      title: `Public recording ${input.underway ? 'being taken' : 'taken'} offline: ${input.title || input.recordId}`,
+      body:
+        'A part of the meeting is declared closed. The public video and ' +
+        'transcript did not leave that part out for certain, so both ' +
+        `${verb} offline. ` +
+        (input.earlierRecording
+          ? 'They were made from an earlier recording of this record and are ' +
+            'not made again automatically. '
+          : input.original === 'present'
+            ? 'The video is made again without the closed part if redaction ' +
+              'runs on this server, and the transcript if transcription does; ' +
+              'otherwise they stay offline. '
+            : input.original === 'missing'
+              ? 'The original recording was not found in storage, so they ' +
+                'cannot be made again automatically. '
+              : 'Storage could not be read, so it is not known whether the ' +
+                'original recording is there to make them again. ') +
+        (input.reviewed
+          ? 'The transcript had been reviewed: a new one is automatic and ' +
+            'must be reviewed again. '
+          : '') +
+        (input.vouchedTimeHidden
+          ? 'Time the device never described, public until now because ' +
+            'someone published the recording by hand, is hidden too; it ' +
+            'takes a new manual publish to show it. '
+          : '') +
+        minutes +
+        'The original recording is not changed. Check whether anyone ' +
+        'downloaded the published version. Earlier versions of the record ' +
+        'may still hold the old transcript text: in its history only people ' +
+        'who may see unpublished records can read it, but every copy of the ' +
+        'data repository has it.',
+      data: {
+        recordId: input.recordId,
+        original: input.original,
+        ...(input.minutes ? { minutes: input.minutes } : {}),
+      },
+      dedupeKey: closedPartWithdrawnKey(input.recordId),
+      severity: 'critical',
+    });
+  }
+
+  /** Taking it offline failed; it is tried again every minute. */
+  closedPartWithdrawFailed(input: {
+    recordId: string;
+    error: unknown;
+  }): Promise<number | null> {
+    const error = errorText(input.error);
+    return this.raise({
+      title: `A closed part may still be public: ${input.recordId}`,
+      body:
+        `CivicPress could not take this public recording offline: ${error}. ` +
+        `It tries again every minute. Until it works, change the record's ` +
+        `status so that it is not public.`,
+      data: { recordId: input.recordId, error },
+      dedupeKey: closedPartWithdrawFailedKey(input.recordId),
+      severity: 'critical',
+    });
+  }
+
+  /**
+   * A manifest came for a recording that is no longer (or not) the one of its
+   * record: it was not applied to the current recording.
+   */
+  manifestOfOtherRecording(input: {
+    recordId: string;
+    title?: string;
+    recording: string;
+  }): Promise<number | null> {
+    return this.raise({
+      title: `Two recordings for one session record: ${input.title || input.recordId}`,
+      body:
+        `The device described which parts were public in recording ` +
+        `${input.recording}, which is not the current recording of this ` +
+        `record. The description was kept for that recording and was not ` +
+        `used for the current one. Check that the record has the recording ` +
+        `you expect.`,
+      data: { recordId: input.recordId, recording: input.recording },
+      dedupeKey: manifestOfOtherRecordingKey(input.recordId, input.recording),
+      severity: 'warning',
+    });
+  }
+
+  /**
+   * Parts of a recording are kept closed because the operator asked for it
+   * and the device never confirmed: public time may be hidden with them.
+   */
+  closedOnRequest(input: {
+    recordId: string;
+    windows: Array<{ start: number; end: number }>;
+  }): Promise<number | null> {
+    const clock = (s: number) => {
+      const t = Math.round(s);
+      const mm = String(Math.floor((t % 3600) / 60)).padStart(2, '0');
+      const ss = String(t % 60).padStart(2, '0');
+      return `${Math.floor(t / 3600)}:${mm}:${ss}`;
+    };
+    const parts = input.windows
+      .map((w) => `${clock(w.start)} to ${clock(w.end)}`)
+      .join(', ');
+    return this.raise({
+      title: `Part of a recording kept closed: ${input.recordId}`,
+      body:
+        `The switch to in camera was asked for, but the device did not ` +
+        `confirm it at the time, and its description of the recording calls ` +
+        `this part public: ${parts}. CivicPress treats it as closed until ` +
+        `the confirmed return to public. It is left out of the public video and transcript. ` +
+        `The times are estimated on the safe side, so some public minutes may ` +
+        `be hidden too; the original recording is complete.`,
+      data: { recordId: input.recordId, windows: input.windows },
+      dedupeKey: closedOnRequestKey(input.recordId),
+      severity: 'warning',
+    });
+  }
+
+  /** The session was closed and nothing proves that the broadcast ended. */
+  broadcastNotEnded(input: {
+    sessionId: string;
+    deviceId: string;
+    civicpressSessionId?: string;
+    label: string;
+    since: string;
+    /** False: this box has no way to say that its broadcast has ended. */
+    canConfirm?: boolean;
+  }): Promise<number | null> {
+    return this.raise({
+      title: `The broadcast may still be on during a closed session: ${input.label}`,
+      body:
+        `The session was switched to in camera at ${input.since}, and ` +
+        (input.canConfirm === false
+          ? `this box cannot confirm that its live broadcast ended: look at ` +
+            `the broadcast service. Viewers may `
+          : `the device has not confirmed that its live broadcast ended. ` +
+            `Viewers may `) +
+        `still see and hear the room. Stop the event on the broadcast ` +
+        `service, or disconnect the box from the network.`,
+      data: {
+        sessionId: input.sessionId,
+        deviceId: input.deviceId,
+        civicpressSessionId: input.civicpressSessionId,
+        since: input.since,
+      },
+      dedupeKey: broadcastNotEndedKey(input.sessionId, input.since),
+      severity: 'critical',
+    });
+  }
+
+  /** Public again before it was proven that the broadcast had stopped. */
+  reopenedBeforeProof(input: {
+    sessionId: string;
+    deviceId: string;
+    civicpressSessionId?: string;
+    label: string;
+    since: string;
+    until: string;
+  }): Promise<number | null> {
+    return this.raise({
+      title: `Closed part not proven off the air: ${input.label}`,
+      body:
+        `The session is public again. It was in camera from ${input.since} to ` +
+        `${input.until}, and nothing proved that the live broadcast stopped in ` +
+        `between: part of the closed session may have gone out. Check the ` +
+        `recording kept by the broadcast service for that time.`,
+      data: {
+        sessionId: input.sessionId,
+        deviceId: input.deviceId,
+        civicpressSessionId: input.civicpressSessionId,
+        since: input.since,
+        until: input.until,
+      },
+      dedupeKey: reopenedBeforeProofKey(input.sessionId, input.since),
+      severity: 'warning',
     });
   }
 }

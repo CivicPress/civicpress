@@ -41,6 +41,26 @@ import {
   type MediaJobQueue,
 } from './media-jobs.js';
 import { InsufficientStorageError } from '../utils/disk-admission.js';
+import { canonicalJson } from './canonical-json.js';
+
+/**
+ * Written as `capture.closed_parts_rule` with every outcome of this worker:
+ * the variant was made with every declared closed part hidden, whatever
+ * `all_public` said. A published variant without it is checked by
+ * PublishedClosedPartsSweep.
+ */
+export const CLOSED_PARTS_RULE = 1;
+
+/** The capture fields that decide what may be public. */
+function visibilityInputs(capture: Record<string, unknown>): string {
+  return canonicalJson([
+    capture.av_file ?? null,
+    capture.all_public === true,
+    capture.duration_s ?? null,
+    capture.segments ?? null,
+    capture.segments_av_file ?? null,
+  ]);
+}
 
 /** Verification thresholds (design: black ≈ luma 16, silence ≈ -91 dB). */
 const MAX_BLACK_LUMA = 48;
@@ -156,6 +176,7 @@ export interface RedactionRecordStore {
     type?: string;
     limit?: number | 'all';
     offset?: number;
+    includeInternalOnly?: boolean;
   }): Promise<{ records: ScannedRecordRow[] }>;
   getRecord(id: string): Promise<Record<string, any> | null>;
   /**
@@ -168,12 +189,19 @@ export interface RedactionRecordStore {
     partialCapture: Record<string, unknown>,
     user: Record<string, unknown>,
     options?: {
-      precondition?: (existingCapture: Record<string, unknown>) => boolean;
+      precondition?: (
+        existingCapture: Record<string, unknown>,
+        record?: Record<string, unknown>
+      ) => boolean;
       appendAttachedFile?: { id: string } & Record<string, unknown>;
       /** Optional on older stores: a superseded variant then stays attached. */
       removeAttachedFileIds?: (
         existingCapture: Record<string, unknown>
       ) => string[];
+      /** Other metadata keys for the same update; undefined removes one. */
+      patchMetadata?: (
+        metadata: Record<string, unknown>
+      ) => Record<string, unknown>;
     }
   ): Promise<Record<string, unknown> | null>;
 }
@@ -465,6 +493,7 @@ export class RedactionWorker {
     const { records: rows } = await records.listRecords({
       type: 'session',
       limit: 'all',
+      includeInternalOnly: true,
     });
     for (const row of rows) {
       if (this.stopRequested) break;
@@ -785,13 +814,15 @@ export class RedactionWorker {
     if (decision.kind === 'none_public') {
       // Fully closed: publishes nothing, and that IS the completed outcome.
       // A re-run that now finds nothing public withdraws an earlier variant.
-      await this.writeBack(
+      const { stale } = await this.writeBack(
         recordId,
+        capture,
         (capture.public_file
           ? { redaction_status: 'complete', public_file: null }
           : { redaction_status: 'complete' }) as Partial<SessionCapture>,
         null
       );
+      if (stale) return 'held'; // decided again on the next poll
       logger.info('redaction: no public content — completed without publish', {
         operation: 'broadcast-box:redaction:none-public',
         recordId,
@@ -825,12 +856,14 @@ export class RedactionWorker {
         at: Date.now(),
       });
       let written: Record<string, unknown> | null;
+      let stale: boolean;
       try {
-        written = await this.writeBack(
+        ({ merged: written, stale } = await this.writeBack(
           recordId,
+          capture,
           { public_file: publicId, redaction_status: 'complete' },
           publicId
-        );
+        ));
       } catch (error) {
         // A throw does NOT mean the record never got the file: for a draft
         // session, core's updateRecord commits the DB row first and only then
@@ -856,9 +889,17 @@ export class RedactionWorker {
         throw error;
       }
       if (!written) {
-        // Another run completed this record first: ours is a duplicate.
+        // Another run completed this record first (ours is a duplicate), or
+        // what may be public changed while this one was being made.
         if (await this.deletePublished(recordId, publicId)) {
           await lease?.setPublishIntent(null).catch(() => {});
+        }
+        if (stale) {
+          logger.warn(
+            'redaction: the public parts changed meanwhile — variant discarded, made again',
+            { operation: 'broadcast-box:redaction:stale', recordId }
+          );
+          return 'held';
         }
         logger.info('redaction: already completed elsewhere — duplicate removed', {
           operation: 'broadcast-box:redaction:duplicate',
@@ -1078,13 +1119,18 @@ export class RedactionWorker {
    * write can't clobber the latch and vice-versa. When `publicFileId` is set,
    * the public 'Recording' attached_files entry is appended in the SAME
    * update — the ONLY place a recording is attached to the public record.
-   * Precondition: never overwrite a redaction another worker completed.
+   * Precondition: never overwrite a redaction another worker completed, and
+   * never publish a variant cut from segments that are no longer the
+   * record's (`stale`: a manifest arrived during the encode).
    */
   private async writeBack(
     recordId: string,
+    madeFrom: SessionCapture,
     capturePatch: Partial<SessionCapture>,
     publicFileId: string | null
-  ): Promise<Record<string, unknown> | null> {
+  ): Promise<{ merged: Record<string, unknown> | null; stale: boolean }> {
+    const inputs = visibilityInputs(madeFrom as Record<string, unknown>);
+    let stale = false;
     // A re-run after an operator Retry on a COMPLETED record (e.g. the
     // device sent a corrected manifest) supersedes the earlier public
     // variant: it was cut from the outdated segments and may show a part
@@ -1094,10 +1140,17 @@ export class RedactionWorker {
     let superseded: string | null = null;
     const merged = await this.opts.records.mergeCapture(
       recordId,
-      capturePatch as Record<string, unknown>,
+      {
+        ...(capturePatch as Record<string, unknown>),
+        closed_parts_rule: CLOSED_PARTS_RULE,
+      },
       SYSTEM_USER,
       {
-        precondition: (existing) => existing.redaction_status !== 'complete',
+        precondition: (existing) => {
+          if (existing.redaction_status === 'complete') return false;
+          stale = visibilityInputs(existing) !== inputs;
+          return !stale;
+        },
         removeAttachedFileIds: (existing) => {
           const previous = existing.public_file;
           if (typeof previous === 'string' && previous && previous !== publicFileId) {
@@ -1122,7 +1175,7 @@ export class RedactionWorker {
     if (merged && superseded) {
       await this.deleteSuperseded(recordId, superseded);
     }
-    return merged;
+    return { merged, stale };
   }
 
   /** Remove the earlier public variant a re-run replaced (best effort). */

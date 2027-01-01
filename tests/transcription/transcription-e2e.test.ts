@@ -220,6 +220,52 @@ describe('transcription write-back e2e (real CivicPress)', () => {
     expect(fm.capture.av_file).toBe('av-uuid-1');
   });
 
+  it('a closed part stored during the write-back leaves no transcript behind', async () => {
+    const id = await seedRecordedSession();
+    const segments = [
+      { start: 0, end: 20, visibility: 'public' },
+      { start: 20, end: 60, visibility: 'in_camera' },
+      { start: 60, end: 100, visibility: 'public' },
+    ];
+    const deleted: string[] = [];
+    const gateway = new CoreRecordsGateway({
+      records: recordManager,
+      storage: {
+        async getFileContent() {
+          return Buffer.from('x');
+        },
+        async uploadFile() {
+          // The manifest lands while the artifact is being stored.
+          await recordManager.mergeCapture(
+            id,
+            { segments, duration_s: 100, all_public: null },
+            SYSTEM_USER
+          );
+          return { success: true, file: { id: 'vtt-uuid-2' } };
+        },
+        async deleteFile(fileId: string) {
+          deleted.push(fileId);
+        },
+      },
+    });
+    const worker = new TranscriptionWorker({
+      records: gateway,
+      engine: new StubEngine({
+        language: 'fr',
+        text: 'closed words',
+        segments: [{ start: 30, end: 40, text: 'closed words' }],
+      }) as any,
+      logger: silentLogger,
+      language: 'fr-CA',
+    });
+    expect((await worker.runOnce()).processed).toBe(0);
+    const fm = await readFrontmatter(id);
+    expect(fm.transcript_status).toBeUndefined();
+    expect(JSON.stringify(fm)).not.toContain('closed words');
+    expect(fm.capture.segments).toEqual(segments);
+    expect(deleted).toEqual(['vtt-uuid-2']);
+  });
+
   it('renders + stores a WebVTT artifact and sets media.transcript to its path', async () => {
     const id = await seedRecordedSession();
     const transcript = {

@@ -41,10 +41,11 @@ class FakeGateway implements RecordsGateway {
   async writeTranscript(
     id: string,
     payload: { transcript: TranscriptResult; status: 'automated' }
-  ): Promise<void> {
+  ): Promise<boolean> {
     this.writes.push({ id, status: payload.status, transcript: payload.transcript });
     const s = this.sessions.find((x) => x.id === id);
     if (s) s.transcript_status = payload.status; // the latch
+    return true;
   }
 }
 
@@ -84,6 +85,22 @@ describe('TranscriptionWorker.runOnce', () => {
     expect(gw.writes).toEqual([
       { id: 'pv-2026-06-09', status: 'automated', transcript: TRANSCRIPT },
     ]);
+  });
+
+  it('reads no more than the device declared public unless a person vouched for the rest', async () => {
+    const segments = [{ start: 0, end: 60, visibility: 'public' as const }];
+    const capture = { av_file: 'uuid-av-1', duration_s: 60, segments };
+    const engine = mockEngine();
+    await worker(
+      new FakeGateway([
+        needs({ capture }),
+        needs({ id: 'vouched', capture: { ...capture, all_public: true } }),
+      ]),
+      engine
+    ).runOnce();
+    expect(
+      vi.mocked(engine.transcribe).mock.calls.map(([i]) => i.publicRanges)
+    ).toEqual([[{ start: 0, end: 60 }], null]);
   });
 
   it('passes only the public ranges to the engine, shrunk by the skew padding', async () => {

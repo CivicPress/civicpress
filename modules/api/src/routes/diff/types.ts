@@ -7,6 +7,8 @@ export interface DiffOptions {
   showContent?: boolean;
   wordLevel?: boolean;
   includeStats?: boolean;
+  /** What the caller may read of a version; see versionReader. */
+  readable: (content: string | null) => string | null;
 }
 
 export interface DiffResult {

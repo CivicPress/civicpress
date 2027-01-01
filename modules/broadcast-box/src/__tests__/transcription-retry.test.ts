@@ -26,7 +26,10 @@ import type { Server } from 'node:http';
 import express from 'express';
 import { DatabaseService, initializeRoleManager } from '@civicpress/core';
 import { MediaJobQueue } from '../services/media-jobs.js';
-import { SessionController } from '../services/session-controller.js';
+import {
+  PublishRefusedError,
+  SessionController,
+} from '../services/session-controller.js';
 import { createSessionsRouter } from '../api/sessions.js';
 import { applyMigration008, fakeStatfs } from './helpers/media-jobs-fixture.js';
 
@@ -164,6 +167,7 @@ describe('transcription Retry + manifest-changed marker', () => {
             redaction_status: 'complete',
             public_file: 'public-1',
             manifest_content_digest: 'a'.repeat(64),
+            segments: [{ start: 0, end: 10, visibility: 'in_camera' }],
           },
         },
       },
@@ -184,9 +188,10 @@ describe('transcription Retry + manifest-changed marker', () => {
       undefined,
       alerts as any
     );
+    (sc as any).sessionModel = { list: vi.fn(async () => []) };
     const result = await (sc as any).applySessionManifest(
       'r1',
-      { segments: [{ start: 0, end: 10, visibility: 'in_camera' }] },
+      { segments: [{ start: 0, end: 12, visibility: 'in_camera' }] },
       { digest: 'b'.repeat(64), contentDigest: 'b'.repeat(64), deviceId: 'd1' }
     );
     expect(result.changedAfterRedaction).toBe(true);
@@ -210,6 +215,7 @@ describe('staff media-job routes', () => {
   const controller = {
     getMediaJobStates: vi.fn(),
     retryTranscription: vi.fn(),
+    overrideRedaction: vi.fn(),
   } as any;
 
   beforeAll(async () => {
@@ -304,6 +310,25 @@ describe('staff media-job routes', () => {
     if (status === 500) {
       expect(json.error.message).toBe('Failed to retry the transcription');
     }
+  });
+
+  it('a refused manual publish is a 409 with its code', async () => {
+    controller.overrideRedaction.mockRejectedValueOnce(
+      new PublishRefusedError('NOTHING_PUBLIC')
+    );
+    const res = await fetch(`${base}/sessions/records/r1/redaction`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'publish_public' }),
+    });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({
+      success: false,
+      error: {
+        code: 'NOTHING_PUBLIC',
+        message: expect.stringContaining('nothing to publish'),
+      },
+    });
   });
 
   it('400 for another action; 403 without storage:manage', async () => {

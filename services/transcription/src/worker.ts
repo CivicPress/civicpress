@@ -15,6 +15,7 @@ import type {
   MediaJobsPort,
   RecordsGateway,
   RunSummary,
+  SessionCapture,
   SessionForTranscription,
   TimeRange,
   TranscriptCheckpointStore,
@@ -22,7 +23,11 @@ import type {
   TranscriptResult,
 } from './types.js';
 import { deriveTopics } from './structuring.js';
-import { resolveVisibility } from './visibility.js';
+import {
+  mergeRanges,
+  resolveVisibility,
+  type VisibilityDecision,
+} from './visibility.js';
 import { transcriptFingerprint } from './checkpoints.js';
 
 export interface WorkerOptions {
@@ -54,6 +59,22 @@ export interface WorkerOptions {
   checkpoints?: TranscriptCheckpointStore | null;
   /** Where the engine writes its scratch WAV (checked against the disk watermark). */
   scratchDir?: string;
+}
+
+/**
+ * What the engine may read. The whole file (`null`) only when a person vouched
+ * for the time nobody declared: this worker does not know how long the file
+ * really is, so otherwise it reads what the device declared public, no more.
+ */
+function rangesToTranscribe(
+  capture: SessionCapture | undefined,
+  decision: Extract<VisibilityDecision, { kind: 'all_public' | 'partial' }>
+): TimeRange[] | null {
+  if (decision.kind === 'partial') return decision.publicRanges;
+  if (capture?.all_public === true) return null;
+  return mergeRanges(
+    (capture?.segments ?? []).map(({ start, end }) => ({ start, end }))
+  );
 }
 
 /** The slice of core's OperatorNotifier the worker uses. */
@@ -171,10 +192,7 @@ export class TranscriptionWorker {
     // with no/empty/malformed segments and no all-public attestation is never
     // transcribed whole-file. Hidden windows are skew-padded, so the public
     // ranges handed to the engine shrink at every boundary touching them.
-    const decision = resolveVisibility(session.capture, {
-      leadPadS: this.opts.leadPadS,
-      trailPadS: this.opts.trailPadS,
-    });
+    const decision = this.decide(session);
     if (decision.kind === 'hold') {
       logger.warn('session visibility unknown — holding, not transcribing', {
         id: session.id,
@@ -188,8 +206,7 @@ export class TranscriptionWorker {
       });
       return 'skipped';
     }
-    const publicRanges: TimeRange[] | null =
-      decision.kind === 'all_public' ? null : decision.publicRanges;
+    const publicRanges = rangesToTranscribe(session.capture, decision);
 
     const jobs = this.resolveJobs();
     // P1-C: transcription waits for the record's redaction (never both on
@@ -249,6 +266,38 @@ export class TranscriptionWorker {
       lease?.signal.removeEventListener('abort', onAbort);
       await lease?.defer(0).catch(() => {}); // no-op once settled
     }
+  }
+
+  private decide(session: SessionForTranscription) {
+    return resolveVisibility(session.capture, {
+      leadPadS: this.opts.leadPadS,
+      trailPadS: this.opts.trailPadS,
+    });
+  }
+
+  /**
+   * True when the record still allows exactly what was transcribed: same
+   * recording, same public ranges. A manifest may have declared a closed
+   * part while the engine was running.
+   */
+  private stillAllowed(
+    current: SessionForTranscription,
+    fingerprint: string,
+    language: string
+  ): boolean {
+    if (current.visibility === 'in_camera') return false;
+    const decision = this.decide(current);
+    if (decision.kind !== 'all_public' && decision.kind !== 'partial') {
+      return false;
+    }
+    return (
+      transcriptFingerprint({
+        avFile: current.capture?.av_file,
+        publicRanges: rangesToTranscribe(current.capture, decision),
+        language,
+        engine: this.opts.engine.name,
+      }) === fingerprint
+    );
   }
 
   /** The claimed part: transcribe (or reuse the checkpoint), then write back. */
@@ -315,19 +364,32 @@ export class TranscriptionWorker {
       }
     }
 
-    try {
-      // Re-read-before-write idempotency guard (§10.4): if the session gained a
-      // transcript_status while we were transcribing (another worker, a retry),
-      // don't overwrite it.
-      const current = await records.getSession(session.id);
-      if (!current || current.transcript_status) {
+    // Re-read-before-write guard (§10.4): if the session gained a
+    // transcript_status while we were transcribing (another worker, a retry),
+    // don't overwrite it; if its public parts changed, start again. Asked here
+    // to save work, and again by the gateway together with the write itself.
+    let present = false;
+    const allow = (current: SessionForTranscription | null): boolean => {
+      present = !current || !!current.transcript_status;
+      return !present && this.stillAllowed(current!, fingerprint, language);
+    };
+    const declined = async (): Promise<Outcome> => {
+      await checkpoints?.clear(session.id);
+      if (present) {
         logger.info('transcript already present — skipping write', {
           id: session.id,
         });
-        await checkpoints?.clear(session.id);
         await lease?.succeed();
         return 'skipped';
       }
+      logger.warn('public parts changed during transcription — discarded', {
+        id: session.id,
+      });
+      await lease?.defer(0, 'the public parts changed; made again');
+      return 'waiting';
+    };
+    try {
+      if (!allow(await records.getSession(session.id))) return await declined();
 
       // Draft structured minutes (bb-002): align the transcript to the meeting's
       // agenda → draft topics[]. Best-effort — no agenda (or no getAgenda support)
@@ -343,11 +405,13 @@ export class TranscriptionWorker {
         });
       }
 
-      await records.writeTranscript(session.id, {
+      const written = await records.writeTranscript(session.id, {
         transcript,
         status: 'automated',
         topics,
+        allow,
       });
+      if (!written) return await declined();
       logger.info('transcript written', {
         id: session.id,
         language: transcript.language,

@@ -39,6 +39,8 @@
  *   still points at. Every other attachment follows the draft: one the clerk
  *   removed stays removed, and an empty list removes them all. A draft with
  *   NO list (never set) keeps the record's.
+ * - An attachment the server took off the record (DETACHED_ATTACHMENTS_PATH)
+ *   is dropped from the draft's list: a draft taken before that still names it.
  *
  * The same rules guard a direct update of a record from user input
  * (PUT /api/v1/records/:id → RecordManager.updateRecordFromUserInput), which
@@ -96,6 +98,9 @@ export const SERVER_OWNED_ATTACHMENT_REFERENCES: readonly string[] = [
   // The redaction worker's public 'Recording' attachment.
   'capture.public_file',
 ];
+
+/** Ids of the attachments the server took off the record (mergeCapture). */
+const DETACHED_ATTACHMENTS_PATH = 'capture.detached_files';
 
 /**
  * The resource lock that serializes writers of a record's server-owned
@@ -231,6 +236,11 @@ export function keepServerOwnedFields(
     const seen = new Set<unknown>();
     const unique = kept.filter((f) => !seen.has(f.id) && seen.add(f.id));
     if (unique.length > 0) attachedFiles = [...attachedFiles, ...unique];
+  }
+
+  const detached = getPath(metadata, DETACHED_ATTACHMENTS_PATH);
+  if (Array.isArray(detached) && Array.isArray(incoming.attachedFiles)) {
+    attachedFiles = attachedFiles?.filter((f) => !detached.includes(f?.id));
   }
 
   return { metadata, attachedFiles };

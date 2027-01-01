@@ -673,13 +673,20 @@ export class RecordManager {
    *
    * @param partialCapture  Only these keys are overlaid onto the existing capture.
    * @param options.precondition  Evaluated INSIDE the lock against the current
-   *        capture; returning false skips the write (returns null). Use for
-   *        idempotency latches ("don't overwrite a completed redaction").
+   *        capture (and the record holding it); returning false skips the
+   *        write (returns null). Use for idempotency latches ("don't overwrite
+   *        a completed redaction").
    * @param options.appendAttachedFile  Appended to `attached_files` (if not
    *        already present by id) in the SAME atomic update.
    * @param options.removeAttachedFileIds  Evaluated INSIDE the lock against
    *        the current capture: attachments with these ids are removed in the
-   *        SAME update (a superseded public recording variant).
+   *        SAME update (a superseded public recording variant) and listed in
+   *        `capture.detached_files`, which keeps user input from attaching
+   *        them again.
+   * @param options.patchMetadata  Evaluated INSIDE the lock, after the
+   *        precondition: other metadata keys to write in the SAME update
+   *        (`undefined` removes the key). Lets a recording and its transcript
+   *        be taken offline together. `capture` in it is ignored.
    * @returns the merged capture that was written, or null when the
    *          precondition declined the write.
    * @throws when the record does not exist or the lock cannot be acquired.
@@ -689,11 +696,17 @@ export class RecordManager {
     partialCapture: Record<string, unknown>,
     user: AuthUser,
     options: {
-      precondition?: (existingCapture: Record<string, unknown>) => boolean;
+      precondition?: (
+        existingCapture: Record<string, unknown>,
+        record: RecordData
+      ) => boolean;
       appendAttachedFile?: { id: string } & Record<string, unknown>;
       removeAttachedFileIds?: (
         existingCapture: Record<string, unknown>
       ) => string[];
+      patchMetadata?: (
+        metadata: Record<string, unknown>
+      ) => Record<string, unknown>;
     } = {}
   ): Promise<Record<string, unknown> | null> {
     const { ResourceLockManager } = await import('../saga/resource-lock.js');
@@ -719,11 +732,17 @@ export class RecordManager {
     partialCapture: Record<string, unknown>,
     user: AuthUser,
     options: {
-      precondition?: (existingCapture: Record<string, unknown>) => boolean;
+      precondition?: (
+        existingCapture: Record<string, unknown>,
+        record: RecordData
+      ) => boolean;
       appendAttachedFile?: { id: string } & Record<string, unknown>;
       removeAttachedFileIds?: (
         existingCapture: Record<string, unknown>
       ) => string[];
+      patchMetadata?: (
+        metadata: Record<string, unknown>
+      ) => Record<string, unknown>;
     }
   ): Promise<Record<string, unknown> | null> {
     const record = await this.getRecord(id);
@@ -738,19 +757,30 @@ export class RecordManager {
         | undefined) ??
       {};
 
-    if (options.precondition && !options.precondition(existing)) {
+    if (options.precondition && !options.precondition(existing, record)) {
       return null;
     }
 
-    const merged = { ...existing, ...partialCapture };
-    const request: UpdateRecordRequest = {
-      metadata: { capture: merged },
-    };
     const removeIds = new Set(
       (options.removeAttachedFileIds?.(existing) ?? []).filter(
         (fileId) => fileId !== options.appendAttachedFile?.id
       )
     );
+    const merged: Record<string, unknown> = { ...existing, ...partialCapture };
+    if (removeIds.size > 0) {
+      // Remembered, so that a draft taken before cannot attach them again
+      // (keepServerOwnedFields).
+      const before = existing.detached_files;
+      merged.detached_files = [
+        ...new Set([...(Array.isArray(before) ? before : []), ...removeIds]),
+      ];
+    }
+    const request: UpdateRecordRequest = {
+      metadata: {
+        ...options.patchMetadata?.({ ...(record.metadata ?? {}) }),
+        capture: merged,
+      },
+    };
     let attached = record.attachedFiles ?? [];
     let attachedChanged = false;
     if (removeIds.size > 0) {
@@ -1026,6 +1056,8 @@ export class RecordManager {
       sort?: string;
       /** Pass-through to RecordStore: keep only records linking this geography id. */
       linkedGeographyId?: string;
+      /** Pass-through to RecordStore: also return `internal_only` records. */
+      includeInternalOnly?: boolean;
     } = {}
   ): Promise<{ records: RecordRow[]; total: number }> {
     const result = await this.db.listRecords(options);

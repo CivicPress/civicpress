@@ -174,13 +174,14 @@ describe('device → server → worker (synthetic, real CivicPress)', () => {
     const id = await seedSessionRecord();
 
     // 3. The device sends its session.manifest: declares segment-level
-    //    visibility. The middle window is in-camera (closed). A manifest can no
-    //    longer bind av_file (FA-BB-013) — that is upload-finalize's job, which
-    //    we simulate below with the same read-merge write linkFileToSession
-    //    performs (the records write path shallow-merges `metadata` per key).
+    //    visibility. The middle window is in-camera (closed). A manifest names
+    //    its av_file but cannot bind it (FA-BB-013): that is upload-finalize's
+    //    job, which we simulate below with the same read-merge write
+    //    linkFileToSession performs (the records write path shallow-merges
+    //    `metadata` per key).
     await sessionController.applySessionManifest(id, {
       device: 'bb-001',
-      av_file: 'ignored-by-manifest',
+      av_file: 'av-uuid-1',
       duration_s: 15,
       segments: [
         { start: 0, end: 5, visibility: 'public' },

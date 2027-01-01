@@ -1,10 +1,14 @@
 import { findRecordFileSync } from '@civicpress/core';
+import { parseDocument } from 'yaml';
 import { HttpError } from '../../utils/http-error.js';
 import { resolveInsideRecordsRoot } from '../../utils/record-path-guard.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { AuthUser, CivicPress } from '@civicpress/core';
-import { canSeeStatus } from '../../services/records-service/visibility.js';
+import {
+  canSeeStatus,
+  canSeeUnpublished,
+} from '../../services/records-service/visibility.js';
 
 export function resolveRecordPath(
   dataDir: string,
@@ -84,6 +88,55 @@ export async function requireVisibleRecord(
     `Record not found: ${recordRef}`,
     'RECORD_NOT_FOUND'
   );
+}
+
+/**
+ * Frontmatter that services write about a recording: where it is, what was
+ * closed, and text made from it. The current record says what of it is public
+ * now; an earlier version may hold what has been taken offline since.
+ */
+const RECORDING_FIELDS = [
+  ['capture'],
+  ['transcript_status'],
+  ['media', 'transcript'],
+  ['media', 'transcript_data'],
+  ['topics'],
+  ['minutes_status'],
+];
+
+/**
+ * A version of a record file as a caller without `records:view_unpublished`
+ * may read it: without RECORDING_FIELDS. Frontmatter that cannot be read is
+ * left out as a whole.
+ */
+export function withoutRecordingFields(content: string): string {
+  if (!/^\uFEFF?---/.test(content)) return content;
+  const parts =
+    /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(content);
+  if (!parts) return '';
+  const body = content.slice(parts[0].length);
+  try {
+    const doc = parseDocument(parts[1]);
+    if (doc.errors.length > 0) return body;
+    let changed = false;
+    for (const field of RECORDING_FIELDS) {
+      for (const at of [field, ['metadata', ...field]]) {
+        if (doc.hasIn(at)) changed = doc.deleteIn(at) || changed;
+      }
+    }
+    if (!changed) return content;
+    return `---\n${doc.toString({ lineWidth: 0 }).trimEnd()}\n---\n${body}`;
+  } catch {
+    return body;
+  }
+}
+
+/** What this caller may read of a version of a record file. */
+export async function versionReader(
+  user: AuthUser | undefined
+): Promise<(content: string | null) => string | null> {
+  if (await canSeeUnpublished(user)) return (content) => content;
+  return (content) => (content ? withoutRecordingFields(content) : content);
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

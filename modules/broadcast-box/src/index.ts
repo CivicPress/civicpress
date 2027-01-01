@@ -9,6 +9,7 @@ export * from './types/index.js';
 export * from './models/index.js';
 export * from './services/device-manager.js';
 export * from './services/redaction-worker.js';
+export * from './services/published-closed-parts.js';
 export * from './services/redaction-ffmpeg.js';
 export * from './services/recordings-backfill.js';
 export * from './services/manifest-signature.js';

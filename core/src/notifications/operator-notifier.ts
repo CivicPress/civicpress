@@ -39,6 +39,8 @@ export interface OperatorNotificationView {
   body?: string;
   data?: Record<string, unknown>;
   status: OperatorNotificationStatus;
+  /** The signal this row stands for; repeats collapse into it while open. */
+  dedupeKey?: string;
   audienceRole?: string;
   createdAt?: string;
   readAt?: string;
@@ -215,6 +217,7 @@ function toView(row: OperatorNotificationRow): OperatorNotificationView {
     body: row.body,
     data,
     status: row.status,
+    dedupeKey: row.dedupe_key ?? undefined,
     audienceRole: row.audience_role,
     createdAt: row.created_at,
     readAt: row.read_at,

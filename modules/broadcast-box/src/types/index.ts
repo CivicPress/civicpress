@@ -452,6 +452,12 @@ export interface SessionMetadata {
   };
 
   /**
+   * The device holds the session after a restart: when it stopped capturing.
+   * Removed once it captures into the session again.
+   */
+  interruptedAt?: string;
+
+  /**
    * P2 contract section 5: the device restarted during the meeting and
    * capture was resumed into this session (newest last, capped).
    */
@@ -465,6 +471,29 @@ export interface SessionMetadata {
    * Numbers each resume's inbox entry, so a second gap gets its own.
    */
   resumeCount?: number;
+
+  /**
+   * The session is in camera (or was asked to be) and its live broadcast has
+   * not been proven ended: the ack said `broadcast: "stopping"`, or a status
+   * says that it is on. Removed only on proof: `streaming.rtmp.stopped`, or a
+   * newer status saying it is not streaming, from a device that advertises
+   * `protocol.broadcast_proof`. `deviceAckAt` is the device's clock.
+   */
+  broadcastEnding?: { since: string; deviceAckAt?: string; alertedAt?: string };
+
+  /**
+   * Switches to in camera the device did not confirm (offline, timeout),
+   * oldest first. `at`: when the operator pressed. `confirmedAt`: a later
+   * confirmation. `until`: the confirmed return to public. The recording is
+   * treated as closed from `at` until `until` (closed-time.ts).
+   */
+  unconfirmedCloses?: UnconfirmedClose[];
+}
+
+export interface UnconfirmedClose {
+  at: string;
+  confirmedAt?: string;
+  until?: string;
 }
 
 /** Kinds of `capture.alert` (P0 contract section 3, P1 section 8). */
@@ -535,6 +564,8 @@ export interface SessionVisibilityState {
   current: SessionVisibility;
   /** ISO timestamp of the last device-confirmed change. */
   changedAt: string;
+  /** When the operator asked for it; absent when nobody did (a resume). */
+  requestedAt?: string;
   /** Every device-confirmed change, oldest first. */
   transitions: Array<{ visibility: SessionVisibility; at: string }>;
 }

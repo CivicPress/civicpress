@@ -13,6 +13,7 @@ import {
   type CoreRecord,
   type RecordStore,
 } from '../gateways/core-records-gateway.js';
+import { TranscriptionWorker } from '../worker.js';
 import type { TranscriptResult } from '../types.js';
 
 function fakeStore(records: CoreRecord[]): {
@@ -23,7 +24,7 @@ function fakeStore(records: CoreRecord[]): {
 } {
   const updates: Array<{ id: string; request: any; user: any }> = [];
   const reads: string[] = [];
-  const listCalls: Array<{ limit?: number | 'all'; offset?: number }> = [];
+  const listCalls: Parameters<RecordStore['listRecords']>[0][] = [];
   const byId = new Map(records.map((r) => [r.id, r]));
   const store: RecordStore = {
     // Mirrors core's listRecords contract (record-store.ts): `limit` is a page
@@ -54,9 +55,20 @@ function fakeStore(records: CoreRecord[]): {
       reads.push(id);
       return byId.get(id) ?? null;
     },
-    async updateRecord(id, request, user) {
-      updates.push({ id, request, user });
-      return null;
+    async mergeCapture(id, partial, user, options) {
+      const record = byId.get(id)!;
+      const capture = (record.metadata?.capture ?? {}) as Record<string, unknown>;
+      if (options.precondition && !options.precondition(capture, record)) {
+        return null;
+      }
+      const merged = { ...capture, ...partial };
+      const metadata = {
+        ...options.patchMetadata?.({ ...record.metadata }),
+        capture: merged,
+      };
+      updates.push({ id, request: { metadata }, user });
+      record.metadata = { ...record.metadata, ...metadata };
+      return merged;
     },
   };
   return { store, updates, reads, listCalls };
@@ -143,6 +155,7 @@ describe('CoreRecordsGateway.findNeedingTranscription', () => {
     // Pin the mechanism, not just the outcome: a numeric page size here would
     // reintroduce the truncation the moment a deployment outgrew it.
     expect(listCalls.every((c) => c.limit === 'all')).toBe(true);
+    expect(listCalls.every((c) => c.includeInternalOnly)).toBe(true);
   });
 
   it('scopes the scan by status: already-transcribed rows are never read from disk', async () => {
@@ -380,6 +393,19 @@ describe('CoreRecordsGateway.writeTranscript', () => {
     expect(user).toEqual({ id: 1, username: 'system', role: 'admin' });
   });
 
+  it('remembers which recording the transcript was made from', async () => {
+    const { store } = fakeStore([
+      { id: 's1', metadata: { capture: { av_file: 'raw-1' } } },
+    ]);
+    const merge = vi.spyOn(store, 'mergeCapture');
+    const gw = new CoreRecordsGateway({
+      records: store,
+      storage: { async getFileContent() { return null; } },
+    });
+    await gw.writeTranscript('s1', { transcript: TRANSCRIPT, status: 'automated' });
+    expect(merge.mock.calls[0]![1]).toEqual({ transcript_av_file: 'raw-1' });
+  });
+
   it('writes draft topics[] + minutes_status:draft when topics are provided', async () => {
     const { store, updates } = fakeStore([{ id: 's1', metadata: {} }]);
     const gw = new CoreRecordsGateway({
@@ -417,6 +443,119 @@ describe('CoreRecordsGateway.writeTranscript', () => {
     expect(request.metadata.topics).toBeUndefined();
     expect(request.metadata.minutes_status).toBeUndefined();
   });
+});
+
+describe('CoreRecordsGateway.writeTranscript and later changes', () => {
+  const uploads = () => {
+    const deleted: string[] = [];
+    return {
+      deleted,
+      storage: {
+        getFileContent: async () => null,
+        uploadFile: async () => ({ success: true, file: { id: 'vtt-1' } }),
+        deleteFile: async (id: string) => deleted.push(id),
+      },
+    };
+  };
+
+  it('asks about the session as it is at the write; declined: nothing written, the artifact deleted', async () => {
+    const { store, updates } = fakeStore([
+      { id: 's1', metadata: { capture: { av_file: 'raw-1' } } },
+    ]);
+    const { storage, deleted } = uploads();
+    const gw = new CoreRecordsGateway({ records: store, storage });
+    const allow = vi.fn(() => false);
+    expect(
+      await gw.writeTranscript('s1', {
+        transcript: TRANSCRIPT,
+        status: 'automated',
+        allow,
+      })
+    ).toBe(false);
+    expect(allow).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 's1', capture: { av_file: 'raw-1' } })
+    );
+    expect(updates).toEqual([]);
+    expect(deleted).toEqual(['vtt-1']);
+  });
+
+  it('never replaces minutes a clerk has adopted', async () => {
+    const adopted = { minutes_status: 'approved', topics: [{ title: 'Mine' }] };
+    const { store, updates } = fakeStore([{ id: 's1', metadata: adopted }]);
+    const { storage, deleted } = uploads();
+    const gw = new CoreRecordsGateway({ records: store, storage });
+    expect(
+      await gw.writeTranscript('s1', {
+        transcript: TRANSCRIPT,
+        status: 'automated',
+        topics: [{ title: 'Generated', description: 'x' }],
+      })
+    ).toBe(true);
+    expect(updates[0]!.request.metadata).not.toHaveProperty('topics');
+    expect(updates[0]!.request.metadata).not.toHaveProperty('minutes_status');
+    expect(deleted).toEqual([]);
+  });
+
+  it.each(['the agenda lookup', 'the artifact upload'])(
+    'a closed part declared during %s: no transcript is written, the job runs again',
+    async (when) => {
+      const record: CoreRecord = {
+        id: 's1',
+        metadata: { capture: { av_file: 'raw-1', all_public: true } },
+      };
+      const { store } = fakeStore([record]);
+      const { storage, deleted } = uploads();
+      const declare = () => {
+        record.metadata = {
+          capture: {
+            av_file: 'raw-1',
+            all_public: null,
+            duration_s: 100,
+            segments: [
+              { start: 0, end: 20, visibility: 'public' },
+              { start: 20, end: 60, visibility: 'in_camera' },
+              { start: 60, end: 100, visibility: 'public' },
+            ],
+          },
+        };
+      };
+      const gw = new CoreRecordsGateway({
+        records: store,
+        readInPlace: false,
+        storage: {
+          ...storage,
+          getFileContent: async () => Buffer.from('av'),
+          uploadFile: async () => {
+            if (when === 'the artifact upload') declare();
+            return { success: true, file: { id: 'vtt-1' } };
+          },
+        },
+      });
+      if (when === 'the agenda lookup') {
+        gw.getAgenda = async () => {
+          declare();
+          return [];
+        };
+      }
+      const worker = new TranscriptionWorker({
+        records: gw,
+        engine: {
+          name: 'fake',
+          available: async () => true,
+          transcribe: async () => ({
+            language: 'fr',
+            text: 'closed text',
+            segments: [{ start: 30, end: 40, text: 'closed text' }],
+          }),
+        },
+        logger: { info() {}, warn() {}, error() {}, debug() {} },
+      });
+      expect(await worker.runOnce()).toMatchObject({ processed: 0, failed: 0 });
+      expect(JSON.stringify(record)).not.toContain('closed text');
+      expect(record.metadata).not.toHaveProperty('transcript_status');
+      expect(deleted).toEqual(['vtt-1']);
+    }
+  );
 });
 
 describe('CoreRecordsGateway.getAgenda', () => {

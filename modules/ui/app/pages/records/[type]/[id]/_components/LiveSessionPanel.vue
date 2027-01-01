@@ -94,6 +94,18 @@ const deviceDisagrees = computed<SessionVisibility | null>(() => {
   return reported && reported !== visibility.value ? reported : null;
 });
 
+// In camera, and the device has not proven yet that its live broadcast ended.
+const broadcastEnding = computed(
+  () => !!session.value?.metadata?.broadcastEnding
+);
+// In camera was asked for and never confirmed, by the device's answer or by
+// its reports: from that press on nothing here may look normal.
+const closeUnconfirmed = computed(() =>
+  session.value?.metadata?.unconfirmedCloses?.find(
+    (c) => !c.confirmedAt && !c.until
+  )
+);
+
 // Of the sessions recorded against this record, the one worth showing: the
 // recording one, else one still being finalized.
 const pickLive = (list: BroadcastSession[]) =>
@@ -132,6 +144,8 @@ const switchVisibility = async (next: SessionVisibility) => {
       // kept for the resume, not confirmed: the standing notice says so
       return;
     }
+    // in camera, but maybe still on air: the red warning, not a success
+    if (broadcastEnding.value) return;
     toast.add({
       title: t('common.success'),
       description:
@@ -150,9 +164,18 @@ const switchVisibility = async (next: SessionVisibility) => {
       if (!session.value) return;
     }
     switchError.value =
-      visibility.value === 'in_camera'
-        ? t('settings.broadcastBox.live.notConfirmedStillInCamera')
-        : t('settings.broadcastBox.live.notConfirmedStillPublic');
+      next === 'in_camera'
+        ? t('settings.broadcastBox.live.closeNotConfirmed')
+        : visibility.value === 'in_camera'
+          ? t('settings.broadcastBox.live.notConfirmedStillInCamera')
+          : t('settings.broadcastBox.live.notConfirmedStillPublic');
+    // The server kept the time of the press: its standing warning replaces
+    // this one, and goes away once the device does confirm.
+    if (next === 'in_camera') {
+      answers += 1;
+      await load().catch(() => undefined);
+      if (closeUnconfirmed.value) switchError.value = '';
+    }
   } finally {
     busy.value = false;
   }
@@ -333,6 +356,33 @@ onUnmounted(() => {
       data-testid="live-upload-missing"
     />
 
+    <UAlert
+      v-if="broadcastEnding"
+      :title="t('settings.broadcastBox.live.broadcastEnding')"
+      :description="t('settings.broadcastBox.live.broadcastEndingHelp')"
+      color="error"
+      variant="solid"
+      icon="i-lucide-radio"
+      class="mb-4"
+      role="alert"
+      data-testid="live-broadcast-ending"
+    />
+    <UAlert
+      v-if="closeUnconfirmed"
+      :title="t('settings.broadcastBox.live.closeNotConfirmed')"
+      :description="
+        t('settings.broadcastBox.live.closeNotConfirmedHelp', {
+          time: clockTime(closeUnconfirmed.at),
+        })
+      "
+      color="error"
+      variant="solid"
+      icon="i-lucide-triangle-alert"
+      class="mb-4"
+      role="alert"
+      data-testid="live-close-unconfirmed"
+    />
+
     <template v-if="isRecording">
       <UAlert
         v-if="captureGap && !captureGap.to"
@@ -501,8 +551,10 @@ onUnmounted(() => {
         >
           {{ t('settings.broadcastBox.live.goInCamera') }}
         </UButton>
+        <!-- Also after an unconfirmed close: only a confirmed return to
+             public ends the time that is kept closed. -->
         <UButton
-          v-else
+          v-if="visibility === 'in_camera' || closeUnconfirmed"
           block
           size="xl"
           color="success"

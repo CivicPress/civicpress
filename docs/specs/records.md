@@ -135,7 +135,9 @@ server-owned field still points at: today the public 'Recording' entry whose id
 is `capture.public_file`. It is kept even when the draft's list lacks it
 (de-duplicated by id). Any other attachment the clerk removed in the editor
 stays removed, and an empty list removes them all. A draft that holds no
-attachment list at all keeps the record's.
+attachment list at all keeps the record's. An attachment the server took off the
+record (a withdrawn or replaced public recording, listed in
+`capture.detached_files`) is dropped from the draft's list.
 
 The publish reads and writes the record under the same `capture:<id>` lock as
 `RecordManager.mergeCapture`, and re-reads the row before it writes the record

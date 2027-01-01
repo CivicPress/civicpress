@@ -7,6 +7,11 @@
  * unredacted content requires a POSITIVE attestation: `capture.all_public ===
  * true`, or a full-timeline all-public segment cover.
  *
+ * `all_public` (a person's manual publish) only vouches for time NOBODY
+ * declared: no segments at all, gaps between segments, an undeclared tail. A
+ * segment declared anything but `public` stays hidden, padding included,
+ * whatever the attestation says, and segments that cannot be read are held.
+ *
  * Clock-skew padding: the device's segment timeline t=0 is anchored ~1.5–2.5s
  * AFTER the MP4's first frame, so true in-camera content sits LATER in the
  * file than the raw segment says. Every hidden window is therefore padded
@@ -103,8 +108,23 @@ export function padRanges(
   );
 }
 
-function isMalformed(s: CaptureSegment): boolean {
+/** Segment labels with a known meaning. */
+const KNOWN_LABELS: readonly string[] = ['public', 'in_camera'];
+
+/** True when at least one declared segment is not public (or not readable). */
+export function declaresClosedPart(segments: unknown): boolean {
   return (
+    Array.isArray(segments) &&
+    segments.some(
+      (s) => (s as CaptureSegment | null | undefined)?.visibility !== 'public'
+    )
+  );
+}
+
+function isMalformed(s: CaptureSegment | null | undefined): boolean {
+  return (
+    !s ||
+    typeof s !== 'object' ||
     typeof s.start !== 'number' ||
     typeof s.end !== 'number' ||
     !Number.isFinite(s.start) ||
@@ -119,10 +139,15 @@ function isMalformed(s: CaptureSegment): boolean {
  *
  * - No/empty `segments` and no `all_public: true` → `hold` (the manifest may
  *   not have arrived, or was lost — UNKNOWN is never "all public").
+ * - Segments that describe another recording than `av_file` → `hold`.
  * - Any malformed segment → `hold` (a manifest we cannot fully trust hides
- *   everything).
- * - All segments public + full-timeline cover (or `all_public: true`) →
- *   `all_public` (the positive attestation).
+ *   everything), attested or not. With an attestation an unknown label holds
+ *   too: nobody can vouch for a part whose label is not understood.
+ * - All segments public + full-timeline cover → `all_public`.
+ * - `all_public: true` + segments: undeclared time (gaps, tail) counts as
+ *   public; every declared non-`public` segment stays hidden and padded. A
+ *   recording whose last declared segment is closed keeps its tail closed.
+ *   No non-public segment at all → `all_public`.
  * - Otherwise every non-`public` segment is a hidden window: padded for clock
  *   skew, clamped to the media duration. `publicRanges` are the declared
  *   public segments minus the padded hidden windows (i.e. shrunk at every
@@ -137,6 +162,21 @@ export function resolveVisibility(
   const attested = capture?.all_public === true;
   const segments = capture?.segments;
 
+  if (
+    segments?.length &&
+    typeof capture?.segments_av_file === 'string' &&
+    capture.segments_av_file !== capture.av_file
+  ) {
+    return {
+      kind: 'hold',
+      reason: 'capture.segments describe another recording',
+    };
+  }
+
+  if (segments !== undefined && segments !== null && !Array.isArray(segments)) {
+    return { kind: 'hold', reason: 'malformed capture.segments' };
+  }
+
   if (!segments || segments.length === 0) {
     if (attested) return { kind: 'all_public' };
     return {
@@ -147,6 +187,9 @@ export function resolveVisibility(
 
   if (segments.some(isMalformed)) {
     return { kind: 'hold', reason: 'malformed capture.segments' };
+  }
+  if (attested && segments.some((s) => !KNOWN_LABELS.includes(s.visibility))) {
+    return { kind: 'hold', reason: 'unknown label in capture.segments' };
   }
 
   const declaredDurationS = Math.max(
@@ -175,6 +218,21 @@ export function resolveVisibility(
       .map((s) => ({ start: s.start, end: s.end }))
   );
 
+  if (attested) {
+    if (hiddenDeclared.length === 0) return { kind: 'all_public' };
+    const lastHidden = hiddenDeclared[hiddenDeclared.length - 1];
+    const lastPublicEnd = Math.max(0, ...publicMerged.map((r) => r.end));
+    // Nothing says the meeting reopened after its last declared closed part.
+    if (lastHidden.end >= lastPublicEnd) lastHidden.end = mediaDurationS;
+    return partialFrom(
+      subtractRanges([{ start: 0, end: mediaDurationS }], hiddenDeclared),
+      hiddenDeclared,
+      leadPadS,
+      trailPadS,
+      mediaDurationS
+    );
+  }
+
   // A time point is PUBLIC iff it is inside a declared public segment AND not
   // inside any declared in_camera window.
   const publicEffective = subtractRanges(publicMerged, hiddenDeclared);
@@ -193,7 +251,7 @@ export function resolveVisibility(
     publicEffective.length === 1 &&
     publicEffective[0].start <= 0 &&
     publicEffective[0].end >= mediaDurationS - FULL_COVER_EPSILON_S;
-  if (attested || fullCover) return { kind: 'all_public' };
+  if (fullCover) return { kind: 'all_public' };
 
   // Everything that is not EFFECTIVELY public over the actual media duration is
   // hidden — declared in_camera windows, uncovered gaps BETWEEN public segments,

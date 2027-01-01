@@ -29,6 +29,7 @@ import * as path from 'node:path';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
+import { resolveVisibility } from '@civicpress/transcription';
 import { SessionController } from '../services/session-controller.js';
 import { DeviceConnectionTracker } from '../services/device-connection-tracker.js';
 import { createDeviceRoomHandler } from '../realtime/device-room-handler.js';
@@ -128,11 +129,18 @@ function memoryRecords(records: Record<string, any>[]) {
         const rec = byId.get(id);
         if (!rec) throw new Error(`Record not found: ${id}`);
         const existing = rec.metadata?.capture ?? {};
-        if (options.precondition && !options.precondition(existing)) {
+        if (options.precondition && !options.precondition(existing, rec)) {
           return null;
         }
         const merged = { ...existing, ...patch };
-        rec.metadata = { ...rec.metadata, capture: merged };
+        const patched = options.patchMetadata?.({ ...rec.metadata }) ?? {};
+        rec.metadata = { ...rec.metadata, ...patched, capture: merged };
+        if (options.removeAttachedFileIds) {
+          const gone = options.removeAttachedFileIds(existing);
+          rec.attachedFiles = (rec.attachedFiles ?? []).filter(
+            (f: any) => !gone.includes(f?.id)
+          );
+        }
         if (options.appendAttachedFile) {
           const attached: any[] = rec.attachedFiles ?? [];
           if (!attached.some((f) => f?.id === options.appendAttachedFile.id)) {
@@ -164,6 +172,8 @@ interface Harness {
   notifier: { systemError: ReturnType<typeof vi.fn> };
   frames: any[];
   owner: { deviceId: string } | null;
+  /** The record's broadcast sessions. */
+  sessions: any[];
   send(payload: unknown): Promise<void>;
 }
 
@@ -211,6 +221,7 @@ async function makeHarness(
     notifier,
     frames: [],
     owner: { deviceId: DEVICE },
+    sessions: [],
     handler: undefined as any,
     async send(payload: unknown) {
       await h.handler.onMessage({
@@ -234,6 +245,7 @@ async function makeHarness(
   };
   (controller as any).sessionModel = {
     getByCivicPressSessionId: vi.fn(async () => h.owner),
+    list: vi.fn(async () => h.sessions),
   };
   h.handler = createDeviceRoomHandler({
     deviceAuthService: {} as any,
@@ -706,5 +718,745 @@ describe('processSessionManifest', () => {
     const capture = { segments: SEGMENTS };
     await h.send({ session_id: RECORD, capture, digest: 'NOT-HEX' });
     expect(lastFrame(h).payload.digest).toBe(manifestContentDigest(capture));
+  });
+});
+
+describe('a manifest and a manual publish', () => {
+  const PUBLIC_FILE = '11111111-1111-4111-8111-111111111111';
+  const TRANSCRIPT = '22222222-2222-4222-8222-222222222222';
+  const published = {
+    all_public: true,
+    redaction_status: 'complete',
+    public_file: PUBLIC_FILE,
+  };
+
+  it('a closed part declared after a manual publish takes the video and the transcript offline', async () => {
+    const h = await makeHarness(published);
+    const rec = h.records.byId.get(RECORD);
+    rec.attachedFiles = [{ id: PUBLIC_FILE }, { id: 'agenda' }];
+    Object.assign(rec.metadata, {
+      transcript_status: 'automated',
+      media: {
+        poster: 'p',
+        transcript: `/api/v1/storage/files/${TRANSCRIPT}`,
+        transcript_data: { segments: [{ start: 1, end: 2, text: 'x' }] },
+      },
+      minutes_status: 'draft',
+      topics: [{ title: 't' }],
+    });
+    const deleteFile = vi.fn(async () => true);
+    h.controller.setPublicFiles({
+      getFileById: vi.fn(async (id: string) => ({ id })),
+      deleteFile,
+    } as any);
+
+    await h.send(signedPayload({ duration_s: 60, segments: SEGMENTS }));
+
+    expect(lastFrame(h).payload.status).toBe('applied');
+    expect(rec.metadata.capture).toMatchObject({
+      av_file: 'raw-1',
+      all_public: null,
+      public_file: null,
+      redaction_status: 'pending',
+      segments: SEGMENTS,
+    });
+    expect(rec.attachedFiles).toEqual([{ id: 'agenda' }]);
+    expect(JSON.parse(JSON.stringify(rec.metadata))).toEqual({
+      capture: expect.anything(),
+      media: { poster: 'p' },
+    });
+    expect(deleteFile.mock.calls.map((c: any[]) => c[0])).toEqual([
+      PUBLIC_FILE,
+      TRANSCRIPT,
+    ]);
+    expect(h.notifier.systemError).toHaveBeenCalledTimes(1);
+    expect(h.notifier.systemError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dedupeKey: `bb:closed-part-withdrawn:${RECORD}`,
+        severity: 'critical',
+      })
+    );
+  });
+
+  it('a manual publish still waiting no longer counts, without an alert', async () => {
+    const h = await makeHarness({
+      all_public: true,
+      redaction_status: 'pending',
+    });
+    await h.send(signedPayload({ duration_s: 60, segments: SEGMENTS }));
+    expect(h.records.byId.get(RECORD).metadata.capture).toMatchObject({
+      all_public: null,
+      redaction_status: 'pending',
+    });
+    expect(h.notifier.systemError).not.toHaveBeenCalled();
+  });
+
+  it('a wholly public manifest leaves the publication alone', async () => {
+    const h = await makeHarness(published);
+    await h.send(
+      signedPayload({
+        duration_s: 60,
+        segments: [{ start: 0, end: 60, visibility: 'public' }],
+      })
+    );
+    expect(h.records.byId.get(RECORD).metadata.capture).toMatchObject(
+      published
+    );
+  });
+
+  it.each([
+    ['NOTHING_PUBLIC', [{ start: 0, end: 60, visibility: 'in_camera' }], []],
+    ['SEGMENTS_UNREADABLE', [{ start: 9, end: 2, visibility: 'public' }], []],
+    [
+      'CLOSED_PART_UNKNOWN',
+      undefined,
+      [{ metadata: { unconfirmedCloses: [{ at: 'x' }] } }],
+    ],
+    [
+      'CLOSED_PART_UNKNOWN',
+      undefined,
+      [
+        {
+          metadata: {
+            visibility: {
+              current: 'public',
+              transitions: [{ visibility: 'in_camera', at: 'x' }],
+            },
+          },
+        },
+      ],
+    ],
+  ])('publish is refused with %s and changes nothing', async (code, segments, sessions) => {
+    const h = await makeHarness({
+      redaction_status: 'awaiting_visibility',
+      duration_s: 60,
+      ...(segments ? { segments } : {}),
+    });
+    h.sessions = sessions;
+    await expect(
+      h.controller.overrideRedaction(RECORD, 'publish_public', 'clerk')
+    ).rejects.toMatchObject({ name: 'PublishRefusedError', code });
+    expect(h.records.writes).toBe(0);
+  });
+
+  it('publish refuses when the closed manifest arrives just before the write', async () => {
+    const h = await makeHarness({ redaction_status: 'awaiting_visibility' });
+    const rec = h.records.byId.get(RECORD);
+    h.records.getRecord.mockImplementationOnce(async () => {
+      const before = structuredClone(rec);
+      rec.metadata.capture.segments = [
+        { start: 0, end: 60, visibility: 'in_camera' },
+      ];
+      return before;
+    });
+    await expect(
+      h.controller.overrideRedaction(RECORD, 'publish_public', 'clerk')
+    ).rejects.toMatchObject({ code: 'NOTHING_PUBLIC' });
+    expect(h.records.writes).toBe(0);
+  });
+
+  it('retry ends an earlier manual publish', async () => {
+    const h = await makeHarness({ ...published, segments: SEGMENTS });
+    await h.controller.overrideRedaction(RECORD, 'retry', 'clerk');
+    expect(h.records.byId.get(RECORD).metadata.capture.all_public).toBeNull();
+  });
+
+  it('a Retry in between changes nothing: what the publish made still goes offline', async () => {
+    const h = await makeHarness({
+      redaction_status: 'awaiting_visibility',
+    });
+    const rec = h.records.byId.get(RECORD);
+    await h.controller.overrideRedaction(RECORD, 'publish_public', 'clerk');
+    Object.assign(rec.metadata, {
+      transcript_status: 'automated',
+      media: {
+        transcript_data: {
+          segments: [{ start: 25, end: 30, text: 'closed words' }],
+        },
+      },
+    });
+    rec.metadata.capture.redaction_status = 'needs_attention';
+    await h.controller.overrideRedaction(RECORD, 'retry', 'clerk');
+    expect(rec.metadata.capture.all_public).toBeNull();
+
+    await h.send(signedPayload({ duration_s: 60, segments: SEGMENTS }));
+    expect(JSON.stringify(rec.metadata)).not.toContain('closed words');
+    expect(rec.metadata.transcript_status).toBeUndefined();
+    expect(rec.metadata.capture.published_by_hand_at).toBeNull();
+    expect(h.notifier.systemError).toHaveBeenCalledTimes(1);
+  });
+
+  it('the same for a publish made before its time was recorded', async () => {
+    const h = await makeHarness(published);
+    await h.controller.overrideRedaction(RECORD, 'retry', 'clerk');
+    await h.send(signedPayload({ duration_s: 60, segments: SEGMENTS }));
+    expect(h.records.byId.get(RECORD).metadata.capture.public_file).toBeNull();
+    expect(h.notifier.systemError).toHaveBeenCalledTimes(1);
+  });
+
+  it('after a Retry, a manifest without a closed part withdraws nothing', async () => {
+    const h = await makeHarness(published);
+    await h.controller.overrideRedaction(RECORD, 'retry', 'clerk');
+    await h.send(
+      signedPayload({
+        duration_s: 90,
+        segments: [{ start: 0, end: 60, visibility: 'public' }],
+      })
+    );
+    expect(h.records.byId.get(RECORD).metadata.capture.public_file).toBe(
+      PUBLIC_FILE
+    );
+  });
+
+  it('adopted minutes stay, and the alert asks to check them', async () => {
+    const h = await makeHarness(published);
+    const rec = h.records.byId.get(RECORD);
+    Object.assign(rec.metadata, {
+      transcript_status: 'automated',
+      minutes_status: 'approved',
+      topics: [{ title: 'Legal', description: 'Rewritten by the clerk' }],
+      media: { transcript_data: { segments: [] } },
+    });
+    await h.send(signedPayload({ duration_s: 60, segments: SEGMENTS }));
+    expect(rec.metadata.topics).toHaveLength(1);
+    expect(h.notifier.systemError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: expect.stringContaining('CHECK THE MINUTES NOW'),
+      })
+    );
+  });
+
+  it('a close kept for a resume that was never confirmed counts', async () => {
+    const h = await makeHarness({ redaction_status: 'pending' });
+    const start = Date.now() - 60_000;
+    h.sessions.push({
+      startedAt: new Date(start),
+      stoppedAt: new Date(start + 60_000),
+      metadata: {
+        visibilityPendingResume: {
+          visibility: 'in_camera',
+          at: new Date(start + 30_000).toISOString(),
+        },
+      },
+    });
+    await expect(
+      h.controller.overrideRedaction(RECORD, 'publish_public', 'clerk')
+    ).rejects.toMatchObject({ code: 'CLOSED_PART_UNKNOWN' });
+    await h.send(
+      signedPayload({
+        duration_s: 60,
+        segments: [{ start: 0, end: 60, visibility: 'public' }],
+      })
+    );
+    expect(h.records.byId.get(RECORD).metadata.capture.segments).toEqual([
+      { start: 0, end: 25, visibility: 'public' },
+      { start: 25, end: 60, visibility: 'in_camera' },
+    ]);
+    expect(h.notifier.systemError).toHaveBeenCalledTimes(1);
+  });
+
+  it('a press after the box stopped recording hides only the last seconds', async () => {
+    const h = await makeHarness({ redaction_status: 'pending' });
+    const T0 = Date.parse('2026-06-01T10:00:00.000Z');
+    const at = (s: number) => new Date(T0 + s * 1000);
+    h.sessions.push({
+      startedAt: at(0),
+      stoppedAt: at(7500),
+      metadata: {
+        interruptedAt: at(3600).toISOString(),
+        visibilityPendingResume: {
+          visibility: 'in_camera',
+          at: at(3660).toISOString(),
+        },
+      },
+    });
+    await h.send(
+      signedPayload({
+        duration_s: 3600,
+        segments: [{ start: 0, end: 3600, visibility: 'public' }],
+      })
+    );
+    const { capture } = h.records.byId.get(RECORD).metadata;
+    expect(capture.segments).toEqual([
+      { start: 0, end: 3595, visibility: 'public' },
+      { start: 3595, end: 3600, visibility: 'in_camera' },
+    ]);
+    expect(resolveVisibility(capture).kind).toBe('partial');
+  });
+
+  describe('another recording for the same record', () => {
+    const RAW_2 = 'raw-2';
+    const PART_2 = [
+      { start: 0, end: 60, visibility: 'public' },
+      { start: 60, end: 120, visibility: 'in_camera' },
+    ];
+    /** The capture block the firmware sends: no start or end time. */
+    const manifest = (av_file: string, segments: unknown[], duration_s: number) =>
+      signedPayload({ device: DEVICE, av_file, duration_s, segments });
+    const first = manifest('raw-1', SEGMENTS, 60);
+    const second = manifest(RAW_2, PART_2, 120);
+
+    async function twoSessions(capture: Record<string, unknown>) {
+      const h = await makeHarness(capture);
+      const session = (id: string) => ({
+        id,
+        deviceId: DEVICE,
+        civicpressSessionId: RECORD,
+        metadata: {} as Record<string, unknown>,
+      });
+      h.sessions = [session('bs-2'), session('bs-1')];
+      Object.assign((h.controller as any).sessionModel, {
+        getById: vi.fn(async (id: string) =>
+          h.sessions.find((s) => s.id === id)
+        ),
+        update: vi.fn(async (id: string, patch: any) =>
+          Object.assign(
+            h.sessions.find((s) => s.id === id),
+            patch
+          )
+        ),
+      });
+      const rec = h.records.byId.get(RECORD);
+      rec.attachedFiles = [{ id: PUBLIC_FILE }, { id: 'agenda' }];
+      return {
+        h,
+        rec,
+        link: (id = 'bs-2', file = RAW_2) =>
+          h.controller.linkFileToSession(id, file),
+        capture: () => rec.metadata.capture,
+        decide: () => resolveVisibility(rec.metadata.capture),
+      };
+    }
+
+    const OPEN = [{ start: 0, end: 60, visibility: 'public' }];
+    const EARLIER_PUBLIC = {
+      redaction_status: 'complete',
+      closed_parts_rule: 1,
+      public_file: PUBLIC_FILE,
+      duration_s: 60,
+      segments: OPEN,
+      manifest_content_digest: 'd1',
+    };
+    /** A transcript with a line inside the closed part of both recordings. */
+    const reviewed = (start = 70, end = 75) => ({
+      transcript_status: 'reviewed',
+      media: { transcript_data: { segments: [{ start, end, text: 'x' }] } },
+    });
+    const keysOf = (h: Harness) =>
+      h.notifier.systemError.mock.calls.map((c: any[]) => c[0].dedupeKey);
+
+    it.each([
+      ['a closed part', PART_2],
+      ['no segments', []],
+    ])(
+      'its manifest with %s leaves the transcript of the earlier one alone',
+      async (_w, segments) => {
+        for (const transcript_av_file of ['raw-1', undefined]) {
+          const t = await twoSessions({ ...EARLIER_PUBLIC, transcript_av_file });
+          Object.assign(t.rec.metadata, reviewed());
+          await t.link();
+          expect(t.capture().transcript_av_file).toBe('raw-1');
+          await t.h.send(manifest(RAW_2, segments, 120));
+          expect(t.rec.metadata).toMatchObject(reviewed());
+          expect(t.h.notifier.systemError).not.toHaveBeenCalled();
+        }
+      }
+    );
+
+    it('nor does a Retry, or a closed part declared once its video is public', async () => {
+      const t = await twoSessions({ ...EARLIER_PUBLIC });
+      Object.assign(t.rec.metadata, reviewed());
+      await t.link();
+      await t.h.send(second);
+      await t.h.controller.overrideRedaction(RECORD, 'retry', 'clerk');
+      expect(t.rec.metadata).toMatchObject(reviewed());
+      Object.assign(t.capture(), {
+        public_file: 'public-2',
+        closed_parts_rule: 1,
+        redaction_status: 'complete',
+      });
+      await t.h.send(
+        manifest(RAW_2, [{ start: 0, end: 120, visibility: 'in_camera' }], 120)
+      );
+      expect(t.capture().public_file).toBeNull();
+      expect(t.rec.metadata).toMatchObject(reviewed());
+    });
+
+    it('a video published by hand stays, and goes offline when its manifest closes a part', async () => {
+      // Time after 60 s is described by nobody: the publish vouched for it.
+      const t = await twoSessions({
+        ...EARLIER_PUBLIC,
+        all_public: true,
+        published_by_hand_at: 'then',
+      });
+      await t.link();
+      await t.link('bs-2', 'raw-3');
+      expect(t.rec.attachedFiles).toEqual([
+        { id: PUBLIC_FILE },
+        { id: 'agenda' },
+      ]);
+      const earlier = () => t.capture().other_recordings['raw-1'];
+      expect(earlier()).toMatchObject({
+        segments: OPEN,
+        public_file: PUBLIC_FILE,
+        published_by_hand_at: 'then',
+      });
+      await t.h.send(manifest('raw-1', OPEN, 90));
+      expect(earlier()).toMatchObject({ published_by_hand_at: 'then' });
+      expect(t.rec.attachedFiles).toHaveLength(2);
+      await t.h.send(
+        manifest('raw-1', [...OPEN, { start: 60, end: 90, visibility: 'in_camera' }], 90)
+      );
+      expect(t.rec.attachedFiles).toEqual([{ id: 'agenda' }]);
+      expect(earlier().public_file).toBeUndefined();
+      expect(keysOf(t.h)).toContain(`bb:closed-part-withdrawn:${RECORD}`);
+    });
+
+    it('takes offline, and says so, what may show a closed part of the earlier one', async () => {
+      const t = await twoSessions({ ...published, segments: SEGMENTS });
+      Object.assign(t.rec.metadata, reviewed(25, 30));
+      await t.link();
+      expect(t.rec.attachedFiles).toEqual([{ id: 'agenda' }]);
+      expect(t.rec.metadata.transcript_status).toBeUndefined();
+      expect(t.rec.metadata.media).toBeUndefined();
+      expect(t.capture().other_recordings['raw-1']).toEqual({
+        segments: SEGMENTS,
+      });
+      expect(t.h.notifier.systemError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          dedupeKey: `bb:closed-part-withdrawn:${RECORD}`,
+          body: expect.stringContaining('earlier recording'),
+        })
+      );
+    });
+
+    it('is not vouched for by the publish or the segments of the earlier one', async () => {
+      const t = await twoSessions({
+        ...published,
+        published_by_hand_at: 'then',
+        closed_parts_rule: 1,
+        segments: [{ start: 0, end: 60, visibility: 'public' }],
+        manifest_content_digest: 'd1',
+      });
+      await t.link();
+      expect(t.capture()).toMatchObject({
+        av_file: RAW_2,
+        all_public: null,
+        closed_parts_rule: null,
+        segments: [],
+        manifest_content_digest: null,
+        published_by_hand_at: null,
+      });
+      expect(t.decide().kind).toBe('hold');
+    });
+
+    it('segments of the earlier recording, applied late, are not used for it', async () => {
+      const t = await twoSessions({ av_file: undefined });
+      await t.h.send(first);
+      await t.link();
+      expect(t.capture().segments).toEqual([]);
+      expect(t.decide().kind).toBe('hold');
+      await t.h.send(second);
+      expect(t.capture()).toMatchObject({
+        segments: PART_2,
+        segments_av_file: RAW_2,
+        duration_s: 120,
+      });
+    });
+
+    it('a late manifest of the earlier recording leaves its segments alone', async () => {
+      const t = await twoSessions({ redaction_status: 'pending' });
+      await t.link();
+      await t.h.send(second);
+      const before = structuredClone(t.capture());
+      await t.h.send(first);
+      expect(lastFrame(t.h).payload.status).toBe('applied');
+      expect(t.capture()).toEqual({
+        ...before,
+        other_recordings: {
+          'raw-1': expect.objectContaining({ segments: SEGMENTS }),
+        },
+      });
+      expect(t.h.notifier.systemError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          dedupeKey: `bb:manifest-other-recording:${RECORD}:raw-1`,
+          severity: 'warning',
+        })
+      );
+      await t.h.send(first);
+      expect(lastFrame(t.h).payload.status).toBe('duplicate');
+    });
+
+    it('a manifest that comes before its file waits for it', async () => {
+      const t = await twoSessions({ segments: SEGMENTS });
+      await t.h.send(second);
+      expect(t.capture().segments).toEqual(SEGMENTS);
+      await t.link();
+      expect(t.capture()).toMatchObject({
+        segments: PART_2,
+        segments_av_file: RAW_2,
+        duration_s: 120,
+      });
+      expect(t.decide().kind).toBe('partial');
+      await t.h.send(second);
+      expect(lastFrame(t.h).payload.status).toBe('duplicate');
+    });
+
+    it('takes offline what was made from the earlier recording when its manifest closes a part', async () => {
+      const t = await twoSessions({
+        public_file: PUBLIC_FILE,
+        redaction_status: 'complete',
+        segments: [{ start: 0, end: 60, visibility: 'public' }],
+      });
+      Object.assign(t.rec.metadata, {
+        transcript_status: 'automated',
+        media: {
+          transcript_data: { segments: [{ start: 25, end: 30, text: 'x' }] },
+        },
+      });
+      const deleteFile = vi.fn(async () => true);
+      t.h.controller.setPublicFiles({
+        getFileById: vi.fn(async (id: string) => ({ id })),
+        deleteFile,
+      } as any);
+      await t.link();
+      expect(t.rec.attachedFiles).toHaveLength(2);
+      await t.h.send(second);
+      await t.h.send(first);
+      expect(t.rec.attachedFiles).toEqual([{ id: 'agenda' }]);
+      expect(t.rec.metadata.transcript_status).toBeUndefined();
+      expect(t.capture()).toMatchObject({ av_file: RAW_2, segments: PART_2 });
+      expect(deleteFile.mock.calls.map((c: any[]) => c[0])).toEqual([
+        PUBLIC_FILE,
+      ]);
+      expect(t.h.notifier.systemError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          dedupeKey: `bb:closed-part-withdrawn:${RECORD}`,
+        })
+      );
+    });
+
+    it('a transcript known to be of the current recording stays', async () => {
+      const t = await twoSessions({ transcript_av_file: 'raw-1' });
+      Object.assign(t.rec.metadata, {
+        transcript_status: 'reviewed',
+        media: {
+          transcript_data: { segments: [{ start: 25, end: 30, text: 'x' }] },
+        },
+      });
+      await t.h.send(second);
+      await t.h.send(manifest('raw-0', SEGMENTS, 60));
+      expect(t.rec.metadata.transcript_status).toBe('reviewed');
+    });
+
+    it('an unconfirmed close counts for the recording of its own session', async () => {
+      const t = await twoSessions({ redaction_status: 'pending' });
+      const T0 = Date.parse('2026-06-01T10:00:00.000Z');
+      Object.assign(t.h.sessions[1], {
+        startedAt: new Date(T0),
+        metadata: {
+          unconfirmedCloses: [{ at: new Date(T0 + 1000).toISOString() }],
+        },
+      });
+      await t.link();
+      const open = [{ start: 0, end: 120, visibility: 'public' }];
+      await t.h.send(manifest(RAW_2, open, 120));
+      expect(t.capture().segments).toEqual(open);
+      // Nothing says which session this one is of: every close counts.
+      await t.h.send(manifest('raw-1', open, 120));
+      expect(t.capture().other_recordings['raw-1'].segments).toEqual([
+        { start: 0, end: 120, visibility: 'in_camera' },
+      ]);
+      // Nor does it stand in the way of publishing the current one.
+      t.capture().segments = [];
+      await expect(
+        t.h.controller.overrideRedaction(RECORD, 'publish_public', 'clerk')
+      ).resolves.toMatchObject({ all_public: true });
+    });
+  });
+});
+
+describe('a manifest that hides time already public', () => {
+  const PUBLIC_FILE = '11111111-1111-4111-8111-111111111111';
+  const OPEN = [{ start: 0, end: 60, visibility: 'public' }];
+  async function publishedByTheWorker(capture: Record<string, unknown> = {}) {
+    const h = await makeHarness({
+      redaction_status: 'complete',
+      closed_parts_rule: 1,
+      public_file: PUBLIC_FILE,
+      duration_s: 60,
+      segments: OPEN,
+      manifest_content_digest: 'before',
+      ...capture,
+    });
+    const rec = h.records.byId.get(RECORD);
+    rec.attachedFiles = [{ id: PUBLIC_FILE }];
+    Object.assign(rec.metadata, {
+      transcript_status: 'reviewed',
+      media: {
+        transcript_data: {
+          segments: [{ start: 25, end: 30, text: 'closed words' }],
+        },
+      },
+    });
+    return { h, rec };
+  }
+
+  it('takes an automatic publication offline too, video and transcript', async () => {
+    const { h, rec } = await publishedByTheWorker();
+    await h.send(signedPayload({ duration_s: 60, segments: SEGMENTS }));
+    expect(rec.attachedFiles).toEqual([]);
+    expect(rec.metadata.capture).toMatchObject({
+      public_file: null,
+      redaction_status: 'pending',
+    });
+    expect(JSON.stringify(rec.metadata)).not.toContain('closed words');
+    expect(h.notifier.systemError).toHaveBeenCalledTimes(1);
+    expect(h.notifier.systemError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dedupeKey: `bb:closed-part-withdrawn:${RECORD}`,
+        body: expect.stringContaining('had been reviewed'),
+      })
+    );
+  });
+
+  it('only tells staff when it hides nothing new', async () => {
+    const { h, rec } = await publishedByTheWorker({ segments: SEGMENTS });
+    rec.metadata.media.transcript_data.segments = [{ start: 1, end: 5 }];
+    await h.send(
+      signedPayload({
+        duration_s: 60,
+        segments: [
+          { start: 0, end: 22, visibility: 'public' },
+          { start: 22, end: 40, visibility: 'in_camera' },
+          { start: 40, end: 60, visibility: 'public' },
+        ],
+      })
+    );
+    expect(rec.metadata.capture.public_file).toBe(PUBLIC_FILE);
+    expect(rec.metadata.transcript_status).toBe('reviewed');
+    expect(h.notifier.systemError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dedupeKey: manifestChangedAfterRedactionKey(RECORD),
+      })
+    );
+  });
+
+  it('the same description again leaves a manual publish alone', async () => {
+    const { h, rec } = await publishedByTheWorker({
+      all_public: true,
+      segments: SEGMENTS,
+    });
+    rec.metadata.media.transcript_data.segments = [{ start: 1, end: 5 }];
+    await h.send(
+      signedPayload({ device: 'renamed', duration_s: 60, segments: SEGMENTS })
+    );
+    expect(rec.metadata.capture).toMatchObject({
+      all_public: true,
+      public_file: PUBLIC_FILE,
+    });
+  });
+
+  it('Retry takes a transcript that shows hidden time offline', async () => {
+    const { h, rec } = await publishedByTheWorker({ segments: SEGMENTS });
+    await h.controller.overrideRedaction(RECORD, 'retry', 'clerk');
+    expect(JSON.stringify(rec.metadata)).not.toContain('closed words');
+    expect(rec.metadata.transcript_status).toBeUndefined();
+    expect(rec.attachedFiles).toEqual([]);
+    expect(h.notifier.systemError).toHaveBeenCalledTimes(1);
+  });
+
+  it('Retry leaves one that shows none', async () => {
+    const { h, rec } = await publishedByTheWorker({ segments: SEGMENTS });
+    rec.metadata.media.transcript_data.segments = [{ start: 1, end: 5 }];
+    await h.controller.overrideRedaction(RECORD, 'retry', 'clerk');
+    expect(rec.metadata.transcript_status).toBe('reviewed');
+    expect(rec.metadata.capture.public_file).toBe(PUBLIC_FILE);
+  });
+
+  it('says when time only a manual publish vouched for is hidden', async () => {
+    const { h } = await publishedByTheWorker({
+      all_public: true,
+      segments: [],
+    });
+    await h.send(
+      signedPayload({ duration_s: 90, segments: SEGMENTS.slice(0, 2) })
+    );
+    expect(h.notifier.systemError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: expect.not.stringContaining('new manual publish'),
+      })
+    );
+    const again = await publishedByTheWorker({ all_public: true, segments: [] });
+    await again.h.send(
+      signedPayload({
+        duration_s: 90,
+        segments: [SEGMENTS[1], { start: 70, end: 90, visibility: 'public' }],
+      })
+    );
+    expect(again.h.notifier.systemError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: expect.stringContaining('new manual publish'),
+      })
+    );
+  });
+});
+
+describe('a switch to in camera that was never confirmed', () => {
+  const T0 = Date.parse('2026-06-01T10:00:00.000Z');
+  const session = (metadata: Record<string, unknown>) => ({
+    id: 's-1',
+    startedAt: new Date(T0),
+    stoppedAt: new Date(T0 + 600_000),
+    metadata,
+  });
+  const allPublic = {
+    duration_s: 600,
+    segments: [{ start: 0, end: 600, visibility: 'public' }],
+  };
+
+  it('closes the recording from the press to the confirmed return, and says so', async () => {
+    const h = await makeHarness({ redaction_status: 'pending' });
+    h.sessions = [
+      session({
+        unconfirmedCloses: [
+          {
+            at: new Date(T0 + 200_000).toISOString(),
+            until: new Date(T0 + 400_000).toISOString(),
+          },
+        ],
+      }),
+    ];
+    const payload = signedPayload(allPublic);
+    await h.send(payload);
+    expect(h.records.byId.get(RECORD).metadata.capture.segments).toEqual([
+      { start: 0, end: 195, visibility: 'public' },
+      { start: 195, end: 405, visibility: 'in_camera' },
+      { start: 405, end: 600, visibility: 'public' },
+    ]);
+    expect(h.notifier.systemError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dedupeKey: `bb:closed-on-request:${RECORD}`,
+        severity: 'warning',
+        body: expect.stringContaining('0:03:15 to 0:06:45'),
+      })
+    );
+    // The same manifest again is still a duplicate.
+    await h.send(payload);
+    expect(lastFrame(h).payload.status).toBe('duplicate');
+    expect(h.notifier.systemError).toHaveBeenCalledTimes(1);
+  });
+
+  it('a manifest is not applied while the sessions cannot be read', async () => {
+    const h = await makeHarness({ redaction_status: 'pending' });
+    (h.controller as any).sessionModel.list.mockRejectedValueOnce(
+      new Error('database is locked')
+    );
+    await h.send(signedPayload(allPublic));
+    expect(lastFrame(h).payload).toMatchObject({
+      code: 'ERR_TRANSIENT',
+      retryable: true,
+    });
+    expect(h.records.writes).toBe(0);
   });
 });

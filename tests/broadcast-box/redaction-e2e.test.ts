@@ -31,6 +31,7 @@ import { ModuleResolver } from '../../core/dist/modules/module-resolver.js';
 import {
   RedactionWorker,
   FfmpegMediaProcessor,
+  PublishedClosedPartsSweep,
 } from '../../modules/broadcast-box/dist/index.js';
 import { initializeStorageService } from '../../modules/storage/dist/index.js';
 
@@ -315,6 +316,133 @@ describe.skipIf(!HAVE_FFMPEG)(
         expect(await storage.listFiles('recordings')).toHaveLength(0);
       },
       60_000
+    );
+
+    it(
+      'an earlier manual publish over a closed part goes offline at start-up and comes back without it',
+      async () => {
+        const avUuid = await uploadRaw();
+        const upload = async (folder: string, name: string, mime: string) => {
+          const buffer = Buffer.from('published before');
+          const res = await storage.uploadFile({
+            file: {
+              fieldname: 'file',
+              originalname: name,
+              encoding: '7bit',
+              mimetype: mime,
+              size: buffer.length,
+              destination: '',
+              filename: '',
+              path: '',
+              buffer,
+            },
+            folder,
+            uploaded_by: 'system',
+          });
+          expect(res.success).toBe(true);
+          return res.file.id as string;
+        };
+        const oldPublic = await upload('recordings', 'old.mp4', 'video/mp4');
+        const id = await seedSession({
+          device: 'bb-001',
+          av_file: avUuid,
+          all_public: true,
+          redaction_status: 'complete',
+          public_file: oldPublic,
+          duration_s: 15,
+          segments: [
+            { start: 0, end: 5, visibility: 'public' },
+            { start: 5, end: 10, visibility: 'in_camera' },
+            { start: 10, end: 15, visibility: 'public' },
+          ],
+        });
+        await recordManager.updateRecord(
+          id,
+          {
+            attachedFiles: [
+              {
+                id: oldPublic,
+                path: `/api/v1/storage/files/${oldPublic}`,
+                original_name: 'old.mp4',
+                category: 'Recording',
+              },
+            ],
+            metadata: {
+              transcript_status: 'automated',
+              media: {
+                transcript_data: {
+                  segments: [{ start: 6, end: 8, text: 'closed words' }],
+                },
+              },
+            },
+          },
+          SYSTEM_USER
+        );
+        const file = async () => {
+          const rec = await recordManager.getRecord(id);
+          return fs.readFile(path.join(testDir, rec.path), 'utf8');
+        };
+        expect(await file()).toContain('closed words');
+
+        const raised: any[] = [];
+        const sweep = new PublishedClosedPartsSweep({
+          records: recordManager,
+          storage,
+          alerts: {
+            closedPartWithdrawn: async (a: any) => raised.push(a),
+            closedPartWithdrawFailed: async () => null,
+          },
+        });
+        expect(await sweep.runOnce()).toEqual({ withdrawn: 1, failed: 0 });
+
+        // Offline: nothing in the record links to either any more. The id is
+        // only kept as one that must not be attached again.
+        let text = await file();
+        expect(text).not.toContain(`files/${oldPublic}`);
+        const withdrawn = await recordManager.getRecord(id);
+        expect(withdrawn.attachedFiles ?? []).toEqual([]);
+        expect(withdrawn.metadata.capture).toMatchObject({
+          public_file: null,
+          detached_files: [oldPublic],
+        });
+        expect(text).not.toContain('closed words');
+        expect(text).toContain(avUuid);
+        expect(await storage.getFileById(oldPublic)).toBeFalsy();
+        expect(await storage.getFileById(avUuid)).toBeTruthy();
+        expect(raised).toMatchObject([{ recordId: id, original: 'present' }]);
+        expect(await sweep.runOnce()).toEqual({ withdrawn: 0, failed: 0 });
+
+        // Made again on the normal path, with the closed part blanked.
+        const worker = new RedactionWorker({
+          records: recordManager,
+          storage,
+          media,
+          logger: silentLogger,
+          leadPadS: 1,
+          trailPadS: 1,
+        });
+        expect(await worker.runOnce()).toMatchObject({ published: 1 });
+        const capture = (await recordManager.getRecord(id)).metadata.capture;
+        const out = (await storage.getFileById(capture.public_file))
+          .provider_path;
+        expect(await media.frameMaxLuma(out, 7.5)).toBeLessThanOrEqual(48);
+        expect(await media.meanVolumeDb(out, 7.5, 1)).toBeLessThanOrEqual(-70);
+        expect(await media.frameMaxLuma(out, 2)).toBeGreaterThan(100);
+
+        // A manual publish of it changes nothing about that.
+        await recordManager.mergeCapture(
+          id,
+          { all_public: true, redaction_status: 'pending' },
+          SYSTEM_USER
+        );
+        expect(await worker.runOnce()).toMatchObject({ published: 1 });
+        const again = (await recordManager.getRecord(id)).metadata.capture;
+        const out2 = (await storage.getFileById(again.public_file))
+          .provider_path;
+        expect(await media.frameMaxLuma(out2, 7.5)).toBeLessThanOrEqual(48);
+        expect(await sweep.runOnce()).toEqual({ withdrawn: 0, failed: 0 });
+      },
+      120_000
     );
   }
 );

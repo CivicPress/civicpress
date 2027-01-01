@@ -789,14 +789,23 @@ export class RecordStore {
        * matching `linkedGeographyFiles` in JS.
        */
       linkedGeographyId?: string;
+      /**
+       * Also return rows whose workflow state is `internal_only`, which are
+       * left out by default. Whether a record can be read by the public is
+       * decided by its status alone, so a service that must see EVERY record
+       * (recordings to redact, check or transcribe) has to ask for them.
+       */
+      includeInternalOnly?: boolean;
     } = {}
   ): Promise<{ records: RecordRow[]; total: number }> {
     let sql = 'SELECT * FROM records WHERE 1=1';
     const params: SqlParam[] = [];
 
-    // Defensive: Filter out internal_only records (shouldn't be in records table, but just in case)
-    sql += ' AND (workflow_state IS NULL OR workflow_state != ?)';
-    params.push('internal_only');
+    // Listings leave internal_only records out unless asked for.
+    if (!options.includeInternalOnly) {
+      sql += ' AND (workflow_state IS NULL OR workflow_state != ?)';
+      params.push('internal_only');
+    }
 
     // Apply type filter (handle comma-separated values)
     if (options.type) {

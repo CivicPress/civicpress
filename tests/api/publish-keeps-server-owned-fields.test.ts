@@ -287,6 +287,36 @@ describe('publishing a draft keeps server-owned record fields', () => {
     expectNothingInjected(await storedRecord(fresh));
   });
 
+  it('a draft taken before a public recording was withdrawn does not bring it back', async () => {
+    const id = 'session-withdrawn-recording';
+    await sessionWithServerWrites(id);
+    const draft = await auth(
+      request(app).put(`/api/v1/records/${id}/draft`)
+    ).send({
+      title: 'Regular Council Meeting',
+      type: 'session',
+      markdownBody: '# Regular Council Meeting\n\nv2',
+      metadata: { tags: ['council'] },
+      attachedFiles: [doc('agenda-1'), doc('public-1')],
+    });
+    expect(draft.status).toBe(200);
+    await context.civic
+      .getRecordManager()
+      .mergeCapture(id, { public_file: null }, SYSTEM, {
+        removeAttachedFileIds: () => ['public-1'],
+      });
+    const published = await auth(
+      request(app).post(`/api/v1/records/${id}/publish`)
+    ).send({ status: 'published' });
+    expect([200, 201]).toContain(published.status);
+
+    const s = await storedRecord(id);
+    expect(s.ids).toEqual(['agenda-1']);
+    expect(s.file).not.toContain('files/public-1');
+    const anonymous = await request(app).get(`/api/v1/records/${id}`);
+    expect(JSON.stringify(anonymous.body)).not.toContain('files/public-1');
+  });
+
   it('a clerk can remove every attachment (an empty list is not "no list")', async () => {
     const id = 'session-remove-all-attachments';
     await auth(request(app).put(`/api/v1/records/${id}/draft`)).send({

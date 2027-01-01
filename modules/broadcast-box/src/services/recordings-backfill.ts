@@ -31,6 +31,7 @@ export interface BackfillRecordStore {
     type?: string;
     limit?: number | 'all';
     offset?: number;
+    includeInternalOnly?: boolean;
   }): Promise<{ records: Array<{ id: string }> }>;
   getRecord(id: string): Promise<Record<string, any> | null>;
   updateRecord(
@@ -117,13 +118,20 @@ export async function backfillPublicRaws(opts: {
   const { records: sessionIds } = await records.listRecords({
     type: 'session',
     limit: 'all',
+    includeInternalOnly: true,
   });
   for (const { id } of sessionIds) {
     const rec = await records.getRecord(id);
     if (!rec) continue;
     const capture = rec.metadata?.capture ?? rec.capture ?? {};
     if (capture.av_file) avFileToRecord.set(String(capture.av_file), id);
-    if (capture.public_file) publicFileIds.add(String(capture.public_file));
+    // Of earlier recordings too, while their public video is still attached.
+    for (const made of [
+      capture,
+      ...Object.values<any>(capture.other_recordings ?? {}),
+    ]) {
+      if (made?.public_file) publicFileIds.add(String(made.public_file));
+    }
   }
 
   const publicFiles = await storage.listFiles('recordings');
@@ -166,11 +174,20 @@ export async function backfillPublicRaws(opts: {
 
       // 3. Re-point the session record (if one references this raw).
       if (recordId) {
-        await records.mergeCapture(
-          recordId,
-          { av_file: newId, redaction_status: 'pending' },
-          SYSTEM_USER
-        );
+        // The bytes are the same: segments declared for the old id describe
+        // the new one.
+        const patch: Record<string, unknown> = {
+          av_file: newId,
+          redaction_status: 'pending',
+        };
+        await records.mergeCapture(recordId, patch, SYSTEM_USER, {
+          precondition: (existing: Record<string, unknown>) => {
+            for (const key of ['segments_av_file', 'transcript_av_file']) {
+              if (existing[key] === file.id) patch[key] = newId;
+            }
+            return true;
+          },
+        });
         // Strip the pre-redaction public attachment(s) at the old raw — the
         // worker re-attaches the verified public variant after redaction.
         const rec = await records.getRecord(recordId);

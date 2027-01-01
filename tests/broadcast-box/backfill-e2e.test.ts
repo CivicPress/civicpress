@@ -160,12 +160,24 @@ describe('recordings backfill e2e (real records + storage)', () => {
       'meeting-redacted.mp4',
       Buffer.from('verified-redacted-bytes')
     );
-    await seedSession('Redacted meeting', {
+    const earlierId = await uploadTo(
+      'recordings',
+      'earlier-redacted.mp4',
+      Buffer.from('verified-redacted-bytes-of-an-earlier-recording')
+    );
+    const redactedSession = await seedSession('Redacted meeting', {
       device: 'bb-001',
       av_file: 'already-private-raw',
       public_file: redactedId,
       redaction_status: 'complete',
+      other_recordings: { 'earlier-raw': { public_file: earlierId } },
     });
+    // Left out of ordinary listings; its recording is public all the same.
+    await recordManager.updateRecord(
+      redactedSession,
+      { workflowState: 'internal_only' },
+      SYSTEM_USER
+    );
 
     // An orphan raw in the public folder (no session references it).
     const orphanId = await uploadTo(
@@ -182,7 +194,7 @@ describe('recordings backfill e2e (real records + storage)', () => {
 
     expect(summary.errors).toBe(0);
     expect(summary.moved).toBe(2); // referenced raw + orphan
-    expect(summary.keptRedacted).toBe(1);
+    expect(summary.keptRedacted).toBe(2);
 
     // The referenced raw: gone from public, re-homed privately, same bytes.
     expect(await storage.getFileById(rawId)).toBeNull();
@@ -211,9 +223,11 @@ describe('recordings backfill e2e (real records + storage)', () => {
     const kept = await storage.getFileById(redactedId);
     expect(kept.folder).toBe('recordings');
 
-    // The public folder now holds ONLY the worker-published variant.
+    // The public folder now holds ONLY the worker-published variants.
     const publicFiles = await storage.listFiles('recordings');
-    expect(publicFiles.map((f: any) => f.id)).toEqual([redactedId]);
+    expect(publicFiles.map((f: any) => f.id).sort()).toEqual(
+      [redactedId, earlierId].sort()
+    );
   }, 60_000);
 
   it('is idempotent — a second run moves nothing', async () => {

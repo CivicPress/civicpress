@@ -8,6 +8,7 @@ import StartRefused from '~/components/broadcast-box/StartRefused.vue';
 // Import the composable explicitly (not via auto-import): pulling `type`s from
 // this file below would otherwise suppress the auto-import of useBroadcastBox.
 import {
+  redactionErrorText,
   useBroadcastBox,
   pipCameraId,
   cleanSourceName,
@@ -540,8 +541,12 @@ const overrideRedaction = async (
     });
     await refresh();
   } catch (err: unknown) {
-    // $civicApi already surfaces the error toast.
     console.error('Redaction override failed:', err);
+    toast.add({
+      title: t('common.error'),
+      description: redactionErrorText(err, t),
+      color: 'error',
+    });
   } finally {
     redactionBusy.value = null;
   }

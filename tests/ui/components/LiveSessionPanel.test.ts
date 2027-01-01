@@ -201,7 +201,7 @@ describe('LiveSessionPanel', () => {
 
     expect(visibilityText(w)).toContain('settings.broadcastBox.live.public');
     expect(w.find('[data-testid="live-switch-error"]').text()).toContain(
-      'settings.broadcastBox.live.notConfirmedStillPublic'
+      'settings.broadcastBox.live.closeNotConfirmed'
     );
     expect(w.find('[data-testid="go-in-camera"]').exists()).toBe(true);
   });
@@ -583,6 +583,85 @@ describe('LiveSessionPanel', () => {
       expect(
         wrapper.find('[data-testid="live-source-fallback-audio"]').exists()
       ).toBe(true);
+    });
+  });
+
+  describe('a closed session that may still be on air', () => {
+    const ending = {
+      ...inCamera,
+      metadata: { ...inCamera.metadata, broadcastEnding: { since: 'x' } },
+    };
+    const unconfirmed = {
+      ...recording,
+      metadata: { unconfirmedCloses: [{ at: '2026-01-01T00:05:00.000Z' }] },
+    };
+    const has = (w: ReturnType<typeof mountPanel>, id: string) =>
+      w.find(`[data-testid="${id}"]`).exists();
+
+    it('warns until the broadcast has ended, and reports no success', async () => {
+      const add = vi.fn();
+      const original = (global as any).useToast;
+      (global as any).useToast = vi.fn(() => ({ add }));
+      try {
+        onVisibility = () => {
+          list = [ending];
+          return Promise.resolve({ success: true, session: ending });
+        };
+        const w = mountPanel();
+        await flushPromises();
+        await w.find('[data-testid="go-in-camera"]').trigger('click');
+        await flushPromises();
+        expect(w.find('[data-testid="live-broadcast-ending"]').text()).toContain(
+          'settings.broadcastBox.live.broadcastEnding'
+        );
+        expect(add).not.toHaveBeenCalled();
+
+        list = [inCamera];
+        await vi.advanceTimersByTimeAsync(5000);
+        await flushPromises();
+        expect(has(w, 'live-broadcast-ending')).toBe(false);
+      } finally {
+        (global as any).useToast = original;
+      }
+    });
+
+    it('still warns after the recording was stopped', async () => {
+      list = [{ ...ending, status: 'stopping' }];
+      const w = mountPanel();
+      await flushPromises();
+      expect(has(w, 'live-broadcast-ending')).toBe(true);
+    });
+
+    it('a press that is not confirmed stays on screen until it is', async () => {
+      onVisibility = () => {
+        list = [unconfirmed];
+        return Promise.reject({ status: 502 });
+      };
+      const w = mountPanel();
+      await flushPromises();
+      await w.find('[data-testid="go-in-camera"]').trigger('click');
+      await flushPromises();
+      expect(
+        w.find('[data-testid="live-close-unconfirmed"]').text()
+      ).toContain('settings.broadcastBox.live.closeNotConfirmed');
+      expect(has(w, 'live-switch-error')).toBe(false); // said once
+      // Both ways out: ask again, or confirm the session is public.
+      expect(has(w, 'go-in-camera')).toBe(true);
+      expect(has(w, 'resume-public')).toBe(true);
+
+      list = [
+        {
+          ...inCamera,
+          metadata: {
+            ...inCamera.metadata,
+            unconfirmedCloses: [{ at: 'x', confirmedAt: 'y' }],
+          },
+        },
+      ];
+      await vi.advanceTimersByTimeAsync(5000);
+      await flushPromises();
+      expect(has(w, 'live-close-unconfirmed')).toBe(false);
+      expect(has(w, 'live-switch-error')).toBe(false);
     });
   });
 });
