@@ -17,12 +17,19 @@ import {
 } from '@civicpress/transcription';
 import type {
   BroadcastSession,
+  DeviceGap,
   SessionMetadata,
   UnconfirmedClose,
 } from '../types/index.js';
 
 /** Clock and command latency allowed for around a press, in seconds. */
 export const CLOSE_MARGIN_S = 5;
+
+/**
+ * The closed periods a device lists count for positions only when the length
+ * of the recording bears them out to this many seconds.
+ */
+const LENGTH_FIT_S = 10;
 
 const isOpen = (c: UnconfirmedClose) => !c.until;
 
@@ -98,7 +105,7 @@ export function settleClosePress(
  * Every press that closes time. One still kept for a resume counts from when
  * it was made: the device may have resumed without telling us.
  */
-function closePresses(
+export function closePresses(
   metadata: SessionMetadata | undefined
 ): UnconfirmedClose[] {
   const kept = metadata?.visibilityPendingResume;
@@ -119,25 +126,138 @@ export function hadClosedTime(metadata: SessionMetadata | undefined): boolean {
   );
 }
 
-/** Seconds the device did not record before `atMs`, as far as it is known. */
-function knownGapsBefore(metadata: SessionMetadata, atMs: number): number {
-  let gaps = 0;
-  for (const r of metadata.resumes ?? []) {
-    if (Date.parse(r.at) <= atMs) gaps += r.gapSeconds ?? 0;
-  }
+type TimedSession = Pick<
+  BroadcastSession,
+  'startedAt' | 'stoppedAt' | 'metadata'
+>;
+
+/**
+ * Where the recording ends: at the stop, or where the device stopped
+ * capturing when it never resumed.
+ */
+function recordingEnd(session: TimedSession): number {
+  return session.metadata?.interruptedAt
+    ? Date.parse(session.metadata.interruptedAt)
+    : (session.stoppedAt?.getTime() ?? NaN);
+}
+
+/**
+ * When the device did not record, as far as it is known (ms, merged). A
+ * capture lost and not known to have come back has no end.
+ */
+function unrecordedTime(
+  metadata: SessionMetadata,
+  gaps: DeviceGap[]
+): TimeRange[] {
+  const paused = gaps
+    .filter((g) => !g.recorded)
+    .map((g) => ({
+      start: Date.parse(g.wall_start),
+      end: Date.parse(g.wall_end),
+    }));
+  const resumed = (metadata.resumes ?? []).map((r) => {
+    const end = Date.parse(r.at);
+    const start =
+      r.gapSeconds != null
+        ? end - r.gapSeconds * 1000
+        : Date.parse(r.interruptedAt ?? '');
+    return { start, end };
+  });
+  const lost: TimeRange[] = [];
   let lostAt: number | null = null;
+  const capturingAgain = (until: number) => {
+    if (lostAt === null) return;
+    // A resume or a return to public starts a recording without `recovered`.
+    const ends = [...paused, ...resumed]
+      .map((r) => r.end)
+      .filter((end) => end > lostAt!);
+    lost.push({ start: lostAt, end: Math.min(until, ...ends) });
+    lostAt = null;
+  };
   for (const a of metadata.captureAlerts ?? []) {
     const t = Date.parse(a.receivedAt ?? a.at);
-    if (!Number.isFinite(t) || t > atMs) continue;
+    if (!Number.isFinite(t)) continue;
     if (a.kind === 'device_lost' || a.kind === 'process_exited') {
       lostAt ??= t;
-    } else if (a.kind === 'recovered' && lostAt !== null) {
-      gaps += (t - lostAt) / 1000;
-      lostAt = null;
+    } else if (a.kind === 'recovered') {
+      capturingAgain(t);
     }
   }
-  // Still lost at the press: nothing was recorded since.
-  return lostAt === null ? gaps : gaps + (atMs - lostAt) / 1000;
+  capturingAgain(Infinity);
+  return mergeRanges([...paused, ...resumed, ...lost]);
+}
+
+/** Seconds between two moments (ms) without those of `unrecorded`. */
+function recordedSeconds(
+  fromMs: number,
+  toMs: number,
+  unrecorded: TimeRange[]
+): number {
+  let ms = toMs - fromMs;
+  for (const r of unrecorded) {
+    ms -= Math.max(0, Math.min(r.end, toMs) - Math.max(r.start, fromMs));
+  }
+  return ms / 1000;
+}
+
+/**
+ * The closed periods listed by the device that may move a position in a
+ * recording of `durationS`: times it was sure of, inside our own start and
+ * stop, and together explaining the length of the recording.
+ */
+function gapsForPositions(
+  session: TimedSession,
+  durationS: number,
+  gaps: DeviceGap[]
+): DeviceGap[] {
+  const startMs = session.startedAt?.getTime() ?? NaN;
+  const stopMs = recordingEnd(session);
+  const sure = gaps.filter(
+    (g) =>
+      g.clock_sure &&
+      Date.parse(g.wall_start) >= startMs - CLOSE_MARGIN_S * 1000 &&
+      Date.parse(g.wall_end) <= stopMs + CLOSE_MARGIN_S * 1000
+  );
+  if (sure.length === 0) return [];
+  const length = recordedSeconds(
+    startMs,
+    stopMs,
+    unrecordedTime(session.metadata ?? {}, sure)
+  );
+  return Math.abs(length - durationS) <= LENGTH_FIT_S ? sure : [];
+}
+
+/**
+ * The time (ms, with the margin) the device shows it kept closed: nothing was
+ * recorded then, or `segments` close it.
+ */
+function closedByDevice(
+  gaps: DeviceGap[],
+  segments: CaptureSegment[]
+): TimeRange[] {
+  const closed = segments.filter((s) => s?.visibility !== 'public');
+  return mergeRanges(
+    gaps
+      .filter((g) => {
+        if (g.at === undefined) return false;
+        if (!g.recorded) return true;
+        const length =
+          (Date.parse(g.wall_end) - Date.parse(g.wall_start)) / 1000;
+        const inside = {
+          start: g.at + CLOSE_MARGIN_S,
+          end: g.at + length - CLOSE_MARGIN_S,
+        };
+        return (
+          closed.some(
+            (s) => s.start <= g.at! + CLOSE_MARGIN_S && s.end >= g.at!
+          ) && subtractRanges([inside], closed).length === 0
+        );
+      })
+      .map((g) => ({
+        start: Date.parse(g.wall_start) - CLOSE_MARGIN_S * 1000,
+        end: Date.parse(g.wall_end) + CLOSE_MARGIN_S * 1000,
+      }))
+  );
 }
 
 /**
@@ -158,24 +278,37 @@ function captureGapAt(
   return gaps.find((g) => g.from <= ms && (g.to === undefined || ms < g.to));
 }
 
-/** The asked-for closed time in seconds of a recording of `durationS`. */
+/**
+ * The asked-for closed time in seconds of a recording of `durationS`.
+ * `gaps`: the closed periods this session's device lists, with the `segments`
+ * it declares. A press they fully cover adds nothing.
+ */
 export function closedWindows(
-  session: Pick<BroadcastSession, 'startedAt' | 'stoppedAt' | 'metadata'>,
-  durationS: number
+  session: TimedSession,
+  durationS: number,
+  gaps: DeviceGap[] = [],
+  segments: CaptureSegment[] = []
 ): TimeRange[] {
   const metadata = session.metadata ?? {};
   const startMs = session.startedAt?.getTime() ?? NaN;
-  // Where the recording ends: at the stop, or where the device stopped
-  // capturing when it never resumed.
-  const stopMs = metadata.interruptedAt
-    ? Date.parse(metadata.interruptedAt)
-    : (session.stoppedAt?.getTime() ?? NaN);
+  const stopMs = recordingEnd(session);
+  const usable = gapsForPositions(session, durationS, gaps);
+  const unrecorded = unrecordedTime(metadata, usable);
+  // "Lost until the end" is only an assumption: it must not make the time
+  // after a press look shorter.
+  const ended = unrecorded.filter((r) => Number.isFinite(r.end));
+  const known = closedByDevice(usable, segments);
+  const presses = closePresses(metadata).filter((c) => {
+    const at = Date.parse(c.at);
+    const until = c.until ? Date.parse(c.until) : stopMs;
+    return !known.some((r) => r.start <= at && until <= r.end);
+  });
   return mergeRanges(
-    closePresses(metadata).map((c) => {
+    presses.map((c) => {
       /** Position counted from the start, and back from the end. */
       const placed = (ms: number, backMs = ms) => [
-        (ms - startMs) / 1000 - knownGapsBefore(metadata, ms),
-        durationS - (stopMs - backMs) / 1000,
+        recordedSeconds(startMs, ms, unrecorded),
+        durationS - recordedSeconds(backMs, stopMs, ended),
       ];
       const pressMs = Date.parse(c.at);
       // Pressed while nothing was captured: what was recorded before the gap
@@ -187,7 +320,11 @@ export function closedWindows(
       const from = positions.length ? Math.min(...positions) : 0;
       // Beyond the end: the press cannot be placed, so all of it is closed,
       // unless nothing was recorded after it.
-      const atEnd = !!gap && gap.to === undefined;
+      const atEnd =
+        (!!gap && gap.to === undefined) ||
+        ended.some(
+          (r) => r.start <= pressMs && r.end >= stopMs - CLOSE_MARGIN_S * 1000
+        );
       const start =
         from >= durationS && !atEnd
           ? 0
@@ -203,6 +340,28 @@ export function closedWindows(
       return { start, end: Math.max(end, start) };
     })
   );
+}
+
+/**
+ * `segments` with a short closed one wherever the device lists a period that
+ * was not recorded and closes nothing there. The video goes from public to
+ * public at that point, and the seconds around it may belong to the closed
+ * part: the margins of a closed segment hide them.
+ */
+export function closeAtPauses(
+  segments: CaptureSegment[],
+  gaps: DeviceGap[]
+): CaptureSegment[] {
+  const closed = segments.filter((s) => s?.visibility !== 'public');
+  const windows = gaps
+    .filter(
+      (g) =>
+        !g.recorded &&
+        !!g.at &&
+        !closed.some((s) => s?.start <= g.at! && s?.end >= g.at!)
+    )
+    .map((g) => ({ start: Math.max(0, g.at! - 0.1), end: g.at! }));
+  return closeWindows(segments, windows).segments;
 }
 
 /** Length of the recording a manifest describes, in seconds. */

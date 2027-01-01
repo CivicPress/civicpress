@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  closeAtPauses,
   closedWindows,
   closeWindows,
   hadClosedTime,
@@ -174,6 +175,121 @@ describe('closedWindows', () => {
     expect(closedWindows(session(press(), null), 100)).toEqual([
       { start: 0, end: 100 },
     ]);
+  });
+});
+
+describe('closed periods the device lists', () => {
+  // 90 minutes, closed from 14:00 to 52:00 and not recorded: 52 minutes.
+  const gap = (from = 840, to = 3120, over = {}) => ({
+    at: 840,
+    wall_start: at(from),
+    wall_end: at(to),
+    reason: 'closed' as const,
+    recorded: false,
+    clock_sure: true,
+    ...over,
+  });
+  const windows = (
+    press: { at: string; until?: string },
+    gaps: any[],
+    { length = 3120, segments = [] as any[], metadata = {} } = {}
+  ) =>
+    closedWindows(
+      session({ unconfirmedCloses: [press], ...metadata }, 5400),
+      length,
+      gaps,
+      segments
+    );
+  const press = { at: at(840), until: at(3120) };
+  const all = [{ start: 0, end: 3120 }];
+
+  it('a press they fully cover, within the margin, adds nothing', () => {
+    expect(windows(press, [])).toEqual(all);
+    expect(windows(press, [gap()])).toEqual([]);
+    expect(windows(press, [gap(845, 3115)])).toEqual([]);
+    // Not recorded, then recorded: one closure in two entries.
+    const length = 3120 + 600;
+    const two = [
+      gap(840, 2520),
+      gap(2520, 3120, { recorded: true }),
+    ];
+    expect(windows(press, two, { length })).not.toEqual([]);
+    const segments = [{ start: 838, end: 1440, visibility: 'in_camera' }];
+    expect(windows(press, two, { length, segments })).toEqual([]);
+  });
+
+  it('a press that began before is placed with the pause taken out', () => {
+    // The device closed a minute late.
+    expect(
+      windows(press, [gap(900, 3120, { at: 900 })], { length: 3180 })
+    ).toEqual([{ start: 835, end: 905 }]);
+    // Pressed once more, and closed until the end, after the pause.
+    expect(windows({ at: at(4000) }, [gap()])).toEqual([
+      { start: 1715, end: 3120 },
+    ]);
+    // Before the pause: counted back from the end too.
+    expect(windows({ at: at(300), until: at(400) }, [gap()])).toEqual([
+      { start: 295, end: 405 },
+    ]);
+  });
+
+  it.each([
+    ['its clock was not sure', gap(840, 3120, { clock_sure: false }), 3120],
+    ['it lies outside the session', gap(-3600, -1320), 3120],
+    ['the length does not fit', gap(), 3131],
+    ['it has no position', gap(840, 3120, { at: undefined }), 3120],
+  ])('the press counts as before when %s', (_w, entry, length) => {
+    const { start, end } = windows(press, [entry], { length })[0]!;
+    expect(start).toBeLessThanOrEqual(835);
+    expect(end).toBeGreaterThanOrEqual(845);
+  });
+
+  it('a restart inside the pause is not counted twice', () => {
+    const resumes = [
+      { at: at(3120), interruptedAt: at(1200), gapSeconds: 1920 },
+    ];
+    const metadata = { resumes };
+    expect(windows({ at: at(4000) }, [gap()], { metadata })).toEqual([
+      { start: 1715, end: 3120 },
+    ]);
+  });
+
+  it('a capture that never came back is not taken for granted after a press', () => {
+    const captureAlerts = [
+      { kind: 'process_exited', at: at(3120), receivedAt: at(3120) },
+    ];
+    expect(
+      windows({ at: at(4000) }, [], { metadata: { captureAlerts } })
+    ).toEqual([{ start: 1715, end: 3120 }]);
+    // A restart, or a return to public, began a recording again.
+    const resumes = [
+      { at: at(3600), interruptedAt: at(3120), gapSeconds: 480 },
+    ];
+    expect(
+      windows({ at: at(4000) }, [], {
+        length: 4920,
+        metadata: { captureAlerts, resumes },
+      })
+    ).toEqual([{ start: 3515, end: 4920 }]);
+  });
+
+  it('closes a pause nothing closes, and only then', () => {
+    const pub = (start: number, end: number) => ({
+      start,
+      end,
+      visibility: 'public' as const,
+    });
+    const cam = (start: number, end: number) => ({
+      start,
+      end,
+      visibility: 'in_camera' as const,
+    });
+    const open = [pub(0, 3120)];
+    const closed = [pub(0, 839.9), cam(839.9, 840), pub(840, 3120)];
+    expect(closeAtPauses(open, [gap()])).toEqual(closed);
+    expect(closeAtPauses(closed, [gap()])).toEqual(closed);
+    expect(closeAtPauses(open, [gap(0, 9, { at: 0 })])).toEqual(open);
+    expect(closeAtPauses(open, [gap(0, 9, { recorded: true })])).toEqual(open);
   });
 });
 
