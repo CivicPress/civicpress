@@ -394,7 +394,7 @@ export function registerReadRoutes(
         // draft's id returned 200 with the full body, and until 2026-09-30
         // any login at all was enough. 404 rather than 403: whether an
         // unpublished record exists at a given id is itself not public.
-        if (!(await canSeeStatus(user, record.status))) {
+        if (!(await canSeeStatus(user, record.status, record.workflowState))) {
           throw new HttpError(404, 'Record not found', 'RECORD_NOT_FOUND');
         }
 

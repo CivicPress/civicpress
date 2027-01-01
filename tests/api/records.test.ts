@@ -1083,7 +1083,7 @@ describe('API Records Integration', () => {
       ).toBe(true);
     });
 
-    it('a draft marked internal only is refused at publish (409), and the public version stays as it was', async () => {
+    it('a draft marked internal only is refused at publish (409), and the record leaves public view', async () => {
       const app = context.api.getApp();
       const created = await request(app)
         .post('/api/v1/records')
@@ -1116,9 +1116,10 @@ describe('API Records Integration', () => {
       expect(refused.body.success).toBe(false);
       expect(JSON.stringify(refused.body)).toContain('DRAFT_INTERNAL_ONLY');
 
+      // Marked internal only: no longer public at all (2027-01-01), and the
+      // staff notes were never published.
       const publicRead = await request(app).get(`/api/v1/records/${id}`);
-      expect(publicRead.status).toBe(200);
-      expect(JSON.stringify(publicRead.body)).toContain('The public text.');
+      expect(publicRead.status).toBe(404);
       expect(JSON.stringify(publicRead.body)).not.toContain('Staff-only');
       const edit = await request(app)
         .get(`/api/v1/records/${id}?edit=true`)

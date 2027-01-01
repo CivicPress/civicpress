@@ -82,7 +82,7 @@ export async function requireVisibleRecord(
 ): Promise<void> {
   const id = path.posix.basename(recordPath.replace(/\\/g, '/'), '.md');
   const row = await civicPress.getDatabaseService().getRecord(id);
-  if (await canSeeStatus(user, row?.status)) return;
+  if (await canSeeStatus(user, row?.status, row?.workflow_state)) return;
   throw new HttpError(
     404,
     `Record not found: ${recordRef}`,

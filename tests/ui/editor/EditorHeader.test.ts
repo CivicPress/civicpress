@@ -770,7 +770,7 @@ describe('EditorHeader — what "published" means comes from configuration', () 
       expect(saveAndPublishItem(wrapper).disabled).toBe(true);
     });
 
-    it('says the public still sees the published version, and how to take it down', () => {
+    it('says the public no longer sees a record that was public', () => {
       const wrapper = mountHeader({
         status: 'published',
         isDraft: true,
@@ -778,9 +778,7 @@ describe('EditorHeader — what "published" means comes from configuration', () 
         internalOnly: true,
       });
       expect(notice(wrapper).text()).toContain(
-        `records.editor.internalOnlyPublicSeesOlderVersion ${JSON.stringify({
-          date: 'date(2026-12-30T21:33:33.000Z)',
-        })}`
+        'records.editor.internalOnlyHiddenFromPublic'
       );
       // the S11 notice (with its Publish button) is replaced, not added to
       expect(
@@ -790,6 +788,17 @@ describe('EditorHeader — what "published" means comes from configuration', () 
         false
       );
       expect(saveAndPublishItem(wrapper).disabled).toBe(true);
+    });
+
+    it('says so too on the published record itself (no draft)', () => {
+      const wrapper = mountHeader({
+        status: 'published',
+        isDraft: false,
+        internalOnly: true,
+      });
+      expect(notice(wrapper).text()).toContain(
+        'records.editor.internalOnlyHiddenFromPublic'
+      );
     });
 
     it('leaves everything as before when not marked', () => {

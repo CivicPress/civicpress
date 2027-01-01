@@ -69,12 +69,24 @@ export async function visibleStatusesFor(
   return { visible: 'some', status: allowed.join(',') };
 }
 
-/** Is a single record in a status this caller may see? */
+/** The editorial state that takes a record out of public view. */
+export const INTERNAL_ONLY = 'internal_only';
+
+/**
+ * Is a single record in a status this caller may see? A record marked
+ * "Internal only" (`workflow_state`) is not public whatever its status
+ * (maintainer decision 2027-01-01): only callers who may see unpublished
+ * records see it, and everyone else gets the same 404 as for a draft.
+ */
 export async function canSeeStatus(
   user: AuthUser | undefined,
-  status: unknown
+  status: unknown,
+  workflowState?: unknown
 ): Promise<boolean> {
-  if (CentralConfigManager.getPublicRecordStatuses().includes(String(status))) {
+  if (
+    workflowState !== INTERNAL_ONLY &&
+    CentralConfigManager.getPublicRecordStatuses().includes(String(status))
+  ) {
     return true;
   }
   return canSeeUnpublished(user);

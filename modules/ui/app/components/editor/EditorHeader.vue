@@ -194,17 +194,16 @@ const publicSeesOlderVersion = computed(
     hasPublicVersion.value &&
     !props.internalOnly
 );
-// "Internal only" is not published: say so, and what the public still sees.
+// "Internal only" is not published, and takes a public record out of public
+// view at once (2027-01-01): say which.
 const internalOnlyNotice = computed(() => {
   if (!props.isEditing || !props.internalOnly) return '';
-  if (!props.isDraft || !hasPublicVersion.value) {
-    return t('records.editor.internalOnlyNotPublished');
-  }
-  return publishedVersionDate.value
-    ? t('records.editor.internalOnlyPublicSeesOlderVersion', {
-        date: publishedVersionDate.value,
-      })
-    : t('records.editor.internalOnlyPublicSeesOlderVersionNoDate');
+  const wasPublic =
+    (props.isDraft && hasPublicVersion.value) ||
+    (!props.isDraft && isPublicStatus(props.status.toLowerCase()));
+  return wasPublic
+    ? t('records.editor.internalOnlyHiddenFromPublic')
+    : t('records.editor.internalOnlyNotPublished');
 });
 const publishedVersionDate = computed(() =>
   props.publishedVersion?.updatedAt
