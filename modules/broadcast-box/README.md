@@ -214,6 +214,65 @@ The `DeviceRoom` class handles:
 - Room state tracking
 - Lifecycle management
 
+### Closed sessions
+
+A meeting stays one session from start to end; only its visibility changes.
+
+`POST /api/v1/broadcast-box/sessions/:id/visibility`
+
+| Field             | With        | Meaning                                                                   |
+| ----------------- | ----------- | ------------------------------------------------------------------------- |
+| `visibility`      | both        | `in_camera` or `public`                                                   |
+| `record_private`  | `in_camera` | Record this part privately. Default `false`: it is not recorded           |
+| `after_seq`       | `public`    | The `switchSeq` the page showed; a return older than a closure is refused |
+| `source_override` | `public`    | Other inputs, after a refusal because a chosen one is not connected       |
+
+A box without the protocol feature `closed_recording` always records closed
+sessions, privately. Such a session has no `metadata.recordingState`, and must
+never be shown as "not recorded".
+
+`metadata.recordingState` holds what the box reports (`reported`) and what was
+asked (`expected`). Show a closed session as not recorded only when `reported`
+is `off`, and a public one as recorded only when it is `on`.
+
+A refused return answers 409 and leaves the session closed:
+
+| Code                                   | Reason                                          |
+| -------------------------------------- | ----------------------------------------------- |
+| `ERR_SOURCE_MISSING`                   | A chosen camera or microphone is not connected  |
+| `ERR_CLOSED_ON_BOX`                    | Someone closed the session on the box meanwhile |
+| `ERR_STATE_CHANGED` / `ERR_SUPERSEDED` | The session changed since the page showed it    |
+
+The closed periods are in `metadata.capture.gaps` of the session record and are
+public with the record: times, and whether they were recorded privately.
+
+### The box's control page
+
+A box with the protocol feature `control_page` serves a page to close a session
+or return to public, for when CivicPress cannot reach the box. It is off until a
+PIN is set. All routes need `broadcast-box:devices:manage`:
+
+| Route                                  | Result                                                          |
+| -------------------------------------- | --------------------------------------------------------------- |
+| `POST /devices/:id/control-pin`        | Creates or replaces the PIN. The PIN is only in this answer     |
+| `DELETE /devices/:id/control-pin`      | Removes the PIN and switches the page off                       |
+| `GET /devices/:id/control-certificate` | The certificate, if it matches the fingerprint the box reported |
+
+Only a scrypt hash of the PIN is sent to the box. CivicPress keeps neither. For
+the certificate, the server connects only to the IP addresses and port the box
+itself reported. `GET /devices` shows the address and the fingerprint
+(`control`) while the box is connected.
+
+Setup, in Settings → Broadcast Box → Box control page:
+
+1. Create the PIN. It is shown once.
+2. Download the certificate and install it on the clerk's device. Someone who
+   continues past a browser warning is not protected against a false box. If
+   CivicPress cannot reach the page, compare the fingerprint by hand.
+3. Write the address and the PIN on a card for the clerk. If neither CivicPress
+   nor the box's page works, unplug the camera and the microphone, **not the
+   power**: after a power cut the box may not know that the room was closed.
+
 ---
 
 ## Development
