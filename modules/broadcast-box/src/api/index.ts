@@ -17,6 +17,7 @@ import {
   createDisplayDefaultsRouter,
   createDisplayImageRouter,
 } from './display.js';
+import { createControlPageRouter } from './control-page.js';
 import { createDevicesRouter } from './devices.js';
 import { createSessionsRouter } from './sessions.js';
 import { createUploadsRouter } from './uploads.js';
@@ -258,6 +259,20 @@ export async function registerBroadcastBoxRoutes(
   // All other device routes (list/view/enroll/update/delete/command/health) are
   // operator routes: authenticated + per-route permissions (enforced in the router).
   app.use('/api/v1/broadcast-box/devices', auth, devicesRouter);
+
+  // The control page on a box: its PIN and certificate.
+  if (connectionTracker && deviceCommandService) {
+    app.use(
+      '/api/v1/broadcast-box/devices',
+      auth,
+      createControlPageRouter(
+        deviceManager,
+        connectionTracker,
+        deviceCommandService,
+        logger
+      )
+    );
+  }
 
   // Room screen: operator routes for one box and for the town default, and
   // the device route a box fetches its background image from.

@@ -10,6 +10,7 @@ import type { DeviceManager } from './device-manager.js';
 import type { DeviceEventModel } from '../models/device-event.js';
 import type { DeviceDisplayStatus } from './display-settings.js';
 import type { SourceReadiness } from './source-readiness.js';
+import type { ControlPageStatus } from './control-page.js';
 import { v4 as uuidv4 } from 'uuid';
 
 export type ConnectionHealthState = 'online' | 'degraded' | 'offline';
@@ -35,6 +36,8 @@ export interface DeviceConnectionState {
   streaming?: Record<string, unknown>;
   /** Whether the chosen camera/microphone is connected; null = not known. */
   sourceReadiness?: SourceReadiness | null;
+  /** The control page on the device; null = not known. */
+  control?: ControlPageStatus | null;
   /**
    * Capability flags the device advertised on THIS connection (P0 contract
    * section 1). `undefined`: nothing heard yet on this connection. `null`:
@@ -511,7 +514,7 @@ export class DeviceConnectionTracker {
 
   /**
    * Update extended status sections (storage, upload, connection info, streaming,
-   * source readiness).
+   * source readiness, control page).
    */
   updateExtendedStatus(
     deviceId: string,
@@ -521,6 +524,7 @@ export class DeviceConnectionTracker {
       connectionInfo?: Record<string, unknown>;
       streaming?: Record<string, unknown>;
       sourceReadiness?: SourceReadiness | null;
+      control?: ControlPageStatus | null;
     }
   ): void {
     const connection = this.connections.get(deviceId);
@@ -533,6 +537,7 @@ export class DeviceConnectionTracker {
       connection.streaming = sections.streaming;
     if (sections.sourceReadiness !== undefined)
       connection.sourceReadiness = sections.sourceReadiness;
+    if (sections.control !== undefined) connection.control = sections.control;
     this.connections.set(deviceId, connection);
   }
 

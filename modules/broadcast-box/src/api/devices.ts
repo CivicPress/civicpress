@@ -25,6 +25,7 @@ import {
 import { DeviceAuthService } from '../services/device-auth.js';
 import type { DeviceConnectionTracker } from '../services/device-connection-tracker.js';
 import type { SourceReadiness } from '../services/source-readiness.js';
+import type { ControlPageStatus } from '../services/control-page.js';
 import {
   rearmedCount,
   type DeviceCommandService,
@@ -66,15 +67,22 @@ function noEnrollmentCodeMessage(deviceId: string): string {
 
 /**
  * A device as the API answers it: the stored row, plus whether its chosen
- * camera and microphone are connected, while the device itself is.
+ * camera and microphone are connected and where its control page is, while the
+ * device itself is connected.
  */
 function deviceView<T extends { id: string }>(
   device: T,
   connectionTracker?: DeviceConnectionTracker
-): T & { sourceReadiness?: SourceReadiness } {
+): T & { sourceReadiness?: SourceReadiness; control?: ControlPageStatus } {
   const live = connectionTracker?.getConnectionState(device.id);
-  return live?.connected && live.sourceReadiness
-    ? { ...device, sourceReadiness: live.sourceReadiness }
+  return live?.connected
+    ? {
+        ...device,
+        ...(live.sourceReadiness
+          ? { sourceReadiness: live.sourceReadiness }
+          : {}),
+        ...(live.control ? { control: live.control } : {}),
+      }
     : device;
 }
 

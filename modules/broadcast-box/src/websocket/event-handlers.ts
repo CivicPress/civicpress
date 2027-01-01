@@ -22,6 +22,7 @@ import {
   type RecordingStatusService,
 } from '../services/recording-status.js';
 import { parseSourceReadiness } from '../services/source-readiness.js';
+import { parseControlStatus } from '../services/control-page.js';
 import { v4 as uuidv4 } from 'uuid';
 
 export interface EventHandlerContext {
@@ -1159,6 +1160,9 @@ export function createDefaultEventHandlers(
       extendedSections.sourceReadiness = parseSourceReadiness(
         payload.sources.readiness
       );
+    }
+    if (payload.control !== undefined) {
+      extendedSections.control = parseControlStatus(payload.control);
     }
     if (Object.keys(extendedSections).length > 0) {
       context.connectionTracker.updateExtendedStatus(
