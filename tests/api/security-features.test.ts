@@ -137,7 +137,9 @@ describe('API Security Features', () => {
 
         expect(response.status).toBe(200);
         expect(response.body.success).toBe(true);
-        expect(response.body.data.message).toContain('Password set successfully');
+        expect(response.body.data.message).toContain(
+          'Password set successfully'
+        );
       });
 
       it('should prevent admin from setting password for external auth user', async () => {
@@ -168,7 +170,9 @@ describe('API Security Features', () => {
           });
 
         expect(response.status).toBe(403);
-        expect(response.body.error.message).toContain('Insufficient permissions');
+        expect(response.body.error.message).toContain(
+          'Insufficient permissions'
+        );
       });
 
       it('should return 404 for non-existent user', async () => {
@@ -318,12 +322,9 @@ describe('API Security Features', () => {
         // Extract token from the DB directly. AuthService.getUserById deliberately
         // does NOT expose pending_email_token (it is a live verification secret), so
         // read the column via a raw query rather than widening getUserById.
-        const rows = await context.civic
-          .getDatabaseService()
-          .query<{ pending_email_token?: string }>(
-            'SELECT pending_email_token FROM users WHERE id = ?',
-            [testUserId]
-          );
+        const rows = await context.civic.getDatabaseService().query<{
+          pending_email_token?: string;
+        }>('SELECT pending_email_token FROM users WHERE id = ?', [testUserId]);
         verificationToken = rows?.[0]?.pending_email_token || '';
       });
 
@@ -563,7 +564,7 @@ describe('API Security Features', () => {
     beforeAll(async () => {
       const viewer = await request(context.api.getApp())
         .post('/api/v1/auth/simulated')
-        .send({ username: 'viewer', role: 'public' });
+        .send({ username: 'viewer', role: 'clerk' }); // validation is staff only
       viewerToken = viewer.body.data.session.token;
     });
 
@@ -586,9 +587,9 @@ describe('API Security Features', () => {
         expect(JSON.stringify(report)).not.toContain('permissions:');
         expect(JSON.stringify(report)).not.toContain('roles:');
         const issues = report.results?.[0]?.issues ?? report.issues ?? [];
-        expect(
-          issues.some((i: any) => i.code === 'RECORD_NOT_FOUND')
-        ).toBe(true);
+        expect(issues.some((i: any) => i.code === 'RECORD_NOT_FOUND')).toBe(
+          true
+        );
       }
     });
 
@@ -611,9 +612,9 @@ describe('API Security Features', () => {
       expect(response.status).toBe(200);
       const report = response.body.data ?? response.body;
       const issues = report.results?.[0]?.issues ?? report.issues ?? [];
-      expect(
-        issues.some((i: any) => i.code === 'RECORD_NOT_FOUND')
-      ).toBe(false);
+      expect(issues.some((i: any) => i.code === 'RECORD_NOT_FOUND')).toBe(
+        false
+      );
     });
   });
 });

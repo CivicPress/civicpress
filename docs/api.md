@@ -359,7 +359,11 @@ Delete a record (requires authentication).
 ### Validation
 
 CivicPress provides comprehensive validation endpoints for records using JSON
-Schema validation. All validation endpoints require authentication.
+Schema validation. All validation endpoints are staff only: they need the
+`records:view_unpublished` permission (admin and clerk by default), because the
+validator reads the record files in every status and answers with their header
+and text. The `/api/v1/indexing` status, search and stats routes need the same
+permission, because `records/index.yml` lists every record file.
 
 #### POST /api/v1/validation/record
 
