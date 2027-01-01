@@ -20,6 +20,8 @@ import { DeviceEventModel } from '../models/device-event.js';
 import type {
   BroadcastSession,
   DeviceGap,
+  DeviceRecordingActivity,
+  SessionRecordingState,
   SessionStatus,
   SessionMetadata,
   SourceOverride,
@@ -47,6 +49,9 @@ import {
   visibilityNotAppliedKey,
   closedPartWithdrawFailedKey,
   publicNotRecordedKey,
+  recordingNotAsAskedKey,
+  resumedClosedKey,
+  returnedOnBoxKey,
   type BroadcastBoxAlerts,
 } from './operator-alerts.js';
 import { withSessionLock } from './session-metadata-lock.js';
@@ -61,7 +66,16 @@ import {
   settleClosePress,
   withClosePress,
   withoutClosePress,
+  type ClosePress,
 } from './closed-time.js';
+import {
+  expectedRecording,
+  followSwitch,
+  parseSwitch,
+  recordingIn,
+  recordsPrivately,
+  type DeviceSwitch,
+} from './device-switch.js';
 import {
   closedGapsOf,
   deviceGaps,
@@ -144,6 +158,35 @@ export class SourceMissingError extends Error {
   }
 }
 
+/** Why a switch between public and in camera was refused. */
+export type SwitchRefusal =
+  /** Closed on the device since, which the person had not seen. */
+  | 'ERR_CLOSED_ON_BOX'
+  /** A closing arrived while the return was being made. */
+  | 'ERR_SUPERSEDED'
+  /** Closed again since the page that asks was shown. Nothing was sent. */
+  | 'ERR_STATE_CHANGED';
+
+const SWITCH_REFUSALS: Record<SwitchRefusal, string> = {
+  ERR_CLOSED_ON_BOX:
+    'Someone closed the session on the box. It is still closed.',
+  ERR_SUPERSEDED:
+    'The session was closed while it was returning to public. It is closed.',
+  ERR_STATE_CHANGED:
+    'The session has changed since this page was shown. Check its state.',
+};
+
+/** A return to public was refused: the session stays closed. */
+export class SwitchRefusedError extends Error {
+  constructor(
+    readonly code: SwitchRefusal,
+    readonly details?: unknown
+  ) {
+    super(SWITCH_REFUSALS[code]);
+    this.name = 'SwitchRefusedError';
+  }
+}
+
 /** Keep only a well-formed {video?, audio?} of device identifiers. */
 export function cleanSourceOverride(raw: unknown): SourceOverride | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
@@ -174,6 +217,15 @@ const BROADCAST_PROOF_FLAG = 'broadcast_proof';
 export const BROADCAST_END_PROOF_MS = 15_000;
 /** An alert that could not be written is tried again after this long. */
 const BROADCAST_ALERT_RETRY_MS = 60_000;
+
+/**
+ * Without proof this long after a switch, the operator is alerted. One start
+ * of a recording may take 20 s.
+ */
+export const CLOSE_PROOF_MS = 15_000;
+export const RETURN_PROOF_MS = 25_000;
+/** A closing that never arrived is sent again this long after the press. */
+export const CLOSE_RESEND_MS = 2 * 60_000;
 
 /** A broadcast that has not been proven ended (metadata.broadcastEnding). */
 interface EndingBroadcast {
@@ -624,6 +676,35 @@ export interface HeldSessionReport {
   parts?: unknown;
   visibility?: unknown;
   interrupted_at?: unknown;
+  recording?: unknown;
+  record_private?: unknown;
+  switch?: unknown;
+}
+
+/** What setSessionVisibility needs to know besides the visibility. */
+export interface SwitchOptions {
+  /** Closing: record the closed part privately. */
+  recordPrivate?: boolean;
+  /** Return: the switch number the person saw. Absent: our newest. */
+  afterSeq?: number;
+  /** Return: inputs chosen for this session after a refusal. */
+  sourceOverride?: SourceOverride;
+  /** Internal: applying a switch kept for a resume that just succeeded. */
+  afterResume?: boolean;
+  /** Internal: sending a closing again that never arrived. */
+  resend?: boolean;
+  pressedAt?: string;
+}
+
+/** The device's words about one session, and when they were received. */
+interface SessionReport {
+  /** The `session` or `held_session` block. */
+  block: unknown;
+  held: boolean;
+  clientId?: string;
+  reportedAtMs?: number | null;
+  streaming?: boolean;
+  now: number;
 }
 
 /** Outcome of {@link SessionController.handleHeldSession}. */
@@ -698,6 +779,22 @@ export class SessionController {
   private lastStreaming = new Map<string, boolean>();
   /** sessionId → device clock (ms) of the last confirmed switch to in camera. */
   private lastCloseAck = new Map<string, number>();
+  /** Sessions with a switch on its way to the device, and how many. */
+  private switching = new Map<string, number>();
+  /** sessionId → the connection of its last report. */
+  private reportedOn = new Map<string, string>();
+  /** sessionId → the newest report of what is recorded. */
+  private lastRecording = new Map<
+    string,
+    {
+      recording: DeviceRecordingActivity;
+      seq?: number;
+      reportedAtMs: number;
+      receivedMs: number;
+    }
+  >();
+  /** sessionId → alert when the recording is not proven to be as asked. */
+  private recordingTimers = new Map<string, NodeJS.Timeout>();
   private broadcastRestoreTimer?: NodeJS.Timeout;
   private publicFiles?: Pick<RedactionBlobStore, 'getFileById' | 'deleteFile'>;
 
@@ -726,6 +823,8 @@ export class SessionController {
           | 'manifestOfOtherRecording'
           | 'broadcastNotEnded'
           | 'reopenedBeforeProof'
+          | 'recordingNotAsAsked'
+          | 'closeNeverArrived'
         >
       >
   ) {
@@ -1418,13 +1517,32 @@ export class SessionController {
    * unconfirmed one still closes the recording from there (closed-time.ts).
    * An ack that says the live broadcast is still ending sets
    * `metadata.broadcastEnding`, removed only on proof.
+   *
+   * The choice to record a closed part belongs to the press and travels with
+   * it. A return names the closure the person saw: refused
+   * (`SwitchRefusedError`) when there is a newer one.
    */
   async setSessionVisibility(
     sessionId: string,
     visibility: SessionVisibility,
     userId?: number,
-    /** Internal: applying a switch kept for a resume that just succeeded. */
-    options: { afterResume?: boolean; pressedAt?: string } = {}
+    options: SwitchOptions = {}
+  ): Promise<BroadcastSession> {
+    this.switching.set(sessionId, (this.switching.get(sessionId) ?? 0) + 1);
+    try {
+      return await this.sendVisibility(sessionId, visibility, userId, options);
+    } finally {
+      const left = (this.switching.get(sessionId) ?? 1) - 1;
+      if (left > 0) this.switching.set(sessionId, left);
+      else this.switching.delete(sessionId);
+    }
+  }
+
+  private async sendVisibility(
+    sessionId: string,
+    visibility: SessionVisibility,
+    userId: number | undefined,
+    options: SwitchOptions
   ): Promise<BroadcastSession> {
     const sentAt = Date.now();
     const pressedAt = options.pressedAt ?? new Date(sentAt).toISOString();
@@ -1437,10 +1555,23 @@ export class SessionController {
         `Session ${sessionId} is not recording. Current status: ${session.status}`
       );
     }
+    const lost = openClose(session.metadata);
+    if (options.resend && (!lost || lost.returnAskedAt)) return session;
+    const closing = visibility === 'in_camera';
+    const recordPrivate = closing && options.recordPrivate === true;
+    const seenSeq = options.afterSeq ?? session.metadata?.switchSeq;
+    const press: ClosePress = { recordPrivate, seenSeq };
+    if (
+      !closing &&
+      session.metadata?.visibility?.current === 'in_camera' &&
+      seenSeq !== undefined &&
+      seenSeq < (session.metadata.switchSeq ?? 0)
+    ) {
+      if (options.afterResume) await this.forgetReturn(sessionId);
+      throw new SwitchRefusedError('ERR_STATE_CHANGED');
+    }
     if (!this.deviceCommandService) {
-      if (visibility === 'in_camera') {
-        await this.noteClosePress(sessionId, pressedAt);
-      }
+      if (closing) await this.noteClosePress(sessionId, pressedAt, press);
       throw new VisibilityNotConfirmedError(
         'Device command service not available — cannot confirm the change'
       );
@@ -1454,20 +1585,41 @@ export class SessionController {
         session,
         visibility,
         pressedAt,
-        userId
+        userId,
+        press,
+        options.sourceOverride
       );
     }
 
     // Written while the command is on its way: it must not wait for the
     // database, and the press must not be lost with this process.
     const noted =
-      visibility === 'in_camera'
-        ? this.noteClosePress(sessionId, pressedAt)
+      closing && !options.resend
+        ? this.noteClosePress(sessionId, pressedAt, press)
+        : undefined;
+    // Written first: a closing that never arrived is not sent again once a
+    // return was asked for.
+    if (!closing) await this.noteReturnAsked(sessionId, pressedAt);
+    const sourceOverride =
+      !closing && options.sourceOverride
+        ? cleanSourceOverride({
+            ...session.metadata?.sourceOverride,
+            ...options.sourceOverride,
+          })
         : undefined;
     const result = await this.deviceCommandService.executeCommand({
       deviceId: session.deviceId,
       action: 'set_visibility',
-      payload: { visibility },
+      payload: {
+        sessionId,
+        visibility,
+        ...(closing
+          ? { record_private: recordPrivate }
+          : {
+              ...(seenSeq !== undefined ? { after_seq: seenSeq } : {}),
+              ...(sourceOverride ? { source_override: sourceOverride } : {}),
+            }),
+      },
       source: userId !== undefined ? { type: 'user', userId } : { type: 'api' },
     });
     await noted;
@@ -1483,7 +1635,9 @@ export class SessionController {
           session,
           visibility,
           pressedAt,
-          userId
+          userId,
+          press,
+          options.sourceOverride
         );
       }
       // The device answered, and its answer is that it has no such session.
@@ -1493,12 +1647,16 @@ export class SessionController {
         await this.markInterruptedOnDevice(session);
         throw new SessionLostOnDeviceError(INTERRUPTED_ON_DEVICE);
       }
+      const refused = await this.returnRefused(session, result);
+      if (refused) throw refused;
       throw new VisibilityNotConfirmedError(
         result?.error || 'Device did not acknowledge set_visibility'
       );
     }
 
     const at = new Date().toISOString();
+    const said = recordingIn(result.ack?.payload);
+    let overtaken = false;
     // A switch the device has just confirmed supersedes any earlier
     // disagreement between its reports and our record.
     this.visibilityDisagreesSince.delete(sessionId);
@@ -1511,20 +1669,56 @@ export class SessionController {
         ...kept
       } = fresh.metadata ?? {};
       let metadata: SessionMetadata = kept;
-      if (visibility === 'in_camera' && !options.afterResume) {
+      if (closing && !options.afterResume && !options.resend) {
         // Confirmed at once: the device's own record of the switch is exact.
         metadata = withoutClosePress(metadata, pressedAt);
       }
+      const prev = metadata.visibility;
+      const newest = metadata.switchSeq;
+      if (
+        said.seq !== undefined &&
+        newest !== undefined &&
+        said.seq < newest &&
+        (prev?.current ?? 'public') !== visibility
+      ) {
+        // A report already told of a newer switch, the other way.
+        overtaken = true;
+        if (closing && prev && openClose(metadata)) {
+          const open = openClose(metadata)!;
+          metadata = settleClosePress(
+            settleClosePress(metadata, 'in_camera', at),
+            'public',
+            prev.changedAt > open.at ? prev.changedAt : at,
+            open.at
+          );
+        }
+        return this.sessionModel.update(sessionId, { metadata });
+      }
       metadata = settleClosePress(metadata, visibility, at, pressedAt);
+      // The report of this very switch may have come first.
+      const known =
+        !!prev &&
+        prev.current === visibility &&
+        said.seq !== undefined &&
+        said.seq <= (newest ?? -1);
+      const choice = closing
+        ? this.choiceConfirmed(recordPrivate, said)
+        : undefined;
+      const chosen = choice === undefined ? {} : { recordPrivate: choice };
       metadata.visibility = {
         current: visibility,
-        changedAt: at,
+        changedAt: known ? prev.changedAt : at,
         requestedAt: pressedAt,
-        transitions: [
-          ...(metadata.visibility?.transitions ?? []),
-          { visibility, at },
-        ],
+        ...chosen,
+        transitions: known
+          ? prev.transitions
+          : [...(prev?.transitions ?? []), { visibility, at, ...chosen }],
       };
+      if (said.seq !== undefined) {
+        metadata.switchSeq = Math.max(said.seq, newest ?? 0);
+      }
+      if (sourceOverride) metadata.sourceOverride = sourceOverride;
+      this.applyRecordingAck(session, metadata, said, result.ack, at);
       if (visibility === 'in_camera') {
         this.applyBroadcastAck(session, metadata, result, sentAt, at);
       } else if (metadata.broadcastEnding) {
@@ -1532,12 +1726,21 @@ export class SessionController {
       }
       return this.sessionModel.update(sessionId, { metadata });
     });
+    if (overtaken) {
+      if (!closing) throw new SwitchRefusedError('ERR_SUPERSEDED');
+      return updated;
+    }
 
     await this.deviceEventModel.create({
       id: uuidv4(),
       deviceId: session.deviceId,
       eventType: 'session.visibility_changed',
-      eventData: { sessionId: session.id, visibility, userId },
+      eventData: {
+        sessionId: session.id,
+        visibility,
+        userId,
+        ...(closing ? { recordPrivate } : {}),
+      },
     });
 
     coreInfo('Session visibility changed', {
@@ -1562,15 +1765,30 @@ export class SessionController {
     session: BroadcastSession,
     visibility: SessionVisibility,
     at: string,
-    userId?: number
+    userId: number | undefined,
+    press: ClosePress,
+    sourceOverride?: SourceOverride
   ): Promise<BroadcastSession> {
     const updated = await withSessionLock(session.id, async () => {
       const fresh = (await this.sessionModel.getById(session.id)) ?? session;
       const metadata: SessionMetadata = {
         // The device records nothing while it holds the session.
         ...withoutClosePress(fresh.metadata ?? {}, at),
-        visibilityPendingResume: { visibility, at, userId },
+        visibilityPendingResume: {
+          visibility,
+          at,
+          userId,
+          ...(press.recordPrivate ? { recordPrivate: true } : {}),
+          ...(press.seenSeq !== undefined ? { seenSeq: press.seenSeq } : {}),
+        },
       };
+      // The resume sends the session's own inputs.
+      if (visibility === 'public' && sourceOverride) {
+        metadata.sourceOverride = cleanSourceOverride({
+          ...metadata.sourceOverride,
+          ...sourceOverride,
+        });
+      }
       if (
         visibility === 'in_camera' &&
         this.lastStreaming.get(session.deviceId) === true
@@ -1579,7 +1797,7 @@ export class SessionController {
       }
       return this.sessionModel.update(session.id, { metadata });
     });
-    if (visibility === 'in_camera') void this.endBroadcastNow(session);
+    if (visibility === 'in_camera') void this.endBroadcastNow(updated);
     await this.deviceEventModel.create({
       id: uuidv4(),
       deviceId: session.deviceId,
@@ -1594,14 +1812,18 @@ export class SessionController {
     return updated;
   }
 
-  /** Keep the time of a press on "in camera". Never throws. */
-  private async noteClosePress(sessionId: string, at: string): Promise<void> {
+  /** Keep a press on "in camera": its time and choice. Never throws. */
+  private async noteClosePress(
+    sessionId: string,
+    at: string,
+    press: ClosePress
+  ): Promise<void> {
     try {
       await withSessionLock(sessionId, async () => {
         const fresh = await this.sessionModel.getById(sessionId);
-        if (!fresh || openClose(fresh.metadata)) return;
+        if (!fresh) return;
         await this.sessionModel.update(sessionId, {
-          metadata: withClosePress(fresh.metadata ?? {}, at),
+          metadata: withClosePress(fresh.metadata ?? {}, at, press),
         });
       });
     } catch (error) {
@@ -1616,6 +1838,559 @@ export class SessionController {
         { operation: 'broadcast-box:session:close-press-store' }
       );
     }
+  }
+
+  /** Keep that a return to public was asked for after an open press. */
+  private async noteReturnAsked(sessionId: string, at: string): Promise<void> {
+    await withSessionLock(sessionId, async () => {
+      const fresh = await this.sessionModel.getById(sessionId);
+      const open = openClose(fresh?.metadata);
+      if (!fresh || !open || at <= (open.lastPressAt ?? open.at)) return;
+      await this.sessionModel.update(sessionId, {
+        metadata: {
+          ...fresh.metadata,
+          unconfirmedCloses: fresh.metadata!.unconfirmedCloses!.map((c) =>
+            c === open ? { ...c, returnAskedAt: at } : c
+          ),
+        },
+      });
+    });
+  }
+
+  /**
+   * The return to public was refused: only a new press may return. `sw`: the
+   * closure the device names.
+   */
+  private async forgetReturn(
+    sessionId: string,
+    sw?: DeviceSwitch
+  ): Promise<void> {
+    const followed = await withSessionLock(sessionId, async () => {
+      const fresh = await this.sessionModel.getById(sessionId);
+      if (!fresh) return null;
+      let metadata: SessionMetadata = { ...fresh.metadata };
+      if (metadata.visibilityPendingResume?.visibility === 'public') {
+        delete metadata.visibilityPendingResume;
+      }
+      const open = openClose(metadata);
+      if (open?.returnAskedAt) {
+        metadata.unconfirmedCloses = metadata.unconfirmedCloses!.map((c) => {
+          const { returnAskedAt: _refused, ...press } = c;
+          return c === open ? press : c;
+        });
+      }
+      const newer =
+        sw?.visibility === 'in_camera' &&
+        (sw.seq > (metadata.switchSeq ?? -1) ||
+          metadata.visibility?.current !== 'in_camera');
+      if (newer) metadata = followSwitch(metadata, sw, undefined);
+      await this.sessionModel.update(sessionId, { metadata });
+      return newer ? fresh : null;
+    });
+    if (followed && sw) await this.announceSwitch(followed, sw);
+  }
+
+  /** The device's refusal of a return to public, if that is what it is. */
+  private async returnRefused(
+    session: BroadcastSession,
+    result: { error?: string; errorCode?: string; errorDetails?: unknown }
+  ): Promise<SwitchRefusedError | SourceMissingError | null> {
+    const details = result?.errorDetails as { switch?: unknown } | undefined;
+    switch (result?.errorCode) {
+      case 'ERR_SOURCE_MISSING':
+        await this.forgetReturn(session.id);
+        return new SourceMissingError(
+          result.error || 'The chosen camera or microphone is not connected',
+          details ?? null
+        );
+      case 'ERR_CLOSED_ON_BOX': {
+        const now = Date.now();
+        await this.forgetReturn(
+          session.id,
+          parseSwitch(details?.switch, now) ?? {
+            seq: session.metadata?.switchSeq ?? 0,
+            visibility: 'in_camera',
+            by: 'box',
+            atMs: now,
+          }
+        );
+        return new SwitchRefusedError('ERR_CLOSED_ON_BOX', details);
+      }
+      case 'ERR_SUPERSEDED':
+        await this.forgetReturn(session.id);
+        return new SwitchRefusedError('ERR_SUPERSEDED', details);
+      default:
+        return null;
+    }
+  }
+
+  // -- Is the device recording as asked? ---------------------------------------
+
+  /**
+   * The choice as the device took it. Undefined: an older device, which
+   * always records, and of which "not recorded" must never be said.
+   */
+  private choiceConfirmed(
+    asked: boolean,
+    said: ReturnType<typeof recordingIn>
+  ): boolean | undefined {
+    if (!said.recording) return asked ? true : undefined;
+    return asked && said.recordPrivate !== false;
+  }
+
+  /** What the ack of a switch says is recorded; proof may have come first. */
+  private applyRecordingAck(
+    session: BroadcastSession,
+    metadata: SessionMetadata,
+    said: ReturnType<typeof recordingIn>,
+    ack: { timestamp?: unknown } | undefined,
+    at: string
+  ): void {
+    if (!said.recording) {
+      this.setRecordingState(session, metadata, undefined);
+      return;
+    }
+    const deviceAckAt =
+      typeof ack?.timestamp === 'string' ? ack.timestamp : undefined;
+    const last = this.lastRecording.get(session.id);
+    const newer =
+      !!last &&
+      last.reportedAtMs > Date.parse(deviceAckAt ?? '') &&
+      (last.seq ?? 0) >= (said.seq ?? 0);
+    this.setRecordingState(session, metadata, {
+      reported: newer ? last.recording : said.recording,
+      since: at,
+      expected: expectedRecording(metadata),
+      ...(deviceAckAt ? { deviceAckAt } : {}),
+    });
+  }
+
+  /** What a report says is recorded, unless it is older than our record. */
+  private applyRecordingReport(
+    session: BroadcastSession,
+    metadata: SessionMetadata,
+    said: ReturnType<typeof recordingIn>,
+    report: SessionReport,
+    by: DeviceSwitch['by']
+  ): void {
+    const reported = said.recording;
+    const state = metadata.recordingState;
+    if (
+      !reported ||
+      (said.seq !== undefined && said.seq < (metadata.switchSeq ?? 0)) ||
+      (state?.deviceAckAt &&
+        typeof report.reportedAtMs === 'number' &&
+        report.reportedAtMs <= Date.parse(state.deviceAckAt))
+    ) {
+      return;
+    }
+    this.lastRecording.set(session.id, {
+      recording: reported,
+      seq: said.seq,
+      reportedAtMs: report.reportedAtMs ?? NaN,
+      receivedMs: report.now,
+    });
+    const closed = metadata.visibility;
+    if (closed?.current === 'in_camera') {
+      // A closing on the device brings the choice made there. Otherwise the
+      // device can only end a private recording, never start one.
+      const choice = closed.recordPrivate ?? by === 'box';
+      const recordPrivate = choice && said.recordPrivate === true;
+      if (closed.recordPrivate !== recordPrivate) {
+        metadata.visibility = { ...closed, recordPrivate };
+      }
+    }
+    const expected = expectedRecording(metadata);
+    if (state?.expected === expected && state.reported === reported) return;
+    const sameWait =
+      state?.expected === expected && state.reported !== state.expected;
+    this.setRecordingState(session, metadata, {
+      ...(state?.expected === expected ? state : {}),
+      reported,
+      expected,
+      since: sameWait ? state.since : new Date(report.now).toISOString(),
+    });
+  }
+
+  /** Store the state, watch it until there is proof, and end its alert. */
+  private setRecordingState(
+    session: BroadcastSession,
+    metadata: SessionMetadata,
+    next: SessionRecordingState | undefined
+  ): void {
+    const prev = metadata.recordingState;
+    const proven = next?.reported === next?.expected;
+    if (prev?.alertedAt && (proven || next?.since !== prev.since)) {
+      void this.alerts?.dismissKey?.(
+        recordingNotAsAskedKey(session.id, prev.since)
+      );
+      delete next?.alertedAt;
+    }
+    if (next) metadata.recordingState = next;
+    else delete metadata.recordingState;
+    this.watchRecording(session.id, next);
+  }
+
+  private watchRecording(
+    sessionId: string,
+    state: SessionRecordingState | undefined,
+    delayMs?: number
+  ): void {
+    this.forgetRecordingWatch(sessionId);
+    if (!state || state.reported === state.expected || state.alertedAt) return;
+    const limit = state.expected === 'on' ? RETURN_PROOF_MS : CLOSE_PROOF_MS;
+    const timer = setTimeout(
+      () => {
+        void this.checkRecording(sessionId).then((again) => {
+          if (again && this.recordingTimers.get(sessionId) === timer) {
+            this.watchRecording(sessionId, again, BROADCAST_ALERT_RETRY_MS);
+          }
+        });
+      },
+      delayMs ?? Math.max(0, Date.parse(state.since) + limit - Date.now())
+    );
+    timer.unref?.();
+    this.recordingTimers.set(sessionId, timer);
+  }
+
+  private forgetRecordingWatch(sessionId: string): void {
+    clearTimeout(this.recordingTimers.get(sessionId));
+    this.recordingTimers.delete(sessionId);
+  }
+
+  /** No proof in time: one critical alert. The state when to try again. */
+  private async checkRecording(
+    sessionId: string
+  ): Promise<SessionRecordingState | null> {
+    let state: SessionRecordingState | undefined;
+    try {
+      return await withSessionLock(sessionId, async () => {
+        const session = await this.sessionModel.getById(sessionId);
+        state = session?.metadata?.recordingState;
+        if (
+          session?.status !== 'recording' ||
+          !state ||
+          state.alertedAt ||
+          state.reported === state.expected
+        ) {
+          return null;
+        }
+        // Held after a restart: the resume has its own alerts.
+        if (this.isHeldOrResuming(sessionId)) return state;
+        const last = this.lastRecording.get(sessionId);
+        const id = await this.alerts?.recordingNotAsAsked?.({
+          sessionId,
+          deviceId: session.deviceId,
+          civicpressSessionId: session.civicpressSessionId,
+          label: labelOf(session),
+          since: state.since,
+          expected: state.expected,
+          reported: state.reported,
+          heard: !!last && last.receivedMs >= Date.parse(state.since),
+        });
+        if (id === null) return state;
+        await this.sessionModel.update(sessionId, {
+          metadata: {
+            ...session.metadata,
+            recordingState: { ...state, alertedAt: new Date().toISOString() },
+          },
+        });
+        return null;
+      });
+    } catch (error) {
+      coreWarn('Could not check whether a session is recorded as asked', {
+        operation: 'broadcast-box:session:recording-check-error',
+        sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return state ?? null;
+    }
+  }
+
+  /** After a server start: watch again what was not proven. */
+  async restoreRecordingWatches(): Promise<number> {
+    let restored = 0;
+    const running =
+      (await this.sessionModel.list({ status: 'recording' })) ?? [];
+    for (const session of running) {
+      if (this.recordingTimers.has(session.id)) continue;
+      this.watchRecording(session.id, session.metadata?.recordingState);
+      if (this.recordingTimers.has(session.id)) restored++;
+    }
+    return restored;
+  }
+
+  // -- Switches the device reports ---------------------------------------------
+
+  /**
+   * Take over what the device says of a session it runs or holds: its latest
+   * switch, whoever made it, and what it records. Nothing for an older device
+   * (no `switch`). Returns the session as it is now. Never throws.
+   */
+  private async followDevice(
+    session: BroadcastSession,
+    report: SessionReport
+  ): Promise<BroadcastSession> {
+    const block = report.block as Record<string, unknown> | null | undefined;
+    const sw = parseSwitch(block?.switch, report.now);
+    if (!sw) return session;
+    const said = recordingIn(block);
+    const client = report.clientId ?? '';
+    const first = this.reportedOn.get(session.id) !== client;
+    this.reportedOn.set(session.id, client);
+    try {
+      let followed = false;
+      const updated = await withSessionLock(session.id, async () => {
+        const fresh = await this.sessionModel.getById(session.id);
+        if (!fresh || fresh.status !== 'recording') return fresh;
+        const before = fresh.metadata ?? {};
+        let metadata: SessionMetadata = { ...before };
+        const current = metadata.visibility?.current ?? 'public';
+        const open = openClose(metadata);
+        const closing = sw.visibility === 'in_camera';
+        const resync =
+          metadata.switchSeq === undefined &&
+          sw.visibility === current &&
+          !open &&
+          !metadata.visibilityPendingResume;
+        if (
+          resync ||
+          (sw.by === null && sw.seq === 0 && metadata.switchSeq === undefined)
+        ) {
+          metadata.switchSeq = sw.seq;
+        } else if (sw.seq > (metadata.switchSeq ?? -1)) {
+          followed = true;
+        }
+        // Not a newer switch: closed on either side is closed, when the
+        // device reports again, or when that confirms an open press.
+        if (!followed && closing && current === 'public') {
+          followed = first || (!!open && !open.confirmedAt);
+        }
+        if (followed) {
+          metadata = followSwitch(metadata, sw, said.recordPrivate);
+          this.visibilityDisagreesSince.delete(session.id);
+          const at = metadata.visibility!.changedAt;
+          if (closing && report.streaming && !metadata.broadcastEnding) {
+            this.markBroadcastEnding(
+              fresh,
+              metadata,
+              new Date(report.now).toISOString()
+            );
+          } else if (!closing && metadata.broadcastEnding) {
+            await this.reopenBeforeProof(fresh, metadata, at);
+          }
+        } else if (closing && open && !open.confirmedAt) {
+          // Pressed again while closed, perhaps to stop the recording.
+          const choice = recordsPrivately(metadata);
+          metadata = settleClosePress(
+            metadata,
+            'in_camera',
+            new Date(report.now).toISOString()
+          );
+          metadata.visibility = {
+            ...metadata.visibility!,
+            recordPrivate: choice && said.recordPrivate === true,
+          };
+        }
+        if (!report.held) {
+          metadata = this.settleKept(session.id, metadata, sw, report.now);
+        }
+        this.applyRecordingReport(fresh, metadata, said, report, sw.by);
+        if (canonicalJson(metadata) === canonicalJson(before)) return fresh;
+        return this.sessionModel.update(session.id, { metadata });
+      });
+      if (followed) await this.announceSwitch(session, sw);
+      if (!updated) return session;
+      return report.held
+        ? updated
+        : await this.settleLostClose(updated, sw, said.recordPrivate, report);
+    } catch (error) {
+      coreWarn('Could not take over what the device reports of a session', {
+        operation: 'broadcast-box:session:follow-device-error',
+        sessionId: session.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return session;
+    }
+  }
+
+  /**
+   * The device runs the session again although we did not see it resume (a
+   * return on the device): a closing kept for the resume becomes an open
+   * press, and a return that has happened is done.
+   */
+  private settleKept(
+    sessionId: string,
+    metadata: SessionMetadata,
+    sw: DeviceSwitch,
+    now: number
+  ): SessionMetadata {
+    const kept = metadata.visibilityPendingResume;
+    if (
+      !kept ||
+      this.switching.has(sessionId) ||
+      this.heldAttempts.get(sessionId)?.inFlight
+    ) {
+      return metadata;
+    }
+    const { visibilityPendingResume: _kept, ...rest } = metadata;
+    if (kept.visibility === 'public') {
+      return sw.visibility === 'public' ? rest : metadata;
+    }
+    const open = withClosePress(rest, kept.at, kept);
+    return sw.visibility === 'in_camera'
+      ? settleClosePress(open, 'in_camera', new Date(now).toISOString())
+      : open;
+  }
+
+  private async announceSwitch(
+    session: BroadcastSession,
+    sw: DeviceSwitch
+  ): Promise<void> {
+    const at = new Date(sw.atMs).toISOString();
+    await this.deviceEventModel.create({
+      id: uuidv4(),
+      deviceId: session.deviceId,
+      eventType: 'session.visibility_changed',
+      eventData: {
+        sessionId: session.id,
+        visibility: sw.visibility,
+        source: sw.by === 'box' ? 'box' : 'device-report',
+        at,
+      },
+    });
+    if (sw.by !== 'box' || sw.visibility !== 'public') return;
+    await this.alerts?.raise({
+      title: `Returned to public on the box at ${at}: ${labelOf(session)}`,
+      body:
+        `Someone at the box ended the closed session. CivicPress shows the ` +
+        `session as public from that time.`,
+      data: {
+        sessionId: session.id,
+        deviceId: session.deviceId,
+        civicpressSessionId: session.civicpressSessionId,
+        at,
+      },
+      dedupeKey: returnedOnBoxKey(session.id, sw.seq),
+      severity: 'warning',
+    });
+  }
+
+  /**
+   * A closing was pressed and the device, running the session, is still
+   * public. Sent again shortly after the press; later only a person knows
+   * whether the closed discussion is still going on. Once a return was asked
+   * for, nothing is sent: the device was public all along.
+   */
+  private async settleLostClose(
+    session: BroadcastSession,
+    sw: DeviceSwitch,
+    devicePrivate: boolean | undefined,
+    report: SessionReport
+  ): Promise<BroadcastSession> {
+    const id = session.id;
+    const open = openClose(session.metadata);
+    if (
+      !open ||
+      session.status !== 'recording' ||
+      this.switching.has(id) ||
+      this.heldAttempts.get(id)?.inFlight
+    ) {
+      return session;
+    }
+    const lost = sw.visibility === 'public' && !open.confirmedAt;
+    // Closed, but the choice not to record did not arrive.
+    const choiceLost =
+      sw.visibility === 'in_camera' &&
+      devicePrivate === true &&
+      session.metadata?.visibility?.recordPrivate === false;
+    if (!lost && !choiceLost) return session;
+    if (lost && open.returnAskedAt) {
+      const at = new Date(report.now).toISOString();
+      return withSessionLock(id, async () => {
+        const fresh = await this.sessionModel.getById(id);
+        const press = openClose(fresh?.metadata);
+        if (!fresh || !press?.returnAskedAt || press.confirmedAt) {
+          return fresh ?? session;
+        }
+        const metadata = settleClosePress(fresh.metadata!, 'public', at);
+        if (metadata.broadcastEnding) {
+          await this.reopenBeforeProof(fresh, metadata, at);
+        }
+        return this.sessionModel.update(id, { metadata });
+      });
+    }
+    const pressedAt = open.lastPressAt ?? open.at;
+    if (report.now - Date.parse(pressedAt) <= CLOSE_RESEND_MS) {
+      // Not awaited: the ack arrives on the socket this report came from.
+      void this.setSessionVisibility(id, 'in_camera', undefined, {
+        resend: true,
+        pressedAt: open.at,
+        recordPrivate: open.recordPrivate,
+      }).catch((error: unknown) => {
+        coreWarn('A closing sent again was not confirmed', {
+          operation: 'broadcast-box:session:close-resend',
+          sessionId: id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+      return session;
+    }
+    if (!lost) return session;
+    if (report.streaming) {
+      void this.deviceCommandService
+        ?.executeCommand({
+          deviceId: session.deviceId,
+          action: 'stream.stop',
+          payload: {},
+          source: { type: 'api' },
+        })
+        .catch(() => null);
+    }
+    if (open.lostAlertedAt) return session;
+    const alerted = await this.alerts?.closeNeverArrived?.({
+      sessionId: id,
+      deviceId: session.deviceId,
+      civicpressSessionId: session.civicpressSessionId,
+      label: labelOf(session),
+      at: pressedAt,
+    });
+    if (alerted === null) return session;
+    return withSessionLock(id, async () => {
+      const fresh = await this.sessionModel.getById(id);
+      const press = openClose(fresh?.metadata);
+      if (!fresh || !press) return fresh ?? session;
+      return this.sessionModel.update(id, {
+        metadata: {
+          ...fresh.metadata,
+          unconfirmedCloses: fresh.metadata!.unconfirmedCloses!.map((c) =>
+            c === press
+              ? { ...c, lostAlertedAt: new Date(report.now).toISOString() }
+              : c
+          ),
+        },
+      });
+    });
+  }
+
+  /** The session was closed only because the device did not say. */
+  private async alertResumedClosed(
+    session: BroadcastSession,
+    now: number
+  ): Promise<void> {
+    await this.alerts?.raise({
+      title: `Resumed closed after a device restart: ${labelOf(session)}`,
+      body:
+        `The box restarted and did not say whether the session was public. ` +
+        `CivicPress resumed it closed. If the meeting is public, press ` +
+        `Return to public now.`,
+      data: {
+        sessionId: session.id,
+        deviceId: session.deviceId,
+        civicpressSessionId: session.civicpressSessionId,
+      },
+      dedupeKey: resumedClosedKey(session.id, new Date(now).toISOString()),
+    });
   }
 
   // -- The live broadcast of a closed session ---------------------------------
@@ -1695,6 +2470,7 @@ export class SessionController {
       const result = await send('set_visibility', {
         sessionId: session.id,
         visibility: 'in_camera',
+        record_private: recordsPrivately(session.metadata),
       });
       const answered =
         result?.success && broadcastInAck(result.ack?.payload) !== undefined;
@@ -1993,7 +2769,10 @@ export class SessionController {
 
   startBroadcastWatch(retryMs = 60_000): void {
     clearTimeout(this.broadcastRestoreTimer);
-    this.restoreEndingBroadcasts().catch((error) => {
+    Promise.all([
+      this.restoreEndingBroadcasts(),
+      this.restoreRecordingWatches(),
+    ]).catch((error) => {
       coreWarn('Could not look for broadcasts that were still ending', {
         operation: 'broadcast-box:session:broadcast-restore-error',
         error: error instanceof Error ? error.message : String(error),
@@ -2010,6 +2789,9 @@ export class SessionController {
     clearTimeout(this.broadcastRestoreTimer);
     for (const id of [...this.endingBroadcasts.keys()]) {
       this.forgetEndingBroadcast(id);
+    }
+    for (const id of [...this.recordingTimers.keys()]) {
+      this.forgetRecordingWatch(id);
     }
   }
 
@@ -2050,6 +2832,10 @@ export class SessionController {
        * parts are on disk, a resume may be on its way). Not lost.
        */
       heldSessionId?: string | null;
+      /** The report's `session` and `held_session` blocks, and connection. */
+      session?: unknown;
+      held?: unknown;
+      clientId?: string;
     },
     now: number = Date.now()
   ): Promise<BroadcastSession[]> {
@@ -2063,7 +2849,19 @@ export class SessionController {
     });
 
     const interrupted: BroadcastSession[] = [];
-    for (const session of recording) {
+    for (const listed of recording) {
+      let session = listed;
+      const held = report.heldSessionId === session.id;
+      if (held || report.sessionId === session.id) {
+        session = await this.followDevice(session, {
+          block: held ? report.held : report.session,
+          held,
+          clientId: report.clientId,
+          reportedAtMs: report.reportedAtMs,
+          streaming: report.streaming === true,
+          now,
+        });
+      }
       if (
         report.streaming === true &&
         (report.sessionId === session.id || report.heldSessionId === session.id)
@@ -2091,6 +2889,11 @@ export class SessionController {
           now,
           report.streaming === true
         );
+        const attempt = this.heldAttempts.get(session.id);
+        if (attempt && !attempt.inFlight && reportsCapturing(report.state)) {
+          // Resumed some other way (on the device itself).
+          await this.dismissResumeFailed(attempt);
+        }
         continue;
       }
       // Held by the restarted device, or a resume decision is still on its
@@ -2299,6 +3102,14 @@ export class SessionController {
       Number.isFinite(startedAt) &&
       now - startedAt < RESUME_MAX_AGE_MS;
     if (mine) await this.noteInterruption(sessionId, held, now);
+    const current = mine
+      ? await this.followDevice(session!, {
+          block: held,
+          held: true,
+          clientId: attempt.clientId,
+          now,
+        })
+      : session;
 
     if (
       mine &&
@@ -2306,7 +3117,7 @@ export class SessionController {
       young &&
       !session!.metadata?.abandoned
     ) {
-      return this.resumeHeldSession(session!, held, now, attempt);
+      return this.resumeHeldSession(current!, held, now, attempt);
     }
     if (mine && session!.status === 'stopping') {
       await this.sendHeldStop(deviceId, sessionId, 'session.held_stop_sent');
@@ -2380,22 +3191,31 @@ export class SessionController {
    * The visibility a resume asks for. An operator switch made while the
    * session was held (`visibilityPendingResume`) is an explicit, newer
    * decision and wins. Otherwise fail closed: `in_camera` if our record says
-   * in camera, OR in camera was asked for and never confirmed, OR a visibility disagreement with the device is flagged, OR
-   * the device's held report says in camera; `public` only when all agree.
+   * in camera, OR in camera was asked for and never confirmed (and no return
+   * was asked for since), OR a visibility disagreement with the device is
+   * flagged, OR the device's held report does not say public; `public` only
+   * when all agree. `unsure`: closed only because the report does not say.
    */
   private resumeVisibility(
     session: BroadcastSession,
     held: HeldSessionReport
-  ): SessionVisibility {
+  ): { visibility: SessionVisibility; unsure?: boolean } {
     const pending = session.metadata?.visibilityPendingResume?.visibility;
-    if (pending === 'public' || pending === 'in_camera') return pending;
-    if (session.metadata?.visibility?.current === 'in_camera') {
-      return 'in_camera';
+    if (pending === 'public' || pending === 'in_camera') {
+      return { visibility: pending };
     }
-    if (openClose(session.metadata)) return 'in_camera';
-    if (session.metadata?.visibilityMismatch) return 'in_camera';
-    if (held.visibility === 'in_camera') return 'in_camera';
-    return 'public';
+    const open = openClose(session.metadata);
+    if (
+      session.metadata?.visibility?.current === 'in_camera' ||
+      (open && !open.returnAskedAt) ||
+      session.metadata?.visibilityMismatch ||
+      held.visibility === 'in_camera'
+    ) {
+      return { visibility: 'in_camera' };
+    }
+    return held.visibility === 'public'
+      ? { visibility: 'public' }
+      : { visibility: 'in_camera', unsure: true };
   }
 
   private async resumeHeldSession(
@@ -2404,7 +3224,11 @@ export class SessionController {
     now: number,
     attempt: HeldAttempt
   ): Promise<HeldSessionOutcome> {
-    const visibility = this.resumeVisibility(session, held);
+    const { visibility, unsure } = this.resumeVisibility(session, held);
+    const kept = session.metadata?.visibilityPendingResume;
+    const afterSeq = kept ? kept.seenSeq : session.metadata?.switchSeq;
+    const recordPrivate =
+      visibility === 'in_camera' && recordsPrivately(session.metadata);
     const title = sessionTitleForDevice(session.metadata?.title);
     const result = await this.deviceCommandService!.executeCommand({
       deviceId: session.deviceId,
@@ -2426,6 +3250,10 @@ export class SessionController {
           : {}),
         resume: true,
         visibility,
+        ...(visibility === 'in_camera'
+          ? { record_private: recordPrivate }
+          : {}),
+        ...(afterSeq !== undefined ? { after_seq: afterSeq } : {}),
       },
       source: { type: 'api' },
     });
@@ -2485,7 +3313,13 @@ export class SessionController {
         session.id,
         { error, errorCode: code }
       );
-      if (stillRecording) {
+      // Closed meanwhile: the next attempt resumes closed. A return refused
+      // for a missing input is kept and tried again.
+      const refused =
+        visibility === 'public' &&
+        code !== 'ERR_SOURCE_MISSING' &&
+        (await this.returnRefused(session, result)) !== null;
+      if (stillRecording && !refused) {
         await this.raiseResumeFailed(
           session.id,
           session.deviceId,
@@ -2520,9 +3354,12 @@ export class SessionController {
       interruptedAt,
       gapSeconds,
       visibility,
+      recordPrivate,
+      ack: result.ack,
       attempt,
       source: 'ack',
     });
+    if (unsure) await this.alertResumedClosed(fresh!, now);
     return 'resumed';
   }
 
@@ -2539,14 +3376,16 @@ export class SessionController {
       interruptedAt: string | null;
       gapSeconds: number | null;
       visibility: SessionVisibility | null;
+      recordPrivate?: boolean;
+      ack?: { payload?: unknown; timestamp?: unknown };
       attempt?: HeldAttempt;
       source: 'ack' | 'capture.alert';
     }
   ): Promise<void> {
     const at = new Date(input.now).toISOString();
-    let lateSwitch: SessionVisibility | null = null;
-    let lateUser: number | undefined;
-    let lateAt: string | undefined;
+    const said = recordingIn(input.ack?.payload);
+    let late: SessionMetadata['visibilityPendingResume'];
+    let notRecorded = false;
     let resumeNumber = 1;
     let stillStreaming = false;
     await withSessionLock(session.id, async () => {
@@ -2568,42 +3407,69 @@ export class SessionController {
       const kept = metadata.visibilityPendingResume;
       if (!input.visibility && kept?.visibility === 'in_camera') {
         // Resumed without telling us how: closed since the press.
-        metadata = withClosePress(metadata, kept.at);
+        metadata = withClosePress(metadata, kept.at, kept);
       }
-      if (
-        input.visibility === 'in_camera' ||
-        (input.visibility === 'public' && kept?.visibility === 'public')
+      // A report may already have told of a newer switch.
+      const overtaken =
+        said.seq !== undefined && said.seq < (metadata.switchSeq ?? 0);
+      const returnAsked = openClose(metadata)?.returnAskedAt;
+      if (!overtaken && input.visibility === 'in_camera') {
+        metadata = settleClosePress(metadata, 'in_camera', at, kept?.at);
+      } else if (
+        !overtaken &&
+        input.visibility === 'public' &&
+        (kept?.visibility === 'public' || returnAsked)
       ) {
-        metadata = settleClosePress(metadata, input.visibility, at, kept?.at);
+        metadata = settleClosePress(
+          metadata,
+          'public',
+          at,
+          kept?.visibility === 'public' ? kept.at : returnAsked
+        );
       }
       if (input.visibility) {
         // The device acked recording with this visibility.
         const prev = metadata.visibility;
-        if ((prev?.current ?? 'public') !== input.visibility) {
+        const choice =
+          input.visibility === 'in_camera'
+            ? this.choiceConfirmed(input.recordPrivate === true, said)
+            : undefined;
+        const chosen = choice === undefined ? {} : { recordPrivate: choice };
+        if (overtaken) {
+          // Our record is newer than this answer.
+        } else if ((prev?.current ?? 'public') !== input.visibility) {
           metadata.visibility = {
             current: input.visibility,
             changedAt: at,
             ...(kept?.visibility === input.visibility
               ? { requestedAt: kept.at }
               : {}),
+            ...chosen,
             transitions: [
               ...(prev?.transitions ?? []),
-              { visibility: input.visibility, at },
+              { visibility: input.visibility, at, ...chosen },
             ],
           };
+        } else if (prev && choice !== undefined) {
+          metadata.visibility = { ...prev, ...chosen };
+        }
+        if (!overtaken) {
+          if (said.seq !== undefined) metadata.switchSeq = said.seq;
+          this.applyRecordingAck(fresh, metadata, said, input.ack, at);
         }
         delete metadata.visibilityMismatch;
         this.visibilityDisagreesSince.delete(session.id);
-        const pending = metadata.visibilityPendingResume?.visibility;
-        if (pending && pending !== input.visibility) {
+        if (kept && kept.visibility !== input.visibility) {
           // Kept until the device confirms it (set_visibility below).
-          lateSwitch = pending;
-          lateUser = metadata.visibilityPendingResume?.userId;
-          lateAt = metadata.visibilityPendingResume?.at;
+          late = kept;
         } else {
           delete metadata.visibilityPendingResume;
         }
       }
+      // Known only of a device that can leave a closed part unrecorded.
+      notRecorded =
+        metadata.visibility?.current === 'in_camera' &&
+        metadata.visibility.recordPrivate === false;
       if (
         input.visibility === 'in_camera' &&
         this.lastStreaming.get(fresh.deviceId) === true
@@ -2615,7 +3481,11 @@ export class SessionController {
       }
       await this.sessionModel.update(session.id, { metadata });
     });
-    if (stillStreaming) void this.endBroadcastNow(session);
+    if (stillStreaming) {
+      void this.endBroadcastNow(
+        (await this.sessionModel.getById(session.id)) ?? session
+      );
+    }
     this.missingOnDeviceSince.delete(session.id);
     this.heldSeen.delete(session.id);
     this.connectionTracker.updateDeviceState(session.deviceId, {
@@ -2631,16 +3501,20 @@ export class SessionController {
     if (input.attempt) await this.dismissResumeFailed(input.attempt);
     await this.alerts?.raise({
       title:
-        `Recording resumed after a device restart` +
+        (notRecorded
+          ? `The box restarted; the session is still closed`
+          : `Recording resumed after a device restart`) +
         (resumeNumber > 1 ? ` (restart ${resumeNumber} in this meeting)` : '') +
         `: ${labelOf(session)}`,
-      body:
-        `The device restarted during the meeting; recording continues in the ` +
-        `same session` +
-        (input.gapSeconds !== null
-          ? ` after a gap of about ${input.gapSeconds} s`
-          : '') +
-        `. The recording will be missing that part.`,
+      body: notRecorded
+        ? `The box restarted. The session is still closed and nothing is ` +
+          `being recorded.`
+        : `The device restarted during the meeting; recording continues in ` +
+          `the same session` +
+          (input.gapSeconds !== null
+            ? ` after a gap of about ${input.gapSeconds} s`
+            : '') +
+          `. The recording will be missing that part.`,
       data: {
         sessionId: session.id,
         deviceId: session.deviceId,
@@ -2660,11 +3534,14 @@ export class SessionController {
       gapSeconds: input.gapSeconds,
       source: input.source,
     });
-    if (lateSwitch) {
+    if (late) {
+      const lateSwitch = late.visibility;
       try {
-        await this.setSessionVisibility(session.id, lateSwitch, lateUser, {
+        await this.setSessionVisibility(session.id, lateSwitch, late.userId, {
           afterResume: true,
-          pressedAt: lateAt,
+          pressedAt: late.at,
+          recordPrivate: late.recordPrivate,
+          afterSeq: late.seenSeq,
         });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -2677,7 +3554,11 @@ export class SessionController {
         // A recording the device lost is failed by that path; anything else
         // means the device records with the resume's visibility, not the one
         // asked for.
-        if (!(error instanceof SessionLostOnDeviceError)) {
+        // A refused return leaves the session closed, as the record says.
+        if (
+          !(error instanceof SessionLostOnDeviceError) &&
+          !(error instanceof SwitchRefusedError)
+        ) {
           await this.flagVisibilityNotApplied(
             session,
             lateSwitch,

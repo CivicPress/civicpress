@@ -25,6 +25,7 @@ import {
 import type { DeviceManager } from './device-manager.js';
 import { sessionTitleForDevice } from './display-settings.js';
 import { cleanSourceOverride } from './session-controller.js';
+import { switchNumber } from './device-switch.js';
 import type { DeviceConnectionTracker } from './device-connection-tracker.js';
 import type { DeviceEventModel } from '../models/device-event.js';
 import type { BroadcastSessionModel } from '../models/broadcast-session.js';
@@ -35,7 +36,8 @@ import { carriesPicture, isCameraPreview } from '../utils/camera-preview.js';
  * persisted to `device_events`. `stream.configure` carries the RTMP
  * `stream_key`; future commands may carry other secrets — match by key name.
  */
-const SECRET_PAYLOAD_KEYS = /^(stream_key|streamkey|token|password|secret)$/i;
+const SECRET_PAYLOAD_KEYS =
+  /^(stream_key|streamkey|token|password|secret|pin|pin_hash)$/i;
 
 /**
  * Broadcast addresses end with the stream key (`rtmp://host/app/KEY`), and
@@ -696,6 +698,12 @@ export class DeviceCommandService {
               // fail closed: only an explicit 'public' is public
               visibility:
                 payload?.visibility === 'public' ? 'public' : 'in_camera',
+              ...(payload?.record_private === true
+                ? { record_private: true }
+                : {}),
+              ...(switchNumber(payload?.after_seq) !== undefined
+                ? { after_seq: payload.after_seq }
+                : {}),
             }
           : {}),
       };

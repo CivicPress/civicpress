@@ -491,17 +491,24 @@ describe('closed session', () => {
       const first = (await meta()).unconfirmedCloses![0]!.at;
       await close().catch(() => {});
       await open().catch(() => {}); // not confirmed either
-      expect((await meta()).unconfirmedCloses).toEqual([{ at: first }]);
+      const again = {
+        at: first,
+        lastPressAt: expect.any(String),
+      };
+      expect((await meta()).unconfirmedCloses).toEqual([
+        { ...again, returnAskedAt: expect.any(String) },
+      ]);
       answer = async () => ack('stopped');
       await close();
       expect((await meta()).unconfirmedCloses).toEqual([
-        { at: first, confirmedAt: expect.any(String) },
+        { ...again, confirmedAt: expect.any(String) },
       ]);
       await open();
       expect((await meta()).unconfirmedCloses).toEqual([
         {
-          at: first,
+          ...again,
           confirmedAt: expect.any(String),
+          returnAskedAt: expect.any(String),
           until: expect.any(String),
         },
       ]);

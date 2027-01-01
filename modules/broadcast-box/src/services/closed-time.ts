@@ -40,12 +40,33 @@ export function openClose(
   return metadata?.unconfirmedCloses?.find(isOpen);
 }
 
-/** Add a press; one that is already open (earlier) covers it. */
+/** What a person chose and saw when pressing. */
+export type ClosePress = Pick<UnconfirmedClose, 'recordPrivate' | 'seenSeq'>;
+
+/**
+ * Add a press; one that is already open (earlier) covers its time. `press`:
+ * a person pressed (again), so its choice replaces the earlier one, and a
+ * return to public asked for in between no longer counts.
+ */
 export function withClosePress(
   metadata: SessionMetadata,
-  at: string
+  at: string,
+  press?: ClosePress
 ): SessionMetadata {
-  if (openClose(metadata)) return metadata;
+  const open = openClose(metadata);
+  const choice: ClosePress = {
+    ...(press?.recordPrivate ? { recordPrivate: true } : {}),
+    ...(press?.seenSeq !== undefined ? { seenSeq: press.seenSeq } : {}),
+  };
+  if (open) {
+    if (!press || at <= (open.lastPressAt ?? open.at)) return metadata;
+    return {
+      ...metadata,
+      unconfirmedCloses: metadata.unconfirmedCloses!.map((c) =>
+        c === open ? { at: c.at, lastPressAt: at, ...choice } : c
+      ),
+    };
+  }
   // A return to public asked for after this press was confirmed before the
   // press was noted. One asked for earlier, or a resume, does not end it.
   const current = metadata.visibility;
@@ -57,7 +78,7 @@ export function withClosePress(
     ...metadata,
     unconfirmedCloses: [
       ...(metadata.unconfirmedCloses ?? []),
-      until ? { at, until } : { at },
+      { at, ...choice, ...(until ? { until } : {}) },
     ],
   };
 }
@@ -91,13 +112,13 @@ export function settleClosePress(
   }
   return {
     ...metadata,
-    unconfirmedCloses: metadata.unconfirmedCloses!.map((c) =>
-      !isOpen(c)
-        ? c
-        : visibility === 'public'
-          ? { ...c, until: at }
-          : { ...c, confirmedAt: c.confirmedAt ?? at }
-    ),
+    unconfirmedCloses: metadata.unconfirmedCloses!.map((c) => {
+      if (!isOpen(c)) return c;
+      if (visibility === 'public') return { ...c, until: at };
+      // Closed after all: a return asked for since did not take effect.
+      const { returnAskedAt: _refused, ...press } = c;
+      return { ...press, confirmedAt: c.confirmedAt ?? at };
+    }),
   };
 }
 

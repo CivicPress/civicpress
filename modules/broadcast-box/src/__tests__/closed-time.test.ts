@@ -22,6 +22,16 @@ describe('unconfirmed presses', () => {
   it('the first open press counts, a second changes nothing', () => {
     const once = withClosePress({ quality: 'high' }, at(10));
     expect(withClosePress(once, at(20))).toBe(once);
+    // Pressed again by a person: the time stays, the choice is the new one.
+    const asked = {
+      unconfirmedCloses: [
+        { at: at(10), recordPrivate: true, returnAskedAt: at(15) },
+      ],
+    };
+    expect(
+      withClosePress(asked, at(20), { recordPrivate: false, seenSeq: 3 })
+        .unconfirmedCloses
+    ).toEqual([{ at: at(10), lastPressAt: at(20), seenSeq: 3 }]);
     expect(once.unconfirmedCloses).toEqual([{ at: at(10) }]);
   });
 
@@ -92,7 +102,9 @@ describe('a press kept for a resume', () => {
 });
 
 describe('closedWindows', () => {
-  const press = (over = {}) => ({ unconfirmedCloses: [{ at: at(200), ...over }] });
+  const press = (over = {}) => ({
+    unconfirmedCloses: [{ at: at(200), ...over }],
+  });
 
   it('runs to the end without a confirmed return to public', () => {
     expect(closedWindows(session(press()), 600)).toEqual([
@@ -102,15 +114,17 @@ describe('closedWindows', () => {
 
   it('time the device did not record moves the start earlier, not later', () => {
     const resumes = [{ at: at(100), interruptedAt: at(40), gapSeconds: 60 }];
-    expect(
-      closedWindows(session({ ...press(), resumes }, null), 540)
-    ).toEqual([{ start: 135, end: 540 }]);
+    expect(closedWindows(session({ ...press(), resumes }, null), 540)).toEqual([
+      { start: 135, end: 540 },
+    ]);
     // A gap nobody told us about shows in the length of the recording.
     expect(closedWindows(session(press()), 500)[0]!.start).toBe(95);
   });
 
   it('a return to public after a gap ends where both ends of the recording put it', () => {
-    const resumes = [{ at: at(2400), interruptedAt: at(600), gapSeconds: 1800 }];
+    const resumes = [
+      { at: at(2400), interruptedAt: at(600), gapSeconds: 1800 },
+    ];
     const metadata = {
       unconfirmedCloses: [{ at: at(2800), until: at(3060) }],
       resumes,
@@ -209,10 +223,7 @@ describe('closed periods the device lists', () => {
     expect(windows(press, [gap(845, 3115)])).toEqual([]);
     // Not recorded, then recorded: one closure in two entries.
     const length = 3120 + 600;
-    const two = [
-      gap(840, 2520),
-      gap(2520, 3120, { recorded: true }),
-    ];
+    const two = [gap(840, 2520), gap(2520, 3120, { recorded: true })];
     expect(windows(press, two, { length })).not.toEqual([]);
     const segments = [{ start: 838, end: 1440, visibility: 'in_camera' }];
     expect(windows(press, two, { length, segments })).toEqual([]);

@@ -45,6 +45,12 @@ describe('redactSecretFields (FA-BB-009)', () => {
     });
   });
 
+  it('redacts the PIN of the control page and its hash', () => {
+    expect(
+      redactSecretFields({ pin_hash: 'scrypt$1$1$1$a$b', pin: '12345678' })
+    ).toEqual({ pin_hash: '[REDACTED]', pin: '[REDACTED]' });
+  });
+
   it('passes primitives and null/undefined through', () => {
     expect(redactSecretFields(undefined)).toBeUndefined();
     expect(redactSecretFields(null)).toBeNull();

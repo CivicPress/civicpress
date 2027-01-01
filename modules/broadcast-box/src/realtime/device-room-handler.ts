@@ -763,6 +763,9 @@ export class DeviceRoomHandler implements RoomTypeHandler {
             reportedAtMs: Number.isFinite(reportedAt) ? reportedAt : null,
             heldSessionId:
               typeof held?.session_id === 'string' ? held.session_id : null,
+            session: reported,
+            held,
+            clientId,
             uploadsPending: pendingUploads(
               (payload?.eventData ?? payload)?.upload
             ),

@@ -39,6 +39,13 @@
  *   bb:reopened-before-proof:<sessionId>:<at> public again before that proof came
  *   bb:public-not-recorded:<sessionId>     the device recorded nothing of a
  *                                          session that had been public
+ *   bb:recording-not-as-asked:<sessionId>:<since>
+ *                                          no proof that the device records, or
+ *                                          stopped recording, as asked
+ *   bb:close-never-arrived:<sessionId>:<at> the device never got a closing
+ *   bb:returned-on-box:<sessionId>:<seq>   a return to public made on the box
+ *   bb:resumed-closed:<sessionId>:<at>     resumed closed: the device did not
+ *                                          say whether the session was public
  *
  * (`bb:recording-unconfirmed:*` and `bb:recording-needs-attention:*` are
  * raised by RecordingStatusService.)
@@ -106,6 +113,16 @@ export const broadcastNotEndedKey = (sessionId: string, since: string) =>
 /** The device recorded nothing of a session that had been public. */
 export const publicNotRecordedKey = (sessionId: string) =>
   `bb:public-not-recorded:${sessionId}`;
+
+/** `since`: when the switch was confirmed, so each one gets its own entry. */
+export const recordingNotAsAskedKey = (sessionId: string, since: string) =>
+  `bb:recording-not-as-asked:${sessionId}:${since}`;
+export const closeNeverArrivedKey = (sessionId: string, at: string) =>
+  `bb:close-never-arrived:${sessionId}:${at}`;
+export const returnedOnBoxKey = (sessionId: string, seq: number) =>
+  `bb:returned-on-box:${sessionId}:${seq}`;
+export const resumedClosedKey = (sessionId: string, at: string) =>
+  `bb:resumed-closed:${sessionId}:${at}`;
 
 export const reopenedBeforeProofKey = (sessionId: string, since: string) =>
   `bb:reopened-before-proof:${sessionId}:${since}`;
@@ -561,6 +578,74 @@ export class BroadcastBoxAlerts {
       },
       dedupeKey: reopenedBeforeProofKey(input.sessionId, input.since),
       severity: 'warning',
+    });
+  }
+
+  /**
+   * No proof in time that the device records as asked. `heard`: it reported
+   * since, so its own word is given; otherwise nothing is known.
+   */
+  recordingNotAsAsked(input: {
+    sessionId: string;
+    deviceId: string;
+    civicpressSessionId?: string;
+    label: string;
+    since: string;
+    expected: 'on' | 'off' | 'private';
+    reported: string;
+    heard: boolean;
+  }): Promise<number | null> {
+    const said = {
+      on: 'The session is public, but nothing is being recorded',
+      off: 'The session is closed, but the box is still recording',
+      private: 'The private recording is not running',
+    }[input.expected];
+    const unknown = {
+      on: 'CivicPress cannot confirm that recording has started',
+      off: 'CivicPress cannot confirm that recording has stopped',
+      private:
+        'CivicPress cannot confirm that the private recording is running',
+    }[input.expected];
+    const look = `Look at the room screen or the box's page.`;
+    return this.raise({
+      title: `${input.heard ? said : unknown}: ${input.label}`,
+      body: input.heard
+        ? `The box reports "${input.reported}". ${look}`
+        : `The box has sent no report since. ${look}`,
+      data: {
+        sessionId: input.sessionId,
+        deviceId: input.deviceId,
+        civicpressSessionId: input.civicpressSessionId,
+        since: input.since,
+        expected: input.expected,
+        reported: input.heard ? input.reported : null,
+      },
+      dedupeKey: recordingNotAsAskedKey(input.sessionId, input.since),
+    });
+  }
+
+  /** A closing was pressed a while ago and the device is still public. */
+  closeNeverArrived(input: {
+    sessionId: string;
+    deviceId: string;
+    civicpressSessionId?: string;
+    label: string;
+    at: string;
+  }): Promise<number | null> {
+    return this.raise({
+      title: `The box never closed: ${input.label}`,
+      body:
+        `Close was pressed at ${input.at}, but the box never received it and ` +
+        `is still recording. Close now, or return to public if the closed ` +
+        `discussion is over. The time since then stays hidden in the public ` +
+        `video and transcript; it is in the original recording.`,
+      data: {
+        sessionId: input.sessionId,
+        deviceId: input.deviceId,
+        civicpressSessionId: input.civicpressSessionId,
+        at: input.at,
+      },
+      dedupeKey: closeNeverArrivedKey(input.sessionId, input.at),
     });
   }
 }

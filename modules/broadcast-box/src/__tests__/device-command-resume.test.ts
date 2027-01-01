@@ -74,6 +74,33 @@ describe('DeviceCommandService: resume start_session (P2 section 5)', () => {
       resume: true,
       visibility: 'in_camera',
     });
+    // The choice to record privately only when it is strictly true.
+    const resume = { sessionId: 's', resume: true, visibility: 'in_camera' };
+    expect(
+      sanitize('start_session', {
+        ...resume,
+        record_private: true,
+        after_seq: 0,
+      })
+    ).toMatchObject({ record_private: true, after_seq: 0 });
+    for (const record_private of [false, 'true', 1, undefined]) {
+      expect(
+        sanitize('start_session', { ...resume, record_private, after_seq: 'x' })
+      ).toEqual({
+        sessionId: 's',
+        civicpressSessionId: undefined,
+        config: { quality: undefined },
+        resume: true,
+        visibility: 'in_camera',
+      });
+    }
+    expect(
+      sanitize('start_session', {
+        sessionId: 's',
+        record_private: true,
+        after_seq: 2,
+      })
+    ).not.toHaveProperty('record_private');
     // fail closed: a resume naming no (or an unknown) visibility is in camera
     expect(
       sanitize('start_session', { sessionId: 's', resume: true }).visibility

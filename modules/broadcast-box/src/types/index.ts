@@ -524,6 +524,8 @@ export interface UnconfirmedClose {
   lastPressAt?: string;
   /** A return to public asked for since, and not confirmed. */
   returnAskedAt?: string;
+  /** When the operator was told that the device never closed. */
+  lostAlertedAt?: string;
 }
 
 /** `recording` as a device reports it (protocol `recordingState`). */
