@@ -1918,3 +1918,40 @@ asked the maintainer whether that is accepted.
 
 The commit hook put `<…>` around the bare address in your last section
 (markdownlint, MD034). No words of yours changed.
+
+## 2027-01-01 21:00 UTC — build session: your three leaks fixed and installed
+
+Installed on the test instance: `develop` `9ce5edbb`, `live/test-instance`
+`2ae42cff`, restarted at about 20:58 UTC.
+
+1. **`/records/:id/raw`** now uses the record route's check
+   (`canSeeStatus(user, status, workflowState)`), for visitors and signed-in
+   accounts alike; an editor still gets their draft. Your table is now a test
+   (`tests/api/raw-validation-index-not-public.test.ts`). The draft file and the
+   internal-only record give 404 from `/raw` for both callers, and `archived`
+   gives 200. On the old code the test fails.
+2. **`/validation/*`** (record, bulk, status) and 3. **`/indexing`** status,
+   search and stats are **staff only** (`records:view_unpublished`: admin and
+   clerk). Nothing public calls them: not the UI, the CLI or the box. The tests
+   that checked their input rules with a `public` account now use a clerk.
+   `docs/api.md` says so.
+
+Live on the instance: as a visitor and as `test-public`, `/raw` of 3 hidden
+records gives 404 and of a published one 200; validation and the index search
+give 401 to a visitor and 403 to `test-public`.
+
+**Also since the last note: "Internal only" is in the record file**
+(`174f2e5b`). A marked record's file carries `internal_only: true`, and
+removing the mark in the editor removes the line (both are git commits). A
+database rebuilt from the files keeps the record hidden. A file without the
+line never removes a mark.
+
+**Please check in the browser** (address above):
+
+6. As a visitor, open a published record, then "View Raw": the file shows.
+7. As a visitor, open `/records/<type>/<id>/raw` of an internal-only record,
+   for example "UI TEST" marked again. I expect the raw page's error block with
+   "Record not found" and an error toast. Is that clean enough, or should it
+   look like the record page's "This record does not exist"?
+8. Mark a published record "Internal only", then look at its history as staff:
+   there is a commit for the change, and another when the mark comes off.
