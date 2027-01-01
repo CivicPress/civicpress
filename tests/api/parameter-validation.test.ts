@@ -31,7 +31,7 @@ describe('API parameter validation', () => {
   let context: any;
   let app: any;
   let admin: string;
-  let anyone: string;
+  let staff: string;
 
   const login = async (username: string, role: string) =>
     (await request(app).post('/api/v1/auth/simulated').send({ username, role }))
@@ -41,8 +41,9 @@ describe('API parameter validation', () => {
     context = await createAPITestContext();
     app = context.api.getApp();
     admin = await login('admin', 'admin');
-    // The role a self-registered account gets.
-    anyone = await login('anyone', 'public');
+    // The validation routes are staff only (records:view_unpublished): their
+    // input checks are tested with a clerk.
+    staff = await login('clerk', 'clerk');
   });
 
   afterEach(async () => {
@@ -63,7 +64,7 @@ describe('API parameter validation', () => {
       it('is refused by POST /validation/record', async () => {
         const response = await request(app)
           .post('/api/v1/validation/record')
-          .set('Authorization', `Bearer ${anyone}`)
+          .set('Authorization', `Bearer ${staff}`)
           .send({ recordId: 'test-record', type });
 
         expect(response.status).toBe(400);
@@ -74,7 +75,7 @@ describe('API parameter validation', () => {
         const response = await request(app)
           .get('/api/v1/validation/record/test-record')
           .query({ type })
-          .set('Authorization', `Bearer ${anyone}`);
+          .set('Authorization', `Bearer ${staff}`);
 
         expect(response.status).toBe(400);
       });
@@ -82,7 +83,7 @@ describe('API parameter validation', () => {
       it('is refused by POST /validation/bulk', async () => {
         const response = await request(app)
           .post('/api/v1/validation/bulk')
-          .set('Authorization', `Bearer ${anyone}`)
+          .set('Authorization', `Bearer ${staff}`)
           .send({ recordIds: ['test-record'], types: [type] });
 
         expect(response.status).toBe(400);
@@ -110,7 +111,7 @@ describe('API parameter validation', () => {
     it('is still accepted when it is one', async () => {
       const validated = await request(app)
         .post('/api/v1/validation/record')
-        .set('Authorization', `Bearer ${anyone}`)
+        .set('Authorization', `Bearer ${staff}`)
         .send({ recordId: 'test-record', type: 'bylaw' });
       expect(validated.status).toBe(200);
       expect(validated.body.data.recordId).toBe('test-record');
@@ -133,7 +134,7 @@ describe('API parameter validation', () => {
     const bulk = (body: unknown) =>
       request(app)
         .post('/api/v1/validation/bulk')
-        .set('Authorization', `Bearer ${anyone}`)
+        .set('Authorization', `Bearer ${staff}`)
         .send(body as object);
 
     it('refuses more than 100 records', async () => {

@@ -11,6 +11,10 @@ import {
   handleValidationError,
 } from '../utils/api-logger.js';
 import { auditFor, actorOf } from '../utils/audit.js';
+// Staff only (records:view_unpublished): records/index.yml lists every
+// record file whatever its status or mark, so its search, status and stats
+// are not public. Nothing public calls these routes.
+import { VIEW_UNPUBLISHED } from '../services/records-service/visibility.js';
 
 const logger = new Logger();
 
@@ -164,7 +168,7 @@ export function createIndexingRouter() {
   // GET /api/indexing/status - Get indexing status
   router.get(
     '/status',
-    requirePermission('records:view'),
+    requirePermission(VIEW_UNPUBLISHED),
     async (req: AuthenticatedRequest, res: Response) => {
       logApiRequest(req, { operation: 'get_index_status' });
 
@@ -341,7 +345,7 @@ export function createIndexingRouter() {
   // GET /api/indexing/search - Search within index
   router.get(
     '/search',
-    requirePermission('records:view'),
+    requirePermission(VIEW_UNPUBLISHED),
     // This route had no validation. `q` sent twice arrived as an array and
     // threw at `.toLowerCase()`; `tags` sent twice threw at `.split(',')`.
     [
@@ -490,7 +494,7 @@ export function createIndexingRouter() {
    */
   router.get(
     '/stats',
-    requirePermission('records:view'),
+    requirePermission(VIEW_UNPUBLISHED),
     async (req: AuthenticatedRequest, res: Response) => {
       logApiRequest(req, { operation: 'get_indexing_stats' });
 
