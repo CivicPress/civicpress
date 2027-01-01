@@ -4,6 +4,7 @@ import SystemFooter from '~/components/SystemFooter.vue';
 import RecordHeaderInfo from './_components/RecordHeaderInfo.vue';
 import RecordContentBody from './_components/RecordContentBody.vue';
 import RecordDetailAccordion from './_components/RecordDetailAccordion.vue';
+import ClosedPeriods from './_components/ClosedPeriods.vue';
 import TranscriptViewer from './_components/TranscriptViewer.vue';
 import LiveSessionPanel from './_components/LiveSessionPanel.vue';
 import StartRecordingAction from '~/components/broadcast-box/StartRecordingAction.vue';
@@ -59,6 +60,7 @@ const {
 // (top-level frontmatter on a `session` record: `media.transcript`, `transcript_status`).
 type SessionMediaMetadata = {
   media?: { transcript?: string };
+  capture?: { gaps?: unknown };
   transcript_status?: string;
 };
 const sessionMetadata = computed(
@@ -214,6 +216,11 @@ const onRecordingStarted = () => {
           :content="record.content"
           :rendered-content="renderedContent"
           @content-click="handleContentClick"
+        />
+
+        <ClosedPeriods
+          v-if="type === 'session'"
+          :gaps="sessionMetadata?.capture?.gaps"
         />
 
         <TranscriptViewer
