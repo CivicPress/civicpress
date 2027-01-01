@@ -148,6 +148,16 @@ describe('RoomScreenDialog, one device', () => {
     expect(at(w, 'closed-note').text()).toBe(`${K}.closedSessionNote`);
   });
 
+  it('a box that can stop recording shows no picture in closed sessions', async () => {
+    const w = await open({
+      device: {
+        ...device,
+        capabilities: { protocol: { closed_recording: 1 } },
+      },
+    });
+    expect(at(w, 'closed-note').text()).toBe(`${K}.closedSessionNoPicture`);
+  });
+
   it('turning it on, following the town: sends just that', async () => {
     const w = await open();
     expect(at(w, 'appearance').exists()).toBe(false);

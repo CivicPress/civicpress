@@ -2,6 +2,7 @@
 // Imported explicitly: taking `type`s from this file would otherwise suppress
 // the auto-import of useBroadcastBox.
 import {
+  hasFeature,
   useBroadcastBox,
   type BroadcastDevice,
   type DisplayAppearance,
@@ -270,7 +271,13 @@ const save = async () => {
               data-testid="screen-enabled"
             />
             <p class="text-sm text-muted" data-testid="screen-closed-note">
-              {{ k('closedSessionNote') }}
+              {{
+                k(
+                  hasFeature(device, 'closed_recording')
+                    ? 'closedSessionNoPicture'
+                    : 'closedSessionNote'
+                )
+              }}
             </p>
             <UAlert
               v-if="recording && enabled && !wasEnabled"

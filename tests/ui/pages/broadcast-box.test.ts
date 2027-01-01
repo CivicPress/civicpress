@@ -619,6 +619,23 @@ describe('broadcast-box operator page — device rows', () => {
     { identifier: 'cam_b', name: 'USB3 Video' },
   ];
 
+  it('offers the control page only for a box that has one, to who manages devices', async () => {
+    const offered = async (device: object) => {
+      withDevices([{ ...devices[0], ...device }]);
+      const w = mountPage();
+      await flushPromises();
+      return w.find('[data-testid="open-control-page"]').exists();
+    };
+    const has = { capabilities: { protocol: { control_page: 1 } } };
+    hasPerm = () => true;
+    expect(await offered(has)).toBe(true);
+    expect(await offered({})).toBe(false);
+    expect(await offered({ ...has, status: 'revoked' })).toBe(false);
+    hasPerm = (p) => p !== 'broadcast-box:devices:manage';
+    expect(await offered(has)).toBe(false);
+    hasPerm = () => true;
+  });
+
   // A revoked device still offered "Sources" and the rename pencil.
   it('offers neither sources nor rename on a revoked device', async () => {
     hasPerm = () => true;
