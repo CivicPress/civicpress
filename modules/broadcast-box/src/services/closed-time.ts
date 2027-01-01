@@ -30,6 +30,11 @@ export const CLOSE_MARGIN_S = 5;
  * of the recording bears them out to this many seconds.
  */
 const LENGTH_FIT_S = 10;
+/**
+ * Every start of a recording loses the seconds until the first picture, so a
+ * recording is shorter than the session by up to this much for each.
+ */
+const START_LOSS_S = 7;
 
 const isOpen = (c: UnconfirmedClose) => !c.until;
 
@@ -240,12 +245,13 @@ function gapsForPositions(
       Date.parse(g.wall_end) <= stopMs + CLOSE_MARGIN_S * 1000
   );
   if (sure.length === 0) return [];
-  const length = recordedSeconds(
-    startMs,
-    stopMs,
-    unrecordedTime(session.metadata ?? {}, sure)
-  );
-  return Math.abs(length - durationS) <= LENGTH_FIT_S ? sure : [];
+  const unrecorded = unrecordedTime(session.metadata ?? {}, sure);
+  const short = recordedSeconds(startMs, stopMs, unrecorded) - durationS;
+  const starts = 1 + unrecorded.length;
+  return short >= -LENGTH_FIT_S &&
+    short <= LENGTH_FIT_S + START_LOSS_S * starts
+    ? sure
+    : [];
 }
 
 /**

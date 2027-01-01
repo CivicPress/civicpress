@@ -255,6 +255,44 @@ describe('closed periods the device lists', () => {
     expect(end).toBeGreaterThanOrEqual(845);
   });
 
+  // 90 minutes; each start loses `delay` s, and 1 s is recorded after a stop.
+  describe.each([5, 7])('every start %s s late', (delay) => {
+    const pauses = [
+      [840, 3120],
+      [3600, 4200],
+      [4500, 4800],
+    ] as const;
+    it.each([1, 2, 3])('%s closures: the device is still believed', (n) => {
+      const closed = pauses.slice(0, n);
+      let done = 0;
+      const gaps = closed.map(([from, to], i) => {
+        const entry = gap(from, to, {
+          at: from - done - (i + 1) * delay + i + 1,
+        });
+        done += to - from;
+        return entry;
+      });
+      const length = 5400 - done - (n + 1) * delay + n;
+      for (const [i, [from, to]] of closed.entries()) {
+        const until = at(to);
+        expect(windows({ at: at(from), until }, gaps, { length })).toEqual([]);
+        // Pressed a minute before the device closed.
+        const early = { at: at(from - 60), until };
+        const found = windows(early, gaps, { length });
+        expect(found).toHaveLength(1);
+        const { start, end } = found[0]!;
+        expect(start).toBeLessThanOrEqual(gaps[i]!.at! - 60);
+        expect(end).toBeGreaterThanOrEqual(gaps[i]!.at!);
+        expect(end - start).toBeLessThan(100);
+      }
+    });
+  });
+
+  it('a recording much shorter than that is not explained', () => {
+    const { start, end } = windows(press, [gap()], { length: 3120 - 25 })[0]!;
+    expect([start, end]).toEqual([0, 3095]);
+  });
+
   it('a restart inside the pause is not counted twice', () => {
     const resumes = [
       { at: at(3120), interruptedAt: at(1200), gapSeconds: 1920 },
