@@ -2001,11 +2001,18 @@ export class SessionController {
       }
     }
     const expected = expectedRecording(metadata);
-    if (state?.expected === expected && state.reported === reported) return;
+    if (
+      state?.expected === expected &&
+      state.reported === reported &&
+      !state.unheard
+    ) {
+      return;
+    }
     const sameWait =
       state?.expected === expected && state.reported !== state.expected;
     this.setRecordingState(session, metadata, {
       ...(state?.expected === expected ? state : {}),
+      unheard: undefined,
       reported,
       expected,
       since: sameWait ? state.since : new Date(report.now).toISOString(),
@@ -2078,6 +2085,7 @@ export class SessionController {
         // Held after a restart: the resume has its own alerts.
         if (this.isHeldOrResuming(sessionId)) return state;
         const last = this.lastRecording.get(sessionId);
+        const heard = !!last && last.receivedMs >= Date.parse(state.since);
         const id = await this.alerts?.recordingNotAsAsked?.({
           sessionId,
           deviceId: session.deviceId,
@@ -2086,13 +2094,17 @@ export class SessionController {
           since: state.since,
           expected: state.expected,
           reported: state.reported,
-          heard: !!last && last.receivedMs >= Date.parse(state.since),
+          heard,
         });
         if (id === null) return state;
         await this.sessionModel.update(sessionId, {
           metadata: {
             ...session.metadata,
-            recordingState: { ...state, alertedAt: new Date().toISOString() },
+            recordingState: {
+              ...state,
+              alertedAt: new Date().toISOString(),
+              ...(heard ? {} : { unheard: true }),
+            },
           },
         });
         return null;

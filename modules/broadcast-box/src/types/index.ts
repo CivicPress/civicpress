@@ -543,6 +543,8 @@ export interface SessionRecordingState {
   /** The device's clock at the ack the proof must follow. */
   deviceAckAt?: string;
   alertedAt?: string;
+  /** With `alertedAt`: no report had come since. */
+  unheard?: boolean;
 }
 
 /** One closed period, as stored on the session and on the record. */
@@ -640,6 +642,8 @@ export interface SessionVisibilityState {
   }>;
   /** While in camera: a person chose to record this part privately. */
   recordPrivate?: boolean;
+  /** The latest change was made on the device's own page. */
+  by?: 'box';
 }
 
 /**

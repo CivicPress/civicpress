@@ -520,6 +520,15 @@ describe('switches of a device that numbers them', () => {
       // Told once.
       boot();
       expect(await controller.restoreRecordingWatches()).toBe(0);
+      // For the live page: nothing was heard, until a report comes.
+      expect((await meta()).recordingState?.unheard).toBe(true);
+      await report();
+      const { recordingState } = await meta();
+      expect(recordingState).toMatchObject({
+        reported: 'starting',
+        alertedAt: expect.any(String),
+      });
+      expect(recordingState).not.toHaveProperty('unheard');
     });
 
     it('a closing is proven only by off, in a report that is not older', async () => {
@@ -571,6 +580,7 @@ describe('switches of a device that numbers them', () => {
       expect(m.visibility).toMatchObject({
         current: 'public',
         changedAt: new Date(t - 2 * MIN).toISOString(),
+        by: 'box',
       });
       expect(m.visibility!.transitions.map((x) => x.visibility)).toEqual([
         'in_camera',

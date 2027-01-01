@@ -117,6 +117,7 @@ export function followSwitch(
 ): SessionMetadata {
   const at = new Date(sw.atMs).toISOString();
   const transitions = metadata.visibility?.transitions ?? [];
+  const by = sw.by === 'box' ? { by: 'box' as const } : {};
   const { visibilityMismatch: _superseded, ...rest } = metadata;
   let next: SessionMetadata = { ...rest, switchSeq: sw.seq };
   const kept = next.visibilityPendingResume;
@@ -139,6 +140,7 @@ export function followSwitch(
       current: 'in_camera',
       changedAt: at,
       ...chosen,
+      ...by,
       transitions: [...transitions, { visibility: 'in_camera', at, ...chosen }],
     };
     return next;
@@ -164,6 +166,7 @@ export function followSwitch(
   next.visibility = {
     current: 'public',
     changedAt: at,
+    ...by,
     transitions: [...transitions, { visibility: 'public', at }],
   };
   return next;
