@@ -35,7 +35,7 @@ export type Timestamp = string;
 export type Visibility = "public" | "in_camera";
 
 /**
- * CP → device. Imperative action the device executes; `action` names it (e.g. start_session, stop_session, get_sources, preview.start, preview.stop, sources.set, record.start, stream.configure, stream.start, stream.stop, quality.set, watermark.set, display.apply, camera.controls.get, camera.preview.frame, camera.preview.stop) and `payload` carries its args. The action set is open — the device's dispatch table is the source of truth — and per-action payloads are validated by the device's handlers, not this envelope.
+ * CP → device. Imperative action the device executes; `action` names it (e.g. start_session, stop_session, set_visibility, control.set_pin, get_sources, preview.start, preview.stop, sources.set, record.start, stream.configure, stream.start, stream.stop, quality.set, watermark.set, display.apply, camera.controls.get, camera.preview.frame, camera.preview.stop) and `payload` carries its args. The action set is open — the device's dispatch table is the source of truth — and per-action payloads are validated by the device's handlers, not this envelope.
  */
 export interface Command {
   type: "command";
@@ -47,7 +47,7 @@ export interface Command {
   };
 }
 /**
- * device → CP. Acknowledges a command by id. The ack of camera.preview.frame carries a picture (`payload.jpeg`, base64): it goes to the caller only, never to observers or logs.
+ * device → CP. Acknowledges a command by id. The ack of camera.preview.frame carries a picture (`payload.jpeg`, base64): it goes to the caller only, never to observers or logs. `errorCode` of a refused switch between public and in camera: ERR_CLOSED_ON_BOX (errorDetails: `switch`), ERR_SUPERSEDED, ERR_SOURCE_MISSING (errorDetails: `missing`, `available`).
  */
 export interface Ack {
   type: "ack";
@@ -78,7 +78,7 @@ export interface Event {
   };
 }
 /**
- * device → CP. Periodic status snapshot (also serves as keepalive). A device with a room screen adds `payload.display`, see $defs/displayStatus.
+ * device → CP. Periodic status snapshot (also serves as keepalive). `payload.session`, `payload.held_session` and `payload.control`: see $defs/sessionStatus, heldSessionStatus and controlStatus. A device with a room screen adds `payload.display`, see $defs/displayStatus.
  */
 export interface Status {
   type: "status";
@@ -131,6 +131,9 @@ export interface SessionManifest {
     capture: CaptureBlock;
   };
 }
+/**
+ * With `nothing_recorded`, `av_file`, `duration_s` and `segments` are absent.
+ */
 export interface CaptureBlock {
   device: string;
   av_file?: string;
@@ -138,12 +141,45 @@ export interface CaptureBlock {
   ended_at?: Timestamp;
   duration_s?: number;
   segments?: Segment[];
+  gaps?: CaptureGap[];
+  /**
+   * The broadcast session id (`sessionId` of start_session).
+   */
+  device_session_id?: string;
+  /**
+   * The session was closed without recording from start to end: there is no file.
+   */
+  nothing_recorded?: true;
   [k: string]: unknown;
 }
 export interface Segment {
   start: number;
   end: number;
   visibility: Visibility;
+}
+/**
+ * One closed period of the meeting. Two entries when the recording choice changed during it.
+ */
+export interface CaptureGap {
+  /**
+   * Position in the recording, in seconds. Absent when it cannot be placed.
+   */
+  at?: number;
+  wall_start: Timestamp;
+  wall_end: Timestamp;
+  /**
+   * `closed`: the session was in camera.
+   */
+  reason: string;
+  /**
+   * true = recorded privately, false = not recorded.
+   */
+  recorded: boolean;
+  /**
+   * true only when the server's time was known at both ends and has changed by less than 2 s since.
+   */
+  clock_sure: boolean;
+  [k: string]: unknown;
 }
 /**
  * device → CP. WebRTC offer for the clerk monitoring preview.

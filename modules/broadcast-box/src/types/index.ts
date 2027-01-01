@@ -449,6 +449,10 @@ export interface SessionMetadata {
     visibility: SessionVisibility;
     at: string;
     userId?: number;
+    /** With `in_camera`: record the closed part privately. */
+    recordPrivate?: boolean;
+    /** The device's switch number the page showed at the press. */
+    seenSeq?: number;
   };
 
   /**
@@ -488,12 +492,72 @@ export interface SessionMetadata {
    * treated as closed from `at` until `until` (closed-time.ts).
    */
   unconfirmedCloses?: UnconfirmedClose[];
+
+  /**
+   * What the device says it records, against what was asked. Absent for a
+   * device that does not report it.
+   */
+  recordingState?: SessionRecordingState;
+
+  /** The newest switch number (`switch.seq`) taken over from the device. */
+  switchSeq?: number;
+
+  /**
+   * The closed periods of this session, from its manifest. The record's
+   * `capture.gaps` is built from those of all its sessions.
+   */
+  closedGaps?: ClosedGap[];
+
+  /** The device says that the whole session was closed and not recorded. */
+  nothingRecorded?: { at: string };
 }
 
 export interface UnconfirmedClose {
   at: string;
   confirmedAt?: string;
   until?: string;
+  /** Record the closed part privately, as chosen at the latest press. */
+  recordPrivate?: boolean;
+  /** The device's switch number the page showed at the press. */
+  seenSeq?: number;
+  /** The latest press, when it was pressed again. */
+  lastPressAt?: string;
+  /** A return to public asked for since, and not confirmed. */
+  returnAskedAt?: string;
+}
+
+/** `recording` as a device reports it (protocol `recordingState`). */
+export type DeviceRecordingActivity =
+  | 'on'
+  | 'starting'
+  | 'private'
+  | 'stopping'
+  | 'off';
+
+export interface SessionRecordingState {
+  reported: DeviceRecordingActivity;
+  since: string;
+  expected: 'off' | 'private' | 'on';
+  /** The device's clock at the ack the proof must follow. */
+  deviceAckAt?: string;
+  alertedAt?: string;
+}
+
+/** One closed period, as stored on the session and on the record. */
+export interface ClosedGap {
+  /** Position in the recording in seconds, when known. */
+  at?: number;
+  wall_start: string;
+  wall_end: string;
+  reason: 'closed';
+  /** true = recorded privately, false = not recorded. */
+  recorded: boolean;
+}
+
+/** A closed period as the device's manifest declares it. */
+export interface DeviceGap extends ClosedGap {
+  /** The device knew the server's time at both ends. */
+  clock_sure: boolean;
 }
 
 /** Kinds of `capture.alert` (P0 contract section 3, P1 section 8). */
@@ -567,7 +631,13 @@ export interface SessionVisibilityState {
   /** When the operator asked for it; absent when nobody did (a resume). */
   requestedAt?: string;
   /** Every device-confirmed change, oldest first. */
-  transitions: Array<{ visibility: SessionVisibility; at: string }>;
+  transitions: Array<{
+    visibility: SessionVisibility;
+    at: string;
+    recordPrivate?: boolean;
+  }>;
+  /** While in camera: a person chose to record this part privately. */
+  recordPrivate?: boolean;
 }
 
 /**

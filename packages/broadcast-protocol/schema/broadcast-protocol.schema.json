@@ -29,8 +29,23 @@
       },
       "additionalProperties": false
     },
+    "captureGap": {
+      "type": "object",
+      "description": "One closed period of the meeting. Two entries when the recording choice changed during it.",
+      "required": ["wall_start", "wall_end", "reason", "recorded", "clock_sure"],
+      "properties": {
+        "at": { "type": "number", "minimum": 0, "description": "Position in the recording, in seconds. Absent when it cannot be placed." },
+        "wall_start": { "$ref": "#/$defs/timestamp" },
+        "wall_end": { "$ref": "#/$defs/timestamp" },
+        "reason": { "type": "string", "minLength": 1, "description": "`closed`: the session was in camera." },
+        "recorded": { "type": "boolean", "description": "true = recorded privately, false = not recorded." },
+        "clock_sure": { "type": "boolean", "description": "true only when the server's time was known at both ends and has changed by less than 2 s since." }
+      },
+      "additionalProperties": true
+    },
     "captureBlock": {
       "type": "object",
+      "description": "With `nothing_recorded`, `av_file`, `duration_s` and `segments` are absent.",
       "required": ["device"],
       "properties": {
         "device": { "type": "string", "minLength": 1 },
@@ -38,7 +53,10 @@
         "started_at": { "$ref": "#/$defs/timestamp" },
         "ended_at": { "$ref": "#/$defs/timestamp" },
         "duration_s": { "type": "number", "minimum": 0 },
-        "segments": { "type": "array", "items": { "$ref": "#/$defs/segment" } }
+        "segments": { "type": "array", "items": { "$ref": "#/$defs/segment" } },
+        "gaps": { "type": "array", "items": { "$ref": "#/$defs/captureGap" } },
+        "device_session_id": { "type": "string", "minLength": 1, "description": "The broadcast session id (`sessionId` of start_session)." },
+        "nothing_recorded": { "const": true, "description": "The session was closed without recording from start to end: there is no file." }
       },
       "additionalProperties": true
     },
@@ -116,14 +134,14 @@
     },
     "displayStatus": {
       "type": "object",
-      "description": "`payload.display` of a status message (device → CP): the room screen. A closed session is not reported as a state of its own.",
+      "description": "`payload.display` of a status message (device → CP): the room screen.",
       "required": ["connected", "resolution", "state", "applied_revision", "image_sha256", "error"],
       "properties": {
         "connected": { "type": "boolean" },
         "resolution": { "type": ["string", "null"] },
         "state": {
           "type": "string",
-          "enum": ["off", "no_tv", "waiting", "starting", "recording", "live", "recording_live", "interrupted", "no_camera", "ended", "error"]
+          "enum": ["off", "no_tv", "waiting", "starting", "recording", "live", "recording_live", "interrupted", "no_camera", "ended", "closed", "error"]
         },
         "applied_revision": { "type": "integer", "minimum": 0, "description": "0 = nothing applied yet." },
         "image_sha256": { "type": ["string", "null"] },
@@ -137,14 +155,129 @@
       "required": ["sessionId"],
       "properties": {
         "sessionId": { "type": "string", "minLength": 1 },
-        "title": { "type": "string", "minLength": 1, "maxLength": 200, "description": "The session's title, for the room screen. Plain text, never HTML. Absent = no title shown." }
+        "title": { "type": "string", "minLength": 1, "maxLength": 200, "description": "The session's title, for the room screen. Plain text, never HTML. Absent = no title shown." },
+        "source_override": { "$ref": "#/$defs/sourceOverride" },
+        "resume": { "type": "boolean", "description": "true = go on with the session held after a restart. The three fields below are only read then." },
+        "visibility": { "$ref": "#/$defs/visibility" },
+        "record_private": { "type": "boolean", "description": "Record the closed part privately. Honoured only when the device's journal says it was chosen." },
+        "after_seq": { "type": "integer", "minimum": 0, "description": "The switch number the decision to resume was based on. Always sent with `resume`." }
+      },
+      "additionalProperties": true
+    },
+    "sourceOverride": {
+      "type": "object",
+      "description": "Camera and/or microphone (device identifiers) chosen for this session only.",
+      "properties": {
+        "video": { "type": "string", "minLength": 1 },
+        "audio": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": true
+    },
+    "recordingState": {
+      "type": "string",
+      "enum": ["on", "starting", "private", "stopping", "off"],
+      "description": "What the device does, not what was asked. `on`: public, data is being written. `starting`: wanted, no data is being written yet. `private`: closed, recorded privately, data is being written. `stopping`: closed, not to be recorded, a process may still run. `off`: no process films or listens."
+    },
+    "visibilitySwitch": {
+      "type": "object",
+      "description": "The latest switch between public and in camera. `seq` is 0 at the start and grows by one each time the visibility really changes.",
+      "required": ["seq", "visibility", "by", "age_s"],
+      "properties": {
+        "seq": { "type": "integer", "minimum": 0 },
+        "visibility": { "$ref": "#/$defs/visibility" },
+        "by": { "enum": ["civicpress", "box", null], "description": "Where it was made. null = no switch yet." },
+        "age_s": { "type": "number", "minimum": 0, "description": "Seconds since the switch, when the message was made." }
+      },
+      "additionalProperties": true
+    },
+    "setVisibilityPayload": {
+      "type": "object",
+      "description": "Payload of the command `set_visibility` (CP → device).",
+      "required": ["visibility"],
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "description": "Always sent by CivicPress; optional for the device." },
+        "visibility": { "$ref": "#/$defs/visibility" },
+        "record_private": { "type": "boolean", "description": "Only with `in_camera`. First closing: anything but true = not recorded. Already closed: absent = unchanged, false = stop recording, true = unchanged (never starts one)." },
+        "after_seq": { "type": "integer", "minimum": 0, "description": "Only with `public`: the switch number the person saw when pressing." },
+        "source_override": { "$ref": "#/$defs/sourceOverride" }
+      },
+      "additionalProperties": true
+    },
+    "visibilityAckPayload": {
+      "type": "object",
+      "description": "Payload of the success ack of `set_visibility`. The three last fields are also in the ack of a `start_session` that resumes. No `recording` = older firmware, which records closed sessions.",
+      "properties": {
+        "session_id": { "type": "string" },
+        "visibility": { "$ref": "#/$defs/visibility" },
+        "status": { "type": "string" },
+        "broadcast": { "type": "string", "description": "`stopped` or `stopping`; absent when nothing was broadcast." },
+        "recording": { "$ref": "#/$defs/recordingState" },
+        "record_private": { "type": "boolean" },
+        "switch_seq": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": true
+    },
+    "sessionStatus": {
+      "type": "object",
+      "description": "`payload.session` of a status message. The fields described here are read together with the message's timestamp.",
+      "properties": {
+        "session_id": { "type": ["string", "null"] },
+        "visibility": { "anyOf": [{ "$ref": "#/$defs/visibility" }, { "type": "null" }] },
+        "recording": { "$ref": "#/$defs/recordingState" },
+        "record_private": { "type": "boolean" },
+        "switch": { "$ref": "#/$defs/visibilitySwitch" }
+      },
+      "additionalProperties": true
+    },
+    "heldSessionStatus": {
+      "type": "object",
+      "description": "`payload.held_session` of a status message: a session kept after a restart, waiting to be resumed.",
+      "required": ["session_id"],
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1 },
+        "visibility": { "$ref": "#/$defs/visibility" },
+        "recording": { "const": "off" },
+        "record_private": { "type": "boolean" },
+        "switch": { "$ref": "#/$defs/visibilitySwitch" }
+      },
+      "additionalProperties": true
+    },
+    "controlStatus": {
+      "type": "object",
+      "description": "`payload.control` of a status message: the control page on the device. Never the PIN or its hash.",
+      "required": ["enabled", "port", "addresses", "fingerprint", "error"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "port": { "type": "integer", "minimum": 0, "maximum": 65535 },
+        "addresses": { "type": "array", "items": { "type": "string" } },
+        "fingerprint": { "type": ["string", "null"], "description": "SHA-256 of the page's certificate." },
+        "error": { "type": ["string", "null"] }
+      },
+      "additionalProperties": true
+    },
+    "controlSetPinPayload": {
+      "type": "object",
+      "description": "Payload of the command `control.set_pin` (CP → device). null switches the page off.",
+      "required": ["pin_hash"],
+      "properties": {
+        "pin_hash": { "type": ["string", "null"], "pattern": "^scrypt\\$[0-9]+\\$[0-9]+\\$[0-9]+\\$[A-Za-z0-9+/]+=*\\$[A-Za-z0-9+/]+=*$", "description": "`scrypt$n$r$p$salt$hash`, salt and hash in base64." }
+      },
+      "additionalProperties": false
+    },
+    "controlSetPinAckPayload": {
+      "type": "object",
+      "description": "Payload of the success ack of `control.set_pin`.",
+      "required": ["enabled", "port"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "port": { "type": "integer", "minimum": 0, "maximum": 65535 }
       },
       "additionalProperties": true
     },
 
     "command": {
       "type": "object",
-      "description": "CP → device. Imperative action the device executes; `action` names it (e.g. start_session, stop_session, get_sources, preview.start, preview.stop, sources.set, record.start, stream.configure, stream.start, stream.stop, quality.set, watermark.set, display.apply, camera.controls.get, camera.preview.frame, camera.preview.stop) and `payload` carries its args. The action set is open — the device's dispatch table is the source of truth — and per-action payloads are validated by the device's handlers, not this envelope.",
+      "description": "CP → device. Imperative action the device executes; `action` names it (e.g. start_session, stop_session, set_visibility, control.set_pin, get_sources, preview.start, preview.stop, sources.set, record.start, stream.configure, stream.start, stream.stop, quality.set, watermark.set, display.apply, camera.controls.get, camera.preview.frame, camera.preview.stop) and `payload` carries its args. The action set is open — the device's dispatch table is the source of truth — and per-action payloads are validated by the device's handlers, not this envelope.",
       "required": ["type", "id", "timestamp", "action"],
       "properties": {
         "type": { "const": "command" },
@@ -157,7 +290,7 @@
     },
     "ack": {
       "type": "object",
-      "description": "device → CP. Acknowledges a command by id. The ack of camera.preview.frame carries a picture (`payload.jpeg`, base64): it goes to the caller only, never to observers or logs.",
+      "description": "device → CP. Acknowledges a command by id. The ack of camera.preview.frame carries a picture (`payload.jpeg`, base64): it goes to the caller only, never to observers or logs. `errorCode` of a refused switch between public and in camera: ERR_CLOSED_ON_BOX (errorDetails: `switch`), ERR_SUPERSEDED, ERR_SOURCE_MISSING (errorDetails: `missing`, `available`).",
       "required": ["type", "id", "timestamp", "commandId", "success"],
       "properties": {
         "type": { "const": "ack" },
@@ -188,7 +321,7 @@
     },
     "status": {
       "type": "object",
-      "description": "device → CP. Periodic status snapshot (also serves as keepalive). A device with a room screen adds `payload.display`, see $defs/displayStatus.",
+      "description": "device → CP. Periodic status snapshot (also serves as keepalive). `payload.session`, `payload.held_session` and `payload.control`: see $defs/sessionStatus, heldSessionStatus and controlStatus. A device with a room screen adds `payload.display`, see $defs/displayStatus.",
       "required": ["type", "id", "timestamp", "payload"],
       "properties": {
         "type": { "const": "status" },
