@@ -126,6 +126,23 @@ describe('TranscriptionWorker.runOnce', () => {
     );
   });
 
+  it('keeps a closed tail of half a second from the engine, with its padding', async () => {
+    const segments = [
+      { start: 0, end: 23.5, visibility: 'public' as const },
+      { start: 23.5, end: 24, visibility: 'in_camera' as const },
+    ];
+    const engine = mockEngine();
+    await worker(
+      new FakeGateway([
+        needs({ capture: { av_file: 'uuid-av-1', duration_s: 24, segments } }),
+      ]),
+      engine
+    ).runOnce();
+    expect(engine.transcribe).toHaveBeenCalledWith(
+      expect.objectContaining({ publicRanges: [{ start: 0, end: 20.5 }] })
+    );
+  });
+
   it('HOLDS a session with no segments and no attestation (FA-BB-002 fail-closed)', async () => {
     const gw = new FakeGateway([
       needs({ capture: { device: 'bb-001', av_file: 'uuid-av-1' } }),

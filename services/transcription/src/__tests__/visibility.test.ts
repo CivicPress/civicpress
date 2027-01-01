@@ -255,6 +255,64 @@ describe('resolveVisibility — fail-closed matrix', () => {
     expect(d.hiddenRanges).toEqual([{ start: 0, end: 0.4 }]);
   });
 
+  it.each([0.5, 0.04])('hides a declared closed tail of %s s', (length) => {
+    const d = resolveVisibility(
+      {
+        duration_s: 24,
+        segments: [
+          { start: 0, end: 24 - length, visibility: 'public' },
+          { start: 24 - length, end: 24, visibility: 'in_camera' },
+        ],
+      },
+      { ...PADS, mediaDurationS: 24 }
+    );
+    expect(d.kind).toBe('partial');
+    if (d.kind !== 'partial') return;
+    expect(d.hiddenRanges).toEqual([{ start: 24 - length - 3, end: 24 }]);
+  });
+
+  it('hides a tiny closed part in the middle and at the start', () => {
+    const middle = resolveVisibility(
+      {
+        duration_s: 100,
+        segments: [
+          { start: 0, end: 50, visibility: 'public' },
+          { start: 50, end: 50.03, visibility: 'in_camera' },
+          { start: 50.03, end: 100, visibility: 'public' },
+        ],
+      },
+      PADS
+    );
+    expect(middle).toMatchObject({
+      kind: 'partial',
+      hiddenRanges: [{ start: 47, end: 55.03 }],
+    });
+    const start = resolveVisibility(
+      {
+        duration_s: 100,
+        segments: [
+          { start: 0, end: 0.03, visibility: 'in_camera' },
+          { start: 0.03, end: 100, visibility: 'public' },
+        ],
+      },
+      PADS
+    );
+    expect(start).toMatchObject({
+      kind: 'partial',
+      hiddenRanges: [{ start: 0, end: 5.03 }],
+    });
+  });
+
+  it('still tolerates an undeclared tail of half a second', () => {
+    const segments = [{ start: 0, end: 60, visibility: 'public' as const }];
+    expect(resolveVisibility({ segments }, { mediaDurationS: 60.5 }).kind).toBe(
+      'all_public'
+    );
+    expect(resolveVisibility({ segments }, { mediaDurationS: 60.6 }).kind).toBe(
+      'partial'
+    );
+  });
+
   // FA-BB-002 (re-audit): with a mix of public + in_camera segments, an
   // UNCOVERED gap between segments is UNKNOWN and must be hidden, not published.
   it('hides an uncovered gap in a mixed-visibility timeline', () => {

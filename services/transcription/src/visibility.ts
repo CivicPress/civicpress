@@ -143,7 +143,8 @@ function isMalformed(s: CaptureSegment | null | undefined): boolean {
  * - Any malformed segment → `hold` (a manifest we cannot fully trust hides
  *   everything), attested or not. With an attestation an unknown label holds
  *   too: nobody can vouch for a part whose label is not understood.
- * - All segments public + full-timeline cover → `all_public`.
+ * - All segments public + full-timeline cover (an undeclared tail of up to
+ *   FULL_COVER_EPSILON_S is tolerated) → `all_public`.
  * - `all_public: true` + segments: undeclared time (gaps, tail) counts as
  *   public; every declared non-`public` segment stays hidden and padded. A
  *   recording whose last declared segment is closed keeps its tail closed.
@@ -247,7 +248,10 @@ export function resolveVisibility(
   // window ride out in the raw all_public copy. The epsilon tolerance is kept
   // only at the trailing edge, where "media a hair longer than the last public
   // segment" is benign clock skew, not hidden content.
+  // And only for an UNDECLARED tail: a declared closed segment, however short,
+  // is hidden with its padding.
   const fullCover =
+    hiddenDeclared.length === 0 &&
     publicEffective.length === 1 &&
     publicEffective[0].start <= 0 &&
     publicEffective[0].end >= mediaDurationS - FULL_COVER_EPSILON_S;
@@ -260,10 +264,11 @@ export function resolveVisibility(
   // previous mixed-visibility branch hid only the declared windows and published
   // the gaps; the all-public branch ignored a media file longer than declared —
   // both fail-OPEN paths the re-audit caught.)
-  const hidden = subtractRanges(
-    [{ start: 0, end: mediaDurationS }],
-    publicEffective
-  );
+  // The declared windows are added because subtractRanges drops tiny ranges.
+  const hidden = mergeRanges([
+    ...subtractRanges([{ start: 0, end: mediaDurationS }], publicEffective),
+    ...hiddenDeclared,
+  ]);
   return partialFrom(publicEffective, hidden, leadPadS, trailPadS, mediaDurationS);
 }
 
