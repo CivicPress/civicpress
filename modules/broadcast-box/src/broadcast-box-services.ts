@@ -25,6 +25,8 @@ import { createDeviceRoomFactory } from './rooms/device-room.js';
 import { createDeviceRoomHandler } from './realtime/device-room-handler.js';
 import { DeviceManager } from './services/device-manager.js';
 import { DeviceAuthService } from './services/device-auth.js';
+import { EnrollmentCleanupService } from './services/enrollment-cleanup.js';
+import { EnrollmentCodeModel } from './models/enrollment-code.js';
 import { DeviceTokenDenylist } from './services/device-token-denylist.js';
 import { DeviceConnectionTracker } from './services/device-connection-tracker.js';
 import { DeviceCommandService } from './services/device-command-service.js';
@@ -694,21 +696,6 @@ export async function registerBroadcastBoxServices(
 
   // Register EnrollmentCleanupService and start it
   try {
-    // Import cleanup service - use dynamic import to handle both src and dist
-    // These imports work at runtime but TypeScript can't resolve them at compile time
-    const cleanupPath = '../services/enrollment-cleanup.js';
-    const codeModelPath = '../models/enrollment-code.js';
-
-    const cleanupModule = (await import(cleanupPath)) as {
-      EnrollmentCleanupService: any;
-    };
-    const codeModelModule = (await import(codeModelPath)) as {
-      EnrollmentCodeModel: any;
-    };
-
-    const { EnrollmentCleanupService } = cleanupModule;
-    const { EnrollmentCodeModel } = codeModelModule;
-
     const enrollmentCodeModel = new EnrollmentCodeModel(db, logger);
     const cleanupService = new EnrollmentCleanupService(
       enrollmentCodeModel,
