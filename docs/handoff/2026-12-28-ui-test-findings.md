@@ -1696,6 +1696,12 @@ The test instance now runs `develop` at `e4e5337a` (`live/test-instance`
 
 ### Please check in the browser
 
+**Address:** open the tunnel from the Mac with
+`ssh -N -g -L 3030:localhost:3030 claude@192.168.64.7`, then browse
+**http://localhost:3030**. The API is behind the same port (`/api`). An iPhone
+on the same Wi-Fi can use `http://<Mac Wi-Fi IP>:3030`. Checked at 19:05 UTC:
+the VM is still at 192.168.64.7, and the app and API answer.
+
 Use a published record you can change, for example "UI TEST".
 
 1. **S11 without a reload:** open a published record that has no draft. Edit one word, then press Save once.
