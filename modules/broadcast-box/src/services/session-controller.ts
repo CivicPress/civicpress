@@ -32,7 +32,7 @@ import type { RoomManager } from '@civicpress/realtime';
 import type { ProtocolHandler } from '../websocket/protocol.js';
 import type { DeviceCommandService } from './device-command-service.js';
 import type { MediaJobQueue } from './media-jobs.js';
-import { hasProtocolFlag } from './recording-status.js';
+import { hasProtocolFlag, MAX_CAPTURE_ALERTS } from './recording-status.js';
 import { sessionTitleForDevice } from './display-settings.js';
 import {
   stuckStoppingKey,
@@ -465,11 +465,37 @@ export const NEVER_STARTED_ON_DEVICE =
   'The recording never started on the device (camera or microphone ' +
   'could not be opened); nothing was recorded.';
 
-/** The device reported `start_failed` for this session (P2 follow-up). */
-function startNeverCaptured(session: BroadcastSession): boolean {
-  return (session.metadata?.captureAlerts ?? []).some(
-    (a) => a?.kind === 'start_failed'
+/**
+ * The device reported `start_failed` for this session and nothing says it
+ * ever captured (P2 follow-up). A start can fail and then succeed (a
+ * `recovered` or `resumed` alert), or fail on a resume after parts were
+ * recorded: the session has then recorded something and must not be failed
+ * as "never started". Proof of capture: a `recovered`/`resumed` alert, an
+ * alert naming a part (only a running capture has one), a resume counted on
+ * the session, or the device holding it after an interruption. The alert
+ * list keeps only the newest MAX_CAPTURE_ALERTS: a full list cannot prove
+ * that nothing came before, so it does not count as "never captured".
+ */
+export function startNeverCaptured(
+  session: Pick<BroadcastSession, 'metadata'>
+): boolean {
+  const meta = session.metadata;
+  const alerts = meta?.captureAlerts ?? [];
+  if (!alerts.some((a) => a?.kind === 'start_failed')) return false;
+  if (alerts.length >= MAX_CAPTURE_ALERTS) return false;
+  const captured = alerts.some(
+    (a) =>
+      a?.kind === 'recovered' ||
+      a?.kind === 'resumed' ||
+      typeof a?.part === 'number'
   );
+  if (captured) return false;
+  // Today's firmware only holds (and resumes) sessions with media on disk,
+  // so a resume or a hold is proof of capture.
+  if ((meta?.resumeCount ?? 0) > 0 || (meta?.resumes?.length ?? 0) > 0) {
+    return false;
+  }
+  return !meta?.interruptedAt;
 }
 
 /**
@@ -3495,7 +3521,8 @@ export class SessionController {
     const alert = [...(session.metadata?.captureAlerts ?? [])]
       .reverse()
       .find((a) => a?.kind === 'start_failed');
-    if (!alert) return false;
+    // A start that failed and then captured after all is not "never started".
+    if (!alert || !startNeverCaptured(session)) return false;
     const failed = await withSessionLock(session.id, async () => {
       const fresh = await this.sessionModel.getById(session.id);
       if (!fresh || fresh.status !== 'recording') return false;
