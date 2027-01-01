@@ -195,9 +195,17 @@ export function createSessionsRouter(
             : msg.includes('not found')
               ? 404
               : 500;
+        // The draft the failed start already made, so a retry goes into it.
+        const draftId = (error as { civicpressSessionId?: unknown } | null)
+          ?.civicpressSessionId;
         res.status(statusCode).json({
           success: false,
-          error: { message: msg || 'Failed to quick-start session' },
+          error: {
+            message: msg || 'Failed to quick-start session',
+            ...(typeof draftId === 'string'
+              ? { civicpressSessionId: draftId }
+              : {}),
+          },
         });
       }
     }

@@ -30,7 +30,10 @@ const logger = { info() {}, warn() {}, error() {}, debug() {} } as any;
 let roleDir: string;
 let server: Server;
 let base: string;
-const controller = { startSession: vi.fn() } as any;
+const controller = {
+  startSession: vi.fn(),
+  quickStartSession: vi.fn(),
+} as any;
 
 beforeAll(async () => {
   roleDir = mkdtempSync(join(tmpdir(), 'bb-route-start-'));
@@ -55,6 +58,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   controller.startSession.mockReset();
+  controller.quickStartSession.mockReset();
 });
 
 const start = (body: unknown) =>
@@ -145,5 +149,41 @@ describe('POST /sessions: the chosen camera or microphone is missing', () => {
 
     const request = controller.startSession.mock.calls[0][0];
     expect(request.metadata.sourceOverride).toEqual({ video: 'usb3_video' });
+  });
+});
+
+describe('POST /sessions/quick-start: a failed start', () => {
+  const quickStart = (body: unknown) =>
+    fetch(`${base}/sessions/quick-start`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+  it('returns the draft it already made, so the retry goes into it', async () => {
+    controller.quickStartSession.mockRejectedValue(
+      Object.assign(new Error('Device did not answer start_session'), {
+        civicpressSessionId: 'rec-9',
+      })
+    );
+    const res = await quickStart({ deviceId: DEVICE });
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({
+      success: false,
+      error: {
+        message: 'Device did not answer start_session',
+        civicpressSessionId: 'rec-9',
+      },
+    });
+  });
+
+  it('says nothing of a draft when none was made (pre-flight refusal)', async () => {
+    controller.quickStartSession.mockRejectedValue(
+      new Error('Device x is not connected')
+    );
+    const res = await quickStart({ deviceId: DEVICE });
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as any;
+    expect(body.error).toEqual({ message: 'Device x is not connected' });
   });
 });
