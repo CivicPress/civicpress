@@ -626,4 +626,385 @@ describe('a closed session over the real wire (real realtime + mounted module)',
       'complete'
     );
   }, 30000);
+
+  // -- A box that numbers its switches and says what it records ---------------
+
+  /** What the box knows; it lives on through a restart or a lost link. */
+  interface BoxState {
+    seq: number;
+    visibility: 'public' | 'in_camera';
+    by: 'civicpress' | 'box' | null;
+    switchedAt: number;
+    recordPrivate: boolean;
+    recording: string;
+    held: boolean;
+    streaming: boolean;
+    /** Commands answered with nothing, as on a dead link. */
+    deaf: boolean;
+    commands: any[];
+  }
+
+  async function boxMeeting() {
+    const { container, device, token } = await mount();
+    const controller: any = container.resolve('broadcastBoxSessionController');
+    const recordId = await seedSessionRecord();
+    const box: BoxState = {
+      seq: 0,
+      visibility: 'public',
+      by: null,
+      switchedAt: Date.now(),
+      recordPrivate: false,
+      recording: 'on',
+      held: false,
+      streaming: false,
+      deaf: false,
+      commands: [],
+    };
+    let sessionId = '';
+    const switchTo = (
+      visibility: BoxState['visibility'],
+      by: 'civicpress' | 'box',
+      at = Date.now(),
+      recordPrivate = false
+    ) => {
+      if (visibility !== box.visibility) {
+        Object.assign(box, {
+          seq: box.seq + 1,
+          by,
+          switchedAt: at,
+          visibility,
+          recordPrivate: visibility === 'in_camera' && recordPrivate,
+        });
+      } else if (!recordPrivate) box.recordPrivate = false;
+      box.recording =
+        visibility === 'public'
+          ? 'starting'
+          : box.recordPrivate
+            ? 'private'
+            : 'off';
+    };
+    const sw = () => ({
+      seq: box.seq,
+      visibility: box.visibility,
+      by: box.by,
+      age_s: Math.max(0, (Date.now() - box.switchedAt) / 1000),
+    });
+    const block = () => ({
+      session_id: sessionId,
+      visibility: box.visibility,
+      recording: box.held ? 'off' : box.recording,
+      record_private: box.recordPrivate,
+      switch: sw(),
+    });
+    const answer = (m: any) => {
+      const p = m.payload ?? {};
+      const resume = m.action === 'start_session' && p.resume === true;
+      if (m.action === 'set_visibility' || resume) {
+        if (
+          p.visibility === 'public' &&
+          box.visibility === 'in_camera' &&
+          box.by === 'box' &&
+          !(p.after_seq >= box.seq)
+        ) {
+          return {
+            success: false,
+            error: 'closed on the box',
+            errorCode: 'ERR_CLOSED_ON_BOX',
+            errorDetails: { switch: sw() },
+          };
+        }
+        switchTo(p.visibility, 'civicpress', Date.now(), p.record_private);
+        if (resume) {
+          box.held = false;
+          box.seq = Math.max(box.seq, p.after_seq ?? 0);
+        }
+      }
+      if (m.action === 'stream.stop') box.streaming = false;
+      return {
+        success: true,
+        result: {
+          status: 'ok',
+          recording: box.recording,
+          record_private: box.recordPrivate,
+          switch_seq: box.seq,
+        },
+      };
+    };
+    const connect = async () => {
+      const dev = connectDevice(device.deviceUuid, token, (m, sock) => {
+        if (m.type === 'control' && m.event === 'connection.ack') {
+          sock.send(
+            JSON.stringify({
+              type: 'event',
+              event: 'device.connected',
+              payload: {
+                capabilities: {
+                  protocol: { resume_capture: 1, closed_recording: 1 },
+                },
+                ...(box.held ? { held_session: block(), state: 'idle' } : {}),
+              },
+            })
+          );
+        }
+        if (m.type !== 'command' || !m.id || box.deaf) return;
+        box.commands.push({ action: m.action, payload: m.payload });
+        sock.send(
+          JSON.stringify({
+            type: 'ack',
+            commandId: m.id,
+            timestamp: new Date().toISOString(),
+            ...answer(m),
+          })
+        );
+      });
+      ws = dev.sock;
+      await dev.waitFor(
+        (m) => m.type === 'control' && m.event === 'connection.ack',
+        5000,
+        'connection.ack'
+      );
+      await settle();
+      return dev;
+    };
+    let dev = await connect();
+    const session = await controller.startSession({
+      deviceId: device.id,
+      civicpressSessionId: recordId,
+    });
+    sessionId = session.id;
+    return {
+      controller,
+      session,
+      box,
+      switchTo,
+      metadata: async () =>
+        (await controller.sessionModel.getById(sessionId)).metadata,
+      sent: (action: string) =>
+        box.commands.filter((c) => c.action === action).map((c) => c.payload),
+      drop: async () => {
+        dev.sock.terminate();
+        await dev.closed;
+        await settle();
+      },
+      reconnect: async () => {
+        dev = await connect();
+      },
+      report: async () => {
+        await new Promise((r) => setTimeout(r, 20));
+        dev.sock.send(
+          JSON.stringify({
+            type: 'status',
+            payload: {
+              timestamp: Date.now() / 1000,
+              ...(box.held
+                ? { held_session: block(), session: { session_id: null } }
+                : { session: { ...block(), state: 'capturing' } }),
+              streaming: { configured: true, streaming: box.streaming },
+            },
+          })
+        );
+        await settle();
+      },
+      /** As if the press had been made `ms` earlier. */
+      pressEarlier: async (ms: number) => {
+        const { metadata } = await controller.sessionModel.getById(sessionId);
+        const back = (iso: string) =>
+          new Date(Date.parse(iso) - ms).toISOString();
+        const [c] = metadata.unconfirmedCloses;
+        await controller.sessionModel.update(sessionId, {
+          metadata: {
+            ...metadata,
+            unconfirmedCloses: [
+              {
+                ...c,
+                at: back(c.at),
+                ...(c.lastPressAt ? { lastPressAt: back(c.lastPressAt) } : {}),
+              },
+            ],
+          },
+        });
+        return back(c.at);
+      },
+    };
+  }
+  const openAlerts = async () =>
+    (
+      await civic
+        .getDatabaseService()
+        .getAdapter()
+        .query(
+          "SELECT dedupe_key, title FROM operator_notifications WHERE status != 'dismissed'"
+        )
+    ).map((r: any) => [r.dedupe_key, r.title]);
+
+  it('the choice: sent with the closing, kept through a restart, gone after a return', async () => {
+    const m = await boxMeeting();
+    const { controller, session, box } = m;
+    await controller.setSessionVisibility(session.id, 'in_camera', 1, {
+      recordPrivate: true,
+    });
+    box.held = true;
+    await m.drop();
+    await m.reconnect();
+    await vi.waitFor(() => expect(box.held).toBe(false), 5000);
+    expect(m.sent('start_session').at(-1)).toMatchObject({
+      resume: true,
+      visibility: 'in_camera',
+      record_private: true,
+      after_seq: 1,
+    });
+    await settle();
+    await controller.setSessionVisibility(session.id, 'public');
+    await controller.setSessionVisibility(session.id, 'in_camera');
+    expect(m.sent('set_visibility')).toEqual([
+      { sessionId: session.id, visibility: 'in_camera', record_private: true },
+      { sessionId: session.id, visibility: 'public', after_seq: 1 },
+      { sessionId: session.id, visibility: 'in_camera', record_private: false },
+    ]);
+    expect(await m.metadata()).toMatchObject({
+      switchSeq: 3,
+      visibility: { current: 'in_camera', recordPrivate: false },
+      recordingState: { reported: 'off', expected: 'off' },
+    });
+  }, 30000);
+
+  it('closed and returned on the box while away, with a restart: resumes public', async () => {
+    const m = await boxMeeting();
+    const { controller, session, box } = m;
+    await m.report();
+    box.deaf = true;
+    await controller
+      .setSessionVisibility(session.id, 'in_camera')
+      .catch(() => {});
+    await m.drop();
+    const pressed = Date.parse(await m.pressEarlier(10 * 60_000));
+    m.switchTo('in_camera', 'box', pressed + 60_000);
+    m.switchTo('public', 'box', pressed + 5 * 60_000);
+    box.held = true;
+    box.deaf = false;
+    await m.reconnect();
+    await vi.waitFor(() => expect(box.held).toBe(false), 5000);
+    await settle();
+    expect(m.sent('start_session').at(-1)).toMatchObject({
+      visibility: 'public',
+      after_seq: 2,
+    });
+    const metadata = await m.metadata();
+    expect(metadata.visibility.current).toBe('public');
+    const until = Date.parse(metadata.unconfirmedCloses[0].until);
+    expect(Math.abs(until - (pressed + 5 * 60_000))).toBeLessThan(2000);
+    expect((await openAlerts()).map(([key]: any) => key).sort()).toEqual([
+      `bb:recording-resumed:${session.id}`,
+      `bb:returned-on-box:${session.id}:2`,
+    ]);
+  }, 30000);
+
+  it('a closing that never arrived: sent again, and asked about when it is old', async () => {
+    const m = await boxMeeting();
+    const { controller, session, box } = m;
+    await m.report();
+    const lose = async () => {
+      box.deaf = true;
+      await controller
+        .setSessionVisibility(session.id, 'in_camera')
+        .catch(() => {});
+      box.deaf = false;
+    };
+    await lose();
+    await m.report();
+    expect(m.sent('set_visibility')).toEqual([
+      { sessionId: session.id, visibility: 'in_camera', record_private: false },
+    ]);
+    expect((await m.metadata()).visibility.current).toBe('in_camera');
+
+    await controller.setSessionVisibility(session.id, 'public');
+    box.recording = 'on';
+    await m.report();
+    await lose();
+    const closings = m.sent('set_visibility').length;
+    const { metadata } = await controller.sessionModel.getById(session.id);
+    const open = metadata.unconfirmedCloses.at(-1);
+    const old = new Date(Date.parse(open.at) - 5 * 60_000).toISOString();
+    await controller.sessionModel.update(session.id, {
+      metadata: { ...metadata, unconfirmedCloses: [{ ...open, at: old }] },
+    });
+    box.streaming = true;
+    await m.report();
+    await m.report();
+    expect(m.sent('stream.stop')).toHaveLength(1);
+    expect(m.sent('set_visibility')).toHaveLength(closings);
+    expect((await openAlerts()).map(([key]: any) => key)).toEqual([
+      `bb:close-never-arrived:${session.id}:${old}`,
+    ]);
+
+    // The return asked for now is not confirmed either.
+    box.deaf = true;
+    await controller.setSessionVisibility(session.id, 'public').catch(() => {});
+    box.deaf = false;
+    await m.report();
+    expect(m.sent('set_visibility')).toHaveLength(closings);
+    expect((await m.metadata()).unconfirmedCloses[0].until).toBeDefined();
+  }, 40000);
+
+  it('a return: red until the box records, one alert, also after a server restart', async () => {
+    const m = await boxMeeting();
+    const { controller, session, box } = m;
+    await controller.setSessionVisibility(session.id, 'in_camera');
+    await controller.setSessionVisibility(session.id, 'public');
+    await m.report();
+    expect((await m.metadata()).recordingState).toMatchObject({
+      reported: 'starting',
+      expected: 'on',
+    });
+    expect(await openAlerts()).toEqual([]);
+    // 25 s later, in a server that has just started.
+    controller.stopBroadcastWatch();
+    const { metadata } = await controller.sessionModel.getById(session.id);
+    const since = new Date(Date.now() - 25_000).toISOString();
+    await controller.sessionModel.update(session.id, {
+      metadata: {
+        ...metadata,
+        recordingState: { ...metadata.recordingState, since },
+      },
+    });
+    controller.startBroadcastWatch();
+    await vi.waitFor(async () =>
+      expect(await openAlerts()).toEqual([
+        [
+          `bb:recording-not-as-asked:${session.id}:${since}`,
+          expect.stringMatching(
+            /^The session is public, but nothing is being recorded/
+          ),
+        ],
+      ])
+    );
+    box.recording = 'on';
+    await m.report();
+    await vi.waitFor(async () => expect(await openAlerts()).toEqual([]));
+    expect((await m.metadata()).recordingState.reported).toBe('on');
+  }, 30000);
+
+  it('closed on the box: the return is refused, and the room stays closed through a resume', async () => {
+    const m = await boxMeeting();
+    const { controller, session, box } = m;
+    await m.report();
+    m.switchTo('in_camera', 'box');
+    await expect(
+      controller.setSessionVisibility(session.id, 'public')
+    ).rejects.toMatchObject({
+      code: 'ERR_CLOSED_ON_BOX',
+      details: { switch: { seq: 1, by: 'box' } },
+    });
+    box.held = true;
+    await m.drop();
+    await m.reconnect();
+    await vi.waitFor(() => expect(box.held).toBe(false), 5000);
+    await settle();
+    await m.report();
+    expect(box.visibility).toBe('in_camera');
+    expect((await m.metadata()).visibility).toMatchObject({
+      current: 'in_camera',
+      recordPrivate: false,
+    });
+  }, 30000);
 });
