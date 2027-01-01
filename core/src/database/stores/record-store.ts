@@ -46,6 +46,29 @@ const MEDIA_FILE_KEYS = [
   'agenda',
 ] as const;
 
+/**
+ * A date in the one text form the `records` date columns hold: SQLite's own
+ * CURRENT_TIMESTAMP form, UTC, `YYYY-MM-DD HH:MM:SS`. Lists sort these
+ * columns as TEXT, so a second form (`2026-12-31T23:18:08.779Z`) sorts above
+ * every same-day row in the other form, whatever the time (Mac check of
+ * 2fb72349). Null for anything that is not a date. A form with a space and no
+ * zone is read as UTC, as SQLite writes it.
+ */
+export function toDbTimestamp(value: unknown): string | null {
+  let ms = NaN;
+  if (value instanceof Date) ms = value.getTime();
+  else if (typeof value === 'string' && value.trim()) {
+    const v = value.trim();
+    ms = Date.parse(
+      /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(v)
+        ? `${v.replace(' ', 'T')}Z`
+        : v
+    );
+  }
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+}
+
 export class RecordStore {
   private adapter: DatabaseAdapter;
   private searchService?: SearchService;
@@ -361,8 +384,8 @@ export class RecordStore {
         recordData.linked_geography_files,
         recordData.path,
         recordData.author,
-        recordData.created_at ?? null,
-        recordData.updated_at ?? null,
+        toDbTimestamp(recordData.created_at),
+        toDbTimestamp(recordData.updated_at),
       ]
     );
 
@@ -660,9 +683,13 @@ export class RecordStore {
       fields.push('linked_geography_files = ?');
       values.push(updates.linked_geography_files);
     }
-    if (updates.created_at !== undefined) {
+    const createdAt =
+      updates.created_at !== undefined
+        ? toDbTimestamp(updates.created_at)
+        : null;
+    if (createdAt !== null) {
       fields.push('created_at = ?');
-      values.push(updates.created_at);
+      values.push(createdAt);
     }
 
     fields.push('updated_at = CURRENT_TIMESTAMP');

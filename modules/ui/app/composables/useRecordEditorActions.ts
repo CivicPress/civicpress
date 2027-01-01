@@ -96,6 +96,12 @@ export interface UseRecordEditorActionsDeps {
    */
   savedStatus?: Ref<string>;
   /**
+   * The version the public reads while the draft is edited (S11). Optional:
+   * kept in step after a save when given. The first Save of a published
+   * record is what makes the draft, and the notice is for that moment.
+   */
+  publishedVersion?: Ref<{ status: string; updatedAt: string | null } | null>;
+  /**
    * A save was refused with 403 INVALID_STATUS_TRANSITION: show the reason
    * and put the Status field back. Optional: without it the refusal is a
    * plain "Save failed".
@@ -234,11 +240,18 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
             // Update hasUnpublishedChanges flag
             deps.hasUnpublishedChanges.value =
               data.hasUnpublishedChanges || false;
+            if (deps.publishedVersion) {
+              deps.publishedVersion.value =
+                data.isDraft && data.publishedVersion
+                  ? data.publishedVersion
+                  : null;
+            }
 
             // Update form with the latest data from the server
             form.type = data.type;
             form.status = data.status; // Legal status (stored in YAML + DB)
-            if (deps.savedStatus && data.status) deps.savedStatus.value = data.status;
+            if (deps.savedStatus && data.status)
+              deps.savedStatus.value = data.status;
             // Preserve workflowState if API returns a valid value, otherwise keep current form value
             // This prevents resetting to 'draft' if the API returns null/undefined
             if (
@@ -465,7 +478,8 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
             if (refreshResponse?.success && refreshResponse?.data) {
               const data = refreshResponse.data;
               form.status = data.status;
-              if (deps.savedStatus && data.status) deps.savedStatus.value = data.status;
+              if (deps.savedStatus && data.status)
+                deps.savedStatus.value = data.status;
               emit('saved', data);
             }
           } catch (err) {
@@ -515,7 +529,8 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
             if (refreshResponse?.success && refreshResponse?.data) {
               const data = refreshResponse.data;
               form.status = data.status;
-              if (deps.savedStatus && data.status) deps.savedStatus.value = data.status;
+              if (deps.savedStatus && data.status)
+                deps.savedStatus.value = data.status;
               emit('saved', data);
             }
           } catch (err) {

@@ -506,6 +506,25 @@ export async function runDraftVersionMigrations(
 }
 
 /**
+ * One text form in the `records` date columns (Mac check of 2fb72349): the
+ * S12 fix wrote passed dates as ISO strings (`2026-12-31T23:18:08.779Z`) next
+ * to SQLite's own `2026-12-31 23:18:09`, and lists sort these columns as TEXT.
+ * Rewrites every ISO-form value into SQLite's form (UTC, whole seconds).
+ * Idempotent and cheap: it touches only rows still in the ISO form.
+ */
+export async function normalizeRecordDateForms(
+  exec: DDLExecutor
+): Promise<void> {
+  for (const column of ['created_at', 'updated_at']) {
+    await exec.execute(
+      `UPDATE records SET ${column} = strftime('%Y-%m-%d %H:%M:%S', ${column})
+       WHERE ${column} LIKE '____-__-__T%'
+         AND strftime('%Y-%m-%d %H:%M:%S', ${column}) IS NOT NULL`
+    );
+  }
+}
+
+/**
  * Ledger ids of every migration that adds a COLUMN — as opposed to the data
  * backfill and the index, which have no schema state to re-derive and so
  * legitimately report `applied` on a database that has only just been created.

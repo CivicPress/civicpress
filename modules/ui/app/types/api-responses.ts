@@ -54,6 +54,8 @@ export interface RecordResponse {
   commit_signature?: string;
   isDraft?: boolean;
   hasUnpublishedChanges?: boolean;
+  /** On a draft: the version the public reads (S11), null if never published. */
+  publishedVersion?: { status: string; updatedAt: string | null } | null;
   /** Extra fields not modelled here (tags, description, etc.) — kept loose. */
   [key: string]: unknown;
 }

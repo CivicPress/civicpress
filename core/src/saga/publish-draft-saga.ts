@@ -7,6 +7,7 @@
 import { Saga, SagaContext, SagaStep } from './types.js';
 import { BaseSagaStep } from './saga-step.js';
 import { DatabaseService } from '../database/database-service.js';
+import { toDbTimestamp } from '../database/stores/record-store.js';
 import { RecordManager, RecordData } from '../records/record-manager.js';
 import { GitEngine } from '../git/git-engine.js';
 import { HookSystem } from '../hooks/hook-system.js';
@@ -190,7 +191,10 @@ class MoveToRecordsStep extends BaseSagaStep<PublishDraftContext, RecordData> {
         status: updatedRecord.status,
         workflow_state: null, // Clear editorial state
         updated_at: updatedRecord.updated_at,
-        ...(createdAt !== existingRecord.created_at && {
+        // Compared as times: the row holds the database's text form, so a
+        // text comparison rewrote the date of every older record (Mac check).
+        ...(toDbTimestamp(createdAt) !==
+          toDbTimestamp(existingRecord.created_at) && {
           created_at: createdAt,
         }),
         geography: updatedRecord.geography

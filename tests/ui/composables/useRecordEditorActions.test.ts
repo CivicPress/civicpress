@@ -70,7 +70,10 @@ describe('useRecordEditorActions', () => {
 
   it('handleSaveDraft creates a new record, adopts its id, and navigates to edit', async () => {
     civicApiMock.mockResolvedValue({ success: true, data: { id: 'new-1' } });
-    const { deps, form, isDraft } = makeDeps({ title: 'A Bylaw', type: 'bylaw' });
+    const { deps, form, isDraft } = makeDeps({
+      title: 'A Bylaw',
+      type: 'bylaw',
+    });
     const { handleSaveDraft } = useRecordEditorActions(deps as any);
 
     await handleSaveDraft();
@@ -91,7 +94,10 @@ describe('useRecordEditorActions', () => {
     // PUT then a ?edit=true refresh GET; both resolve.
     civicApiMock.mockImplementation((url: string) =>
       url.includes('?edit=true')
-        ? Promise.resolve({ success: true, data: { author: 'me', updated_at: 't' } })
+        ? Promise.resolve({
+            success: true,
+            data: { author: 'me', updated_at: 't' },
+          })
         : Promise.resolve({ success: true })
     );
     const { deps } = makeDeps(
@@ -106,6 +112,54 @@ describe('useRecordEditorActions', () => {
       '/api/v1/records/r1/draft',
       expect.objectContaining({ method: 'PUT' })
     );
+  });
+
+  it('S11: the first Save of a published record sets the version the public reads (the notice needs no reload)', async () => {
+    const published = {
+      status: 'published',
+      updatedAt: '2026-12-30T21:33:33.000Z',
+    };
+    civicApiMock.mockImplementation((url: string) =>
+      url.includes('?edit=true')
+        ? Promise.resolve({
+            success: true,
+            data: { isDraft: true, publishedVersion: published },
+          })
+        : Promise.resolve({ success: true })
+    );
+    const { deps, isDraft } = makeDeps(
+      { id: 'r1', title: 'Edited', type: 'bylaw', status: 'published' },
+      { isEditing: true }
+    );
+    const publishedVersion = ref<any>(null);
+    const { handleSaveDraft } = useRecordEditorActions({
+      ...deps,
+      publishedVersion,
+    } as any);
+
+    await handleSaveDraft();
+
+    expect(isDraft.value).toBe(true);
+    expect(publishedVersion.value).toEqual(published);
+  });
+
+  it('S11: a Save that leaves no draft clears the version', async () => {
+    civicApiMock.mockImplementation((url: string) =>
+      url.includes('?edit=true')
+        ? Promise.resolve({ success: true, data: { isDraft: false } })
+        : Promise.resolve({ success: true })
+    );
+    const { deps } = makeDeps(
+      { id: 'r1', title: 'Edited', type: 'bylaw' },
+      { isEditing: true }
+    );
+    const publishedVersion = ref<any>({ status: 'published', updatedAt: null });
+    const { handleSaveDraft } = useRecordEditorActions({
+      ...deps,
+      publishedVersion,
+    } as any);
+    await handleSaveDraft();
+    expect(publishedVersion.value).toBeNull();
   });
 
   it('handlePublish publishes, clears draft state, stops autosave, and navigates to view', async () => {
@@ -197,10 +251,11 @@ describe('useRecordEditorActions: unpublish/archive move the saved status', () =
   });
 
   it('handleArchive sets savedStatus to the stored status', async () => {
-    civicApiMock.mockImplementation((url: string, opts?: { method?: string }) =>
-      opts?.method === 'PUT'
-        ? Promise.resolve({ success: true })
-        : Promise.resolve({ success: true, data: { status: 'archived' } })
+    civicApiMock.mockImplementation(
+      (url: string, opts?: { method?: string }) =>
+        opts?.method === 'PUT'
+          ? Promise.resolve({ success: true })
+          : Promise.resolve({ success: true, data: { status: 'archived' } })
     );
     const { deps } = makeDeps(
       { id: 'r1', type: 'bylaw', status: 'published' },
