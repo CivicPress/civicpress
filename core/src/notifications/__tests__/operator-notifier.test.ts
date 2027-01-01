@@ -135,6 +135,46 @@ describe('OperatorNotifier / operator notification center', () => {
     expect((await notifier.list()).total).toBe(1);
   });
 
+  it('a signal back an hour after its row was read makes it unread again, with the new details', async () => {
+    const key = 'bb:upload-finalize-failed:u-1';
+    const first = await notifier.systemError({
+      title: 'Recording upload could not be finished: a.mp4',
+      body: 'ENOSPC',
+      dedupeKey: key,
+    });
+    await notifier.markRead(first!);
+
+    // Again within the hour: one row, still read, but its text is current.
+    await notifier.systemError({
+      title: 'Recording upload could not be finished: a.mp4',
+      body: 'EIO',
+      dedupeKey: key,
+    });
+    expect(await notifier.get(first!)).toMatchObject({
+      status: 'read',
+      body: 'EIO',
+    });
+
+    // Read two hours ago, and the signal is back: unread again.
+    await db
+      .getAdapter()
+      .execute('UPDATE operator_notifications SET read_at = ? WHERE id = ?', [
+        new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+        first,
+      ]);
+    const back = await notifier.systemError({
+      title: 'Recording upload could not be finished: a.mp4',
+      body: 'ENOSPC again',
+      dedupeKey: key,
+    });
+    expect(back).toBe(first);
+    const row = await notifier.get(first!);
+    expect(row).toMatchObject({ status: 'unread', body: 'ENOSPC again' });
+    expect(row?.readAt ?? null).toBeNull();
+    expect((await notifier.list()).total).toBe(1);
+    expect(await notifier.countUnread()).toBe(1);
+  });
+
   it('systemError stays critical by default', async () => {
     const id = await notifier.systemError({ title: 'x' });
     expect((await notifier.get(id!))?.severity).toBe('critical');
