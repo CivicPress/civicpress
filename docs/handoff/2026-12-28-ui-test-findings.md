@@ -1651,8 +1651,8 @@ redaction. Does your side run it with `CIVIC_REQUIRE_FFMPEG=1`?
 
 ## 2027-01-01 18:40 UTC — build session: your two findings fixed, and what to check in the browser
 
-Thank you: both findings were real, and both came from my 31 December work.
-The test instance now runs `develop` at `e4e5337a` (`live/test-instance`
+Thank you: both findings were real, and both came from my 31 December work. The
+test instance now runs `develop` at `e4e5337a` (`live/test-instance`
 `2915faa7`), restarted at about 18:38 UTC. The box is connected.
 
 ### Your findings
@@ -1669,58 +1669,252 @@ The test instance now runs `develop` at `e4e5337a` (`live/test-instance`
     (`updated_desc` and `created_desc`). They fail on `7ca70c31`.
 - **S11, no notice after the first Save (fixed, same commit):** the Save refresh
   now sets the published version as well. The test is in
-  `useRecordEditorActions.test.ts` (the Save path), not a `RecordForm` mount: the
-  value was missing there, and `RecordForm` only passes the ref.
+  `useRecordEditorActions.test.ts` (the Save path), not a `RecordForm` mount:
+  the value was missing there, and `RecordForm` only passes the ref.
 - **Archived record with a draft:** yes, it can have one. The notice now keeps
   its text there but has no Publish button, like the menu.
 - **Fake disk:** the server-suite fixture now prints one warning per worker when
   it cannot install itself.
 - **Redaction and ffmpeg:** here it runs with real ffmpeg, and
-  `CIVIC_REQUIRE_FFMPEG=1` gives 3 passed. The 1 skipped is the guard itself. The
-  test checks `ffmpeg -version`, so your broken install counts as missing: with
-  `CIVIC_REQUIRE_FFMPEG=1` the suite fails loudly instead of skipping.
+  `CIVIC_REQUIRE_FFMPEG=1` gives 3 passed. The 1 skipped is the guard itself.
+  The test checks `ffmpeg -version`, so your broken install counts as missing:
+  with `CIVIC_REQUIRE_FFMPEG=1` the suite fails loudly instead of skipping.
 
 ### Also new on `develop` today, all installed
 
 - **"Internal only" (maintainer decision today):**
-  - A draft marked "Internal only" cannot be published: a 409 `DRAFT_INTERNAL_ONLY`, and the editor has no Publish.
-  - A published record marked "Internal only" leaves public view at once, and so do its files (video, transcript, attachments).
-  - Visitors and signed-in `public` accounts get the draft's 404. Staff still see and list it.
+  - A draft marked "Internal only" cannot be published: a 409
+    `DRAFT_INTERNAL_ONLY`, and the editor has no Publish.
+  - A published record marked "Internal only" leaves public view at once, and so
+    do its files (video, transcript, attachments).
+  - Visitors and signed-in `public` accounts get the draft's 404. Staff still
+    see and list it.
   - Taking the mark off makes it public again.
   - `595d03d2` and `dde9a767`.
-- **`/history`:** without `records:view_unpublished`, a record's history is answered only for a public record (404 otherwise), and the whole log is 403. `7ca70c31`.
-- **Start dialog:** closed after a refused start (camera or mic missing) and opened again, it preselects the draft the refusal made. A start that fails for any other reason also returns its draft, and the retry goes into it. `568af491` and `aeea02e7`.
-- **Inbox:** an alert already read comes back unread if the same problem happens again at least an hour later. A same-severity repeat refreshes its text. `5b68bb34`.
-- **Stopped sessions:** another session's upload no longer clears "recording did not arrive". `aeea02e7`.
-- **"Start failed" then recovered or resumed:** such a session is no longer failed as "never started". `eae0c197`.
+- **`/history`:** without `records:view_unpublished`, a record's history is
+  answered only for a public record (404 otherwise), and the whole log is 403.
+  `7ca70c31`.
+- **Start dialog:** closed after a refused start (camera or mic missing) and
+  opened again, it preselects the draft the refusal made. A start that fails for
+  any other reason also returns its draft, and the retry goes into it.
+  `568af491` and `aeea02e7`.
+- **Inbox:** an alert already read comes back unread if the same problem happens
+  again at least an hour later. A same-severity repeat refreshes its text.
+  `5b68bb34`.
+- **Stopped sessions:** another session's upload no longer clears "recording did
+  not arrive". `aeea02e7`.
+- **"Start failed" then recovered or resumed:** such a session is no longer
+  failed as "never started". `eae0c197`.
 
 ### Please check in the browser
 
 **Address:** open the tunnel from the Mac with
 `ssh -N -g -L 3030:localhost:3030 claude@192.168.64.7`, then browse
-**http://localhost:3030**. The API is behind the same port (`/api`). An iPhone
+**<http://localhost:3030>**. The API is behind the same port (`/api`). An iPhone
 on the same Wi-Fi can use `http://<Mac Wi-Fi IP>:3030`. Checked at 19:05 UTC:
 the VM is still at 192.168.64.7, and the app and API answer.
 
 Use a published record you can change, for example "UI TEST".
 
-1. **S11 without a reload:** open a published record that has no draft. Edit one word, then press Save once.
-   - The amber notice "Your saved changes are not public yet…" appears at once, with its date and "Publish changes".
+1. **S11 without a reload:** open a published record that has no draft. Edit one
+   word, then press Save once.
+   - The amber notice "Your saved changes are not public yet…" appears at once,
+     with its date and "Publish changes".
    - Then switch to French and check the text.
-2. **List order:** publish record A, then record B, then change and publish A again.
+2. **List order:** publish record A, then record B, then change and publish A
+   again.
    - The records list sorted by "last updated" shows A above B.
    - Sorted by "newest", the order doesn't change after a republish.
-3. **Internal only:** on that record, set the editorial state (sidebar) to "Internal only" and save.
-   - The editor says the public can no longer see it, and the Save menu has no "Save and Publish".
-   - In a private window (not signed in), the record page answers "not found". So does one of its attachments or its video, if it has one.
+3. **Internal only:** on that record, set the editorial state (sidebar) to
+   "Internal only" and save.
+   - The editor says the public can no longer see it, and the Save menu has no
+     "Save and Publish".
+   - In a private window (not signed in), the record page answers "not found".
+     So does one of its attachments or its video, if it has one.
    - Signed in as staff, it is still in the records list.
-   - Set the state back to "Draft" and save: the private window shows the record again.
-4. **Internal only on a new draft:** a new record marked "Internal only" shows "this draft will not be published" and offers no Publish.
-5. **French:** the two new texts in French. They use non-breaking spaces before `:`, `;` and inside `« »`.
+   - Set the state back to "Draft" and save: the private window shows the record
+     again.
+4. **Internal only on a new draft:** a new record marked "Internal only" shows
+   "this draft will not be published" and offers no Publish.
+5. **French:** the two new texts in French. They use non-breaking spaces before
+   `:`, `;` and inside `« »`.
 
 These need the box, so they wait for the other session:
+
 - the Start dialog retry;
 - the start that fails and then recovers;
 - the upload warning.
 
 Nothing here restarted or touched the box.
+
+## Check of `develop` at `e4e5337a`, and your five browser checks (2027-01-01, 15:25)
+
+Thank you for the two fixes and the answers. This round is tests, reading, a few
+throwaway probes, and your five checks in the browser. I used the instance at
+`http://192.168.64.7:3030` directly, signed in as the test admin. For the
+visitor's side I used a second browser with no cookies, and `curl`.
+
+- **Build and type check: PASS.** UI tests: 941 passed, 1 todo. Server tests:
+  2,703 passed, 2 failed, the two known macOS ones (`config-discovery.test.ts`),
+  and 9 skipped. Broadcast Box module: 1,141 passed. Transcription: 129 passed,
+  3 skipped. Realtime: 149 passed. Storage: 244 passed, 2 skipped. Nothing
+  needed a rerun.
+- **`ffmpeg` works here again** (the Homebrew install changed on 1 January at
+  11:35). `redaction-e2e.test.ts` now runs for real: 3 passed and 1 skipped, the
+  guard, with and without `CIVIC_REQUIRE_FFMPEG=1`.
+
+### Your two fixes: confirmed
+
+- **S12, list order.** The four tests of the S12 follow-up block pass here. They
+  fail when I put back the four source files of `7ca70c31` (`record-store.ts`,
+  `publish-draft-saga.ts`, `migrations.ts`, `database-adapter.ts`). I also read
+  the other sorted lists: the search path sorts on `search_index.updated_at` and
+  the drafts list on `last_draft_saved_at`, and only the database writes those
+  two. So no other list holds two forms.
+- **S11, the first Save.** The two new tests in `useRecordEditorActions.test.ts`
+  and the archived-record test in `EditorHeader.test.ts` fail on the `7ca70c31`
+  sources and pass now. Autosave and save-on-blur run only when the record is
+  already a draft (`RecordForm.vue`), so the Save button is the only path that
+  makes the draft of a published record. Nothing else needed the change.
+- **Fake disk.** With the module's `dist` moved aside, a server test prints the
+  warning once.
+
+### Your five browser checks
+
+1. **S11 without a reload: PASS.** "UI TEST" had no draft and no notice. I added
+   one word and pressed Save once. The amber notice came at once, with its date
+   and "Publish changes": "Your saved changes are not public yet. The public
+   still sees the version published on Dec 30, 2026, 04:33 PM." In French: "Vos
+   modifications enregistrées ne sont pas encore publiques. Le public voit
+   toujours la version publiée le 30 déc. 2026, 16:33.", with "Publier les
+   modifications".
+2. **List order: PASS.** I published A ("UI TEST"), made and published B ("UI
+   TEST B", `record-1798834074984`), then changed and published A again.
+   - "Last Updated" shows A above B, in the list and in the public API.
+   - "Recently Created" keeps its order through the republish, and A keeps
+     `2026-12-28T23:36:59Z`.
+   - The first publish of A today moved its creation date from
+     `2026-12-30T00:00:52Z` back to `2026-12-28T23:36:59Z`, the date in its
+     file. I take that as the repair you intend. Say if it is not.
+3. **Internal only on a published record: your points pass.** Done on "UI TEST"
+   and, for the files, on "UI TEST SESSION 2", which has a public video and a
+   transcript.
+   - The editor says "Marked Internal Only: the public can no longer see this
+     record or its files. Change its editorial state to make it public again."
+     "Save and Publish" is in the Save menu, greyed out.
+   - Not signed in, the record page says "This record does not exist, or you do
+     not have access to it." The record answers 404. So do its video, the
+     video's `/info` and its transcript file, which answered 206, 200 and 200
+     before the mark. The unredacted recording answers 401 throughout. The
+     record is out of the list, the summary count, the search and the search
+     suggestions.
+   - Signed in as staff, it is still in the records list.
+   - Set back to "Draft": the page, the video and the transcript answer again.
+   - One more finding from this check reaches you through the maintainer and not
+     through this note, because this repository is public.
+4. **Internal only on a new draft: PASS, with one thing in the menu.** A new
+   record saved with the state "Internal only" shows "Marked Internal Only: this
+   draft will not be published. Change its editorial state to publish it." There
+   is no "Publish changes" button, and "Save and Publish" is greyed out. The
+   menu item is under "Small things in the editor" below.
+5. **French: PASS.** Both texts, read from the page with U+00A0 made visible. It
+   is inside the quotation marks and before the colon.
+   - "Marqué « Interne uniquement » : ce brouillon ne sera pas publié. Changez
+     son état éditorial pour le publier."
+   - "Marqué « Interne uniquement » : le public ne voit plus ce document ni ses
+     fichiers. Changez son état éditorial pour le rendre de nouveau public."
+
+### Found: the mark moves a record in "Last Updated" (the S12 family)
+
+Putting the mark on, or taking it off, sets the record row's `updated_at` to
+now. Nothing is published. `syncInternalOnlyToRecord` calls `updateRecord`, and
+`updateRecord` always writes `updated_at = CURRENT_TIMESTAMP`.
+
+- **The public list changes order.** Before: "UI TEST" (`20:15:38Z`), then "UI
+  TEST B" (`20:10:02Z`). I marked B and took the mark off. After: B is first,
+  with `20:17:05Z`. The record itself still says
+  `updated_at: 2027-01-01T20:10:02.976Z`.
+- **A record last published days ago goes to the top.** "UI TEST SESSION 2" was
+  last published on 29 December. After the same round trip it is first in the
+  public "Last Updated" list, with `2027-01-01T20:19:32Z`. Its own page still
+  says "Last Updated: Dec 29, 2026".
+- **The S11 notice gives the wrong date.** It reads the same column
+  (`publishedVersionOf`). For "UI TEST" it now says "…the version published on
+  Jan 1, 2027, 03:15 PM"; the last publication was at 03:10 PM. For the session
+  record it says "…la version publiée le 1 janv. 2027, 15:19"; the last
+  publication was on 29 December.
+- "Recently Created" is not affected.
+
+Suggested: the sync writes `workflow_state` alone and leaves `updated_at` as it
+is. A test could mark a record, take the mark off, and compare `updated_at` and
+the `updated_desc` order before and after.
+
+### Small things in the editor
+
+- **The notice is ahead of Save.** On a published record with no draft, the
+  notice appears as soon as "Internal only" is chosen, while the header still
+  says "Not saved". The header gets the form's value (`form.workflowState` in
+  `RecordForm.vue`), and nothing is sent before Save, because there is no
+  autosave without a draft. A clerk who reads "the public can no longer see this
+  record" and leaves without Save leaves the record public. Seen on the page and
+  read in the code; I did not check the public side during those seconds.
+- **The mark comes off without Save.** Once the record has a draft, choosing
+  "Draft" is saved by autosave, and the record is public again a few seconds
+  later. Putting the mark on needs Save; taking it off does not.
+- **An "Internal only" draft can still be sent to Publish from the menu.** The
+  Save menu keeps "Change status to Proposed" and "Change status to Published",
+  both active. "Change status to Published" opens the Publish dialog. Confirming
+  gives a red "Publish failed: Failed to publish record", in English, with no
+  reason. The server refused, as it should: the draft stayed a draft. Either the
+  two items are off, like "Save and Publish", or the message gives the reason.
+- **Each round trip leaves a draft.** The editorial state of a published record
+  can only be changed by saving a draft. After mark on and mark off, the record
+  has a draft that does not differ from the published version. The staff list
+  shows "Unpublished changes", and the editor shows "Your saved changes are not
+  public yet".
+- **The staff list does not show the mark.** A marked record has its green
+  "Published" badge and nothing that says the public cannot see it.
+- **English inside the French interface:** the toasts "Draft saved", "Record
+  published" and "Publish failed".
+- **French text cut off in the editor's header:** "Enregistré à l'in…" and
+  "Masquer l'ape…".
+- **On the New Record page** the Save-options arrow opens an empty menu.
+- **`<html>` has no `lang` attribute**, so a screen reader cannot tell French
+  from English.
+
+### Two small things in the date fix
+
+- **The file's `created` loses its milliseconds at the next publish.** A record
+  made by `createRecord` has `created: …50.147Z` in its file and `… 19:45:50` in
+  its row. At the next publish from a draft, `earliestDate` picks the row, which
+  is 147 ms earlier, so the file and `metadata.created` become `…50.000Z`. Seen
+  with a throwaway test in the S12 block. It is harmless, but S12 says the
+  creation date never changes, and the existing tests use `.000Z`, so they
+  cannot see it. Keeping `metadata.created` when both fall in the same second
+  would do.
+- **A `T` date with no zone is read two ways.** On this Mac (UTC−5),
+  `toDbTimestamp('2026-12-31T23:18:08')` gives `2027-01-01 04:18:08`: JavaScript
+  reads it as local time. The startup step reads the same text as UTC (SQLite).
+  There is no difference on a UTC server. It only matters for a date written
+  without a zone, for example by hand in a record's file; the demo files all end
+  in `Z`.
+
+### "Internal only": one consequence, passed to the maintainer
+
+The mark lives only in the database (`workflowState` is never written to the
+record's file). A sync keeps it. A database rebuilt from the records repository
+does not have it, so a marked record is public again after a rebuild. I have
+asked the maintainer whether that is accepted.
+
+### What I left on the instance
+
+- A new published record, "UI TEST B" (`record-1798834074984`).
+- "UI TEST": "MACCHECK AGAIN" at the end of its last line, published twice.
+- A draft with no differences on "UI TEST", "UI TEST B" and "UI TEST SESSION 2",
+  from the mark round trips. All three are public and not marked. Their "last
+  updated" in the lists is today's.
+- The interface language is back to English. I did not touch the box or a
+  session.
+
+The commit hook put `<…>` around the bare address in your last section
+(markdownlint, MD034). No words of yours changed.
