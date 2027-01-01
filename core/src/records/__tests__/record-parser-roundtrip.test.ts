@@ -66,7 +66,11 @@ describe('RecordParser round-trip idempotency', () => {
       // `device` is required by the session schema extension when the
       // broadcast-box module is discoverable (root test config); include it so
       // the round-trip parse validates in both module-loaded and bare contexts.
-      capture: { device: 'device-uuid', av_file: 'x', redaction_status: 'pending' },
+      capture: {
+        device: 'device-uuid',
+        av_file: 'x',
+        redaction_status: 'pending',
+      },
     });
 
     const md1 = RecordParser.serializeToMarkdown(record);
@@ -124,5 +128,36 @@ describe('RecordParser round-trip idempotency', () => {
     expect(
       (record.metadata as Record<string, unknown>)?.metadata
     ).toBeUndefined();
+  });
+});
+
+describe('"Internal only" in the file (2027-01-01)', () => {
+  const withState = (workflowState: string | null) =>
+    ({ ...baseRecord({}), status: 'published', workflowState }) as RecordData;
+
+  it('is written as `internal_only: true` and read back as the editorial state', () => {
+    const md = RecordParser.serializeToMarkdown(withState('internal_only'));
+    expect(md).toMatch(/^internal_only: true$/m);
+    const parsed = RecordParser.parseFromMarkdown(md);
+    expect(parsed.workflowState).toBe('internal_only');
+    expect(parsed.metadata).not.toHaveProperty('internal_only');
+    expect(RecordParser.serializeToMarkdown(parsed)).toBe(md);
+  });
+
+  it('no other editorial state reaches the file', () => {
+    for (const state of ['draft', 'ready_for_publication', null]) {
+      const md = RecordParser.serializeToMarkdown(withState(state));
+      expect(md, String(state)).not.toContain('internal_only');
+      expect(md, String(state)).not.toContain('workflow');
+      expect(RecordParser.parseFromMarkdown(md).workflowState).toBeUndefined();
+    }
+  });
+
+  it('`internal_only: false` or any non-true value marks nothing', () => {
+    const md = RecordParser.serializeToMarkdown(withState(null)).replace(
+      /^status: published$/m,
+      'status: published\ninternal_only: false'
+    );
+    expect(RecordParser.parseFromMarkdown(md).workflowState).toBeUndefined();
   });
 });

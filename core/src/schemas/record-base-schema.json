@@ -25,6 +25,10 @@
       "type": "string",
       "description": "Current status - dynamically loaded from config (draft, pending_review, under_review, approved, published, rejected, archived, expired)"
     },
+    "internal_only": {
+      "type": "boolean",
+      "description": "Present (true) only on a record marked Internal only: hidden from the public, files included. Written by CivicPress; a rebuild from files restores the mark"
+    },
     "author": {
       "type": "string",
       "minLength": 1,

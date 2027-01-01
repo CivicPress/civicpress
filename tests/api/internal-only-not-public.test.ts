@@ -6,6 +6,8 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import request from 'supertest';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   createAPITestContext,
   cleanupAPITestContext,
@@ -125,6 +127,63 @@ describe('"Internal only" is not public', () => {
     await saveDraftState(id, 'draft');
     expect((await get('guest', `/api/v1/records/${id}`)).status).toBe(200);
     expect(await listedIds('guest')).toContain(id);
+  });
+
+  // The mark lives in the database, where the public gate reads it, AND in
+  // the published file as `internal_only: true`: a database rebuilt from the
+  // files must not put a hidden record back in public view.
+  const recordFile = async (id: string) => {
+    const row = await context.civic.getDatabaseService().getRecord(id);
+    return join(context.civic.getDataDir(), row.path);
+  };
+  const rebuildFromFiles = () =>
+    context.civic.getIndexingService().generateIndexes({
+      syncDatabase: true,
+      conflictResolution: 'file-wins',
+    });
+
+  it('the published file carries the mark, and loses it when the mark comes off', async () => {
+    const id = await publishedPolicy('Staff rota');
+    const file = await recordFile(id);
+    expect(readFileSync(file, 'utf8')).not.toContain('internal_only');
+
+    await saveDraftState(id, 'internal_only');
+    expect(readFileSync(file, 'utf8')).toMatch(/^internal_only: true$/m);
+
+    await saveDraftState(id, 'draft');
+    expect(readFileSync(file, 'utf8')).not.toContain('internal_only');
+    expect((await get('guest', `/api/v1/records/${id}`)).status).toBe(200);
+  });
+
+  it('a database rebuilt from the files keeps the record hidden', async () => {
+    const id = await publishedPolicy('Staff rota');
+    await saveDraftState(id, 'internal_only');
+    const db = context.civic.getDatabaseService();
+    await db.deleteRecord(id);
+    expect(await db.getRecord(id)).toBeFalsy();
+
+    await rebuildFromFiles();
+
+    expect((await db.getRecord(id))?.workflow_state).toBe('internal_only');
+    expect((await get('guest', `/api/v1/records/${id}`)).status).toBe(404);
+    expect((await get('publicRole', `/api/v1/records/${id}`)).status).toBe(404);
+    expect(await listedIds('guest')).not.toContain(id);
+    expect((await get('clerk', `/api/v1/records/${id}`)).status).toBe(200);
+  });
+
+  it('a file without the line (older than the mark) never un-hides a record', async () => {
+    const id = await publishedPolicy('Staff rota');
+    await saveDraftState(id, 'internal_only');
+    const file = await recordFile(id);
+    writeFileSync(
+      file,
+      readFileSync(file, 'utf8').replace(/^internal_only: true\n/m, '')
+    );
+    expect(readFileSync(file, 'utf8')).not.toContain('internal_only');
+
+    await rebuildFromFiles();
+
+    expect((await get('guest', `/api/v1/records/${id}`)).status).toBe(404);
   });
 
   it('PUT /records/:id with workflowState internal_only hides it too', async () => {

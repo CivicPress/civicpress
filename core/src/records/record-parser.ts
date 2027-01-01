@@ -12,6 +12,9 @@
  */
 
 import { parseFrontmatter } from '../utils/frontmatter.js';
+
+/** The editorial state a record file carries (as `internal_only: true`). */
+export const INTERNAL_ONLY_STATE = 'internal_only';
 import { stringify } from 'yaml';
 import { RecordData } from './record-manager.js';
 import { Logger } from '../utils/logger.js';
@@ -31,6 +34,10 @@ interface FrontmatterData {
   title: string;
   type: string;
   status: string;
+  // Present (true) only on a record marked "Internal only": the one piece of
+  // editorial state the file carries, so a rebuild from files keeps the
+  // record out of public view (the public gate reads it from the database).
+  internal_only?: boolean;
 
   // Authorship (Required)
   author: string;
@@ -198,6 +205,9 @@ export class RecordParser {
         title: normalized.title,
         type: normalized.type,
         status: normalized.status,
+        ...(normalized.internal_only === true
+          ? { workflowState: INTERNAL_ONLY_STATE }
+          : {}),
         content: markdownContent?.trim() || '',
 
         // Authorship - convert frontmatter format to internal format
@@ -270,6 +280,7 @@ export class RecordParser {
                   'title',
                   'type',
                   'status',
+                  'internal_only',
                   'author',
                   'authors',
                   'created',
@@ -353,7 +364,11 @@ ${record.content || ''}`;
       title: record.title,
       type: record.type,
       status: record.status, // Legal status - included in YAML
-      // Note: workflowState is DB-only and never included in YAML frontmatter
+      // workflowState stays out of YAML except "Internal only", written as
+      // `internal_only: true` so a rebuild from files keeps it hidden.
+      ...(record.workflowState === INTERNAL_ONLY_STATE
+        ? { internal_only: true }
+        : {}),
 
       // Authorship (Required)
       author: record.author,
@@ -662,7 +677,7 @@ ${record.content || ''}`;
     const sections: Array<{ header: string; fields: string[] }> = [
       {
         header: 'CORE IDENTIFICATION (Required)',
-        fields: ['id', 'title', 'type', 'status'],
+        fields: ['id', 'title', 'type', 'status', 'internal_only'],
       },
       {
         header: 'AUTHORSHIP & ATTRIBUTION (Required)',

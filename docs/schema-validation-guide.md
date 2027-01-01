@@ -529,6 +529,14 @@ The schema includes the following new optional fields:
   - `commit_signature` (string) - Cryptographic signature reference, populated
     during export/archive operations
 
+- **Visibility** (top-level, 2027-01-01):
+  - `internal_only` (boolean) - present (`true`) only on a record marked
+    "Internal only", which hides it and its files from the public. CivicPress
+    writes and removes it when the mark is set or taken off in the editor; a
+    database rebuilt from the files restores the mark. A file without the line
+    never takes the mark off an existing record. The rest of the editorial state
+    (`workflowState`) stays out of the file.
+
 - **Extensions Object** (inside `metadata`):
   - `metadata.extensions` (object) - Reserved for future optional fields and
     experimental extensions

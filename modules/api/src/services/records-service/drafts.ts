@@ -240,7 +240,8 @@ export class RecordsDrafts {
       });
       await this.syncInternalOnlyToRecord(
         finalRecordId,
-        data.workflowState || 'draft'
+        data.workflowState || 'draft',
+        user
       );
     } catch (error: unknown) {
       // A versioned first save lost a create race: another save made the row
@@ -480,7 +481,7 @@ export class RecordsDrafts {
     if (!updatedDraft) {
       throw new Error(`Draft not found after update: ${id}`);
     }
-    await this.syncInternalOnlyToRecord(id, updatedDraft.workflow_state);
+    await this.syncInternalOnlyToRecord(id, updatedDraft.workflow_state, user);
 
     // Determine workflowState value with priority:
     // 1. Explicitly provided value (highest priority)
@@ -746,18 +747,29 @@ export class RecordsDrafts {
    * editorial state belongs to the draft, so saving the draft with that state
    * marks the published row too, and saving it with another state takes the
    * mark off. The public read gate reads the row (visibility.ts).
+   *
+   * Through the record update, not a bare row write: it also rewrites the
+   * published file (`internal_only: true`, or the line removed) and commits
+   * it, so a rebuild from files keeps the record hidden and the history
+   * shows who changed its visibility.
    */
   private async syncInternalOnlyToRecord(
     id: string,
-    draftWorkflowState: string | null | undefined
+    draftWorkflowState: string | null | undefined,
+    user: AuthUser
   ): Promise<void> {
     const record = await this.deps.db.getRecord(id);
     if (!record) return;
     const marked = record.workflow_state === 'internal_only';
     const wantMarked = draftWorkflowState === 'internal_only';
     if (marked === wantMarked) return;
-    await this.deps.db.updateRecord(id, {
-      workflow_state: wantMarked ? 'internal_only' : null,
-    });
+    const updated = await this.deps.recordManager.updateRecord(
+      id,
+      { workflowState: wantMarked ? 'internal_only' : null },
+      user
+    );
+    if (!updated) {
+      throw new Error(`Record not found while changing Internal only: ${id}`);
+    }
   }
 }
