@@ -52,7 +52,6 @@ describe('History API', () => {
       expect(response.body.data.history).toBeDefined();
     });
 
-
     it('should support pagination', async () => {
       const response = await request(context.api.getApp())
         .get('/api/v1/history?limit=5&offset=0')
@@ -176,5 +175,79 @@ describe('History API', () => {
       expect(typeof summary.limit).toBe('number');
       expect(typeof summary.offset).toBe('number');
     });
+  });
+});
+
+describe('History API: the published-only gate (2027-01-01)', () => {
+  let context: any;
+  let clerkToken: string;
+  let publicRoleToken: string;
+  const app = () => context.api.getApp();
+  const signIn = async (username: string, role: string) =>
+    (
+      await request(app())
+        .post('/api/v1/auth/simulated')
+        .send({ username, role })
+    ).body.data.session.token as string;
+
+  beforeEach(async () => {
+    context = await createAPITestContext();
+    clerkToken = await signIn('clerk', 'clerk');
+    // A free self-registration: records:view, not records:view_unpublished.
+    publicRoleToken = await signIn('citizen', 'public');
+  });
+
+  afterEach(async () => {
+    await cleanupAPITestContext(context);
+  });
+
+  const newPolicy = async (title: string, publish: boolean) => {
+    const created = await request(app())
+      .post('/api/v1/records')
+      .set('Authorization', `Bearer ${clerkToken}`)
+      .send({ type: 'policy', title, content: `# ${title}` });
+    const id = created.body.data.id as string;
+    if (publish) {
+      await request(app())
+        .post(`/api/v1/records/${id}/publish`)
+        .set('Authorization', `Bearer ${clerkToken}`)
+        .send({ status: 'published' });
+    }
+    return id;
+  };
+  const asPublic = (url: string) =>
+    request(app()).get(url).set('Authorization', `Bearer ${publicRoleToken}`);
+  const asClerk = (url: string) =>
+    request(app()).get(url).set('Authorization', `Bearer ${clerkToken}`);
+
+  it('the whole log is staff-only (it names every draft)', async () => {
+    expect((await asPublic('/api/v1/history')).status).toBe(403);
+    expect((await asClerk('/api/v1/history')).status).toBe(200);
+  });
+
+  it("a draft's history is a 404, a published record's is open", async () => {
+    const draft = await newPolicy('Secret plan', false);
+    const published = await newPolicy('Parking bylaw', true);
+    for (const url of [
+      `/api/v1/history/${draft}`,
+      `/api/v1/history?record=${draft}`,
+    ]) {
+      expect((await asPublic(url)).status, url).toBe(404);
+    }
+    expect((await asPublic(`/api/v1/history/${published}`)).status).toBe(200);
+    expect((await asPublic(`/api/v1/history?record=${published}`)).status).toBe(
+      200
+    );
+    expect((await asClerk(`/api/v1/history/${draft}`)).status).toBe(200);
+  });
+
+  it('a record marked "Internal only" has no public history', async () => {
+    const id = await newPolicy('Staff rota', true);
+    await request(app())
+      .put(`/api/v1/records/${id}`)
+      .set('Authorization', `Bearer ${clerkToken}`)
+      .send({ workflowState: 'internal_only' });
+    expect((await asPublic(`/api/v1/history/${id}`)).status).toBe(404);
+    expect((await asClerk(`/api/v1/history/${id}`)).status).toBe(200);
   });
 });
