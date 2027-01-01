@@ -680,7 +680,9 @@ export class RecordManager {
    *        already present by id) in the SAME atomic update.
    * @param options.removeAttachedFileIds  Evaluated INSIDE the lock against
    *        the current capture: attachments with these ids are removed in the
-   *        SAME update (a superseded public recording variant).
+   *        SAME update (a superseded public recording variant) and listed in
+   *        `capture.detached_files`, which keeps user input from attaching
+   *        them again.
    * @param options.patchMetadata  Evaluated INSIDE the lock, after the
    *        precondition: other metadata keys to write in the SAME update
    *        (`undefined` removes the key). Lets a recording and its transcript
@@ -759,18 +761,26 @@ export class RecordManager {
       return null;
     }
 
-    const merged = { ...existing, ...partialCapture };
+    const removeIds = new Set(
+      (options.removeAttachedFileIds?.(existing) ?? []).filter(
+        (fileId) => fileId !== options.appendAttachedFile?.id
+      )
+    );
+    const merged: Record<string, unknown> = { ...existing, ...partialCapture };
+    if (removeIds.size > 0) {
+      // Remembered, so that a draft taken before cannot attach them again
+      // (keepServerOwnedFields).
+      const before = existing.detached_files;
+      merged.detached_files = [
+        ...new Set([...(Array.isArray(before) ? before : []), ...removeIds]),
+      ];
+    }
     const request: UpdateRecordRequest = {
       metadata: {
         ...options.patchMetadata?.({ ...(record.metadata ?? {}) }),
         capture: merged,
       },
     };
-    const removeIds = new Set(
-      (options.removeAttachedFileIds?.(existing) ?? []).filter(
-        (fileId) => fileId !== options.appendAttachedFile?.id
-      )
-    );
     let attached = record.attachedFiles ?? [];
     let attachedChanged = false;
     if (removeIds.size > 0) {
@@ -1046,6 +1056,8 @@ export class RecordManager {
       sort?: string;
       /** Pass-through to RecordStore: keep only records linking this geography id. */
       linkedGeographyId?: string;
+      /** Pass-through to RecordStore: also return `internal_only` records. */
+      includeInternalOnly?: boolean;
     } = {}
   ): Promise<{ records: RecordRow[]; total: number }> {
     const result = await this.db.listRecords(options);

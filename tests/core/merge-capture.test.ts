@@ -221,6 +221,49 @@ describe('RecordManager.mergeCapture (real CivicPress)', () => {
     ]);
   });
 
+  it('an attachment it removed is not attached again by user input', async () => {
+    const id = await seedSession({
+      device: 'bb-001',
+      av_file: 'raw-1',
+      public_file: 'p-1',
+    });
+    const file = (fileId: string) => ({
+      id: fileId,
+      path: `/api/v1/storage/files/${fileId}`,
+      original_name: `${fileId}.mp4`,
+    });
+    await recordManager.mergeCapture(id, {}, SYSTEM_USER, {
+      appendAttachedFile: file('p-1'),
+    });
+    for (const gone of ['p-1', 'p-2']) {
+      await recordManager.mergeCapture(id, { public_file: null }, SYSTEM_USER, {
+        removeAttachedFileIds: () => [gone],
+      });
+    }
+    await recordManager.updateRecordFromUserInput(
+      id,
+      { attachedFiles: [file('p-1'), file('agenda'), file('p-2')] },
+      SYSTEM_USER
+    );
+    const rec = await recordManager.getRecord(id);
+    expect(rec.attachedFiles.map((f: any) => f.id)).toEqual(['agenda']);
+  });
+
+  it('listRecords leaves internal_only records out unless asked for them', async () => {
+    const id = await seedSession({ device: 'bb-001' });
+    await recordManager.updateRecord(
+      id,
+      { workflowState: 'internal_only' },
+      SYSTEM_USER
+    );
+    const ids = async (options: object) =>
+      (
+        await recordManager.listRecords({ type: 'session', ...options })
+      ).records.map((r: any) => r.id);
+    expect(await ids({})).toEqual([]);
+    expect(await ids({ includeInternalOnly: true })).toEqual([id]);
+  });
+
   it('CONCURRENCY: racing writers each keep their fields (no stale-snapshot clobber)', async () => {
     const id = await seedSession({ device: 'bb-001' });
 
