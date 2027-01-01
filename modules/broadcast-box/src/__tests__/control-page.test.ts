@@ -268,14 +268,7 @@ describe('routes', () => {
     });
     app.use(
       '/devices',
-      createDevicesRouter(
-        devices,
-        {} as any,
-        logger,
-        tracker,
-        undefined,
-        commands as any
-      )
+      createDevicesRouter(devices, {} as any, logger, tracker)
     );
     app.use(
       '/devices',
@@ -412,19 +405,6 @@ describe('routes', () => {
     live.control = undefined;
     expect((await call('GET', CERT)).status).toBe(409);
     expect(visits).toBe(0);
-  });
-
-  it('a switch sent as a device command is told where to go', async () => {
-    const res = await fetch(`${base}/${UUID}/command`, {
-      method: 'POST',
-      headers: { 'x-role': 'admin', 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'set_visibility', payload: {} }),
-    });
-    expect(res.status).toBe(400);
-    expect((await res.json()).error.message).toContain(
-      '/sessions/:id/visibility'
-    );
-    expect(commands.executeCommand).not.toHaveBeenCalled();
   });
 
   it('gives out no certificate that is not limited to the box', async () => {

@@ -208,7 +208,7 @@ describe('POST /devices/:id/uploads/retry', () => {
     });
     expect(res.status).toBe(400);
     expect(((await res.json()) as any).error.message).toMatch(
-      /^Invalid action: set_visibility/
+      /^Invalid action: set_visibility.*\/sessions\/:id\/visibility/
     );
   });
 });

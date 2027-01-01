@@ -964,7 +964,7 @@ export function createDevicesRouter(
             success: false,
             error: {
               message:
-                'set_visibility is no longer a device command. Use POST /api/v1/broadcast-box/sessions/:id/visibility with {"visibility": "in_camera" | "public", "record_private"?: boolean}',
+                'Invalid action: set_visibility. Use POST /api/v1/broadcast-box/sessions/:id/visibility with {"visibility": "in_camera" | "public", "record_private"?: boolean}',
             },
           });
         }

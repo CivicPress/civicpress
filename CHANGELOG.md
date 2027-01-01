@@ -286,8 +286,11 @@ database guarantee rather than a convention.
   replaces and removes the PIN of the page a box serves itself, and shows its
   address, its fingerprint and its certificate. The PIN is shown once and never
   stored. The certificate is offered only if it matches the fingerprint the box
-  reported. Needs `broadcast-box:devices:manage` and a box that reports
-  `control_page`. See `modules/broadcast-box/README.md`.
+  reported and is limited to the addresses of the box. Operators get an alert
+  for many wrong PINs, and when the page stays closed although it has a PIN. The
+  live page still gives the last known address when the box is offline. Needs
+  `broadcast-box:devices:manage` and a box that reports `control_page`. See
+  `modules/broadcast-box/README.md`.
 
 - **Room screen settings for the Broadcast Box.** Settings → Broadcast Box now
   configures what a box shows on a TV in the meeting room: on or off, a
@@ -787,6 +790,12 @@ database guarantee rather than a convention.
   with the generic message; the detail stays in the audit log.
 
 ### Changed
+
+- **Closing a session over the device command API moved.**
+  `POST /api/v1/broadcast-box/devices/:id/command` no longer accepts
+  `set_visibility` and answers 400. Use
+  `POST /api/v1/broadcast-box/sessions/:id/visibility` with
+  `{visibility, record_private?}`, which also tells CivicPress of the change.
 
 - **The root test suite declares what it imports.** `tests/ui/editor/*` and
   `tests/realtime/harness.ts` import `@civicpress/editor-schema`, `@tiptap/core`

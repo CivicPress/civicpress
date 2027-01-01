@@ -109,6 +109,9 @@ POST /devices/<uuid>/command  {"action":"set_visibility","payload":{"visibility"
 POST /devices/<uuid>/command  {"action":"set_visibility","payload":{"visibility":"public"}}
 POST /sessions/<session-id>/stop
 ```
+Since 2027-01, the command route refuses `set_visibility`: use
+`POST /sessions/<session-id>/visibility` with `{visibility, record_private?}`.
+
 Watch `journalctl -u broadcast-box.service` for the capture result. `set_visibility`
 payload = `{visibility: "public"|"in_camera"}`; `sources.set` = `{video, audio}`.
 

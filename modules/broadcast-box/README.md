@@ -1,12 +1,14 @@
 # CivicPress Broadcast Box Module
 
-**Status**: Alpha — reintroduced + hardened during the CivicPress base-refactor (Phase 5); not yet pilot-ready.  
+**Status**: Alpha — reintroduced + hardened during the CivicPress base-refactor
+(Phase 5); not yet pilot-ready.  
 **Last Updated**: 2026-06-28
 
-> The earlier "Phase 8 Complete / UI ready / v1.0.0" stamp was aspirational. This module was
-> pulled from the active path, audited, and is being reintroduced through the clean module
-> contract: the protocol is bound to the canonical `@civicpress/broadcast-protocol`, and the
-> device↔server + capture→upload→transcript chain is proven hardware-free. Remaining work is
+> The earlier "Phase 8 Complete / UI ready / v1.0.0" stamp was aspirational.
+> This module was pulled from the active path, audited, and is being
+> reintroduced through the clean module contract: the protocol is bound to the
+> canonical `@civicpress/broadcast-protocol`, and the device↔server +
+> capture→upload→transcript chain is proven hardware-free. Remaining work is
 > tracked in the audit findings registry and
 > `docs/plans/2026-05-17-base-refactor-master-plan.md` (Phase 5).
 
@@ -252,16 +254,22 @@ A box with the protocol feature `control_page` serves a page to close a session
 or return to public, for when CivicPress cannot reach the box. It is off until a
 PIN is set. All routes need `broadcast-box:devices:manage`:
 
-| Route                                  | Result                                                          |
-| -------------------------------------- | --------------------------------------------------------------- |
-| `POST /devices/:id/control-pin`        | Creates or replaces the PIN. The PIN is only in this answer     |
-| `DELETE /devices/:id/control-pin`      | Removes the PIN and switches the page off                       |
-| `GET /devices/:id/control-certificate` | The certificate, if it matches the fingerprint the box reported |
+| Route                                  | Result                                                      |
+| -------------------------------------- | ----------------------------------------------------------- |
+| `POST /devices/:id/control-pin`        | Creates or replaces the PIN. The PIN is only in this answer |
+| `DELETE /devices/:id/control-pin`      | Removes the PIN and switches the page off                   |
+| `GET /devices/:id/control-certificate` | The certificate, or an error when it cannot be trusted      |
 
 Only a scrypt hash of the PIN is sent to the box. CivicPress keeps neither. For
 the certificate, the server connects only to the IP addresses and port the box
-itself reported. `GET /devices` shows the address and the fingerprint
-(`control`) while the box is connected.
+itself reported. It gives out only the certificate whose fingerprint the box
+reported, and only if that is limited to the box's own addresses
+(`CERTIFICATE_NOT_LIMITED` otherwise). `GET /devices` shows the address and the
+fingerprint (`control`) while the box is connected, and after that the last
+known address (`lastControl`).
+
+Operators get one alert for many wrong PINs, which stays until somebody
+dismisses it, and one when the page has a PIN but stays closed for 2 minutes.
 
 Setup, in Settings → Broadcast Box → Box control page:
 
