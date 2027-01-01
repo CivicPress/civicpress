@@ -356,6 +356,17 @@ export class RecordsFrontmatterAndPublish {
       );
     }
 
+    // A draft marked "Internal only" is not published (the publish saga
+    // refuses it too; answered here so the caller gets a 409, not a 500).
+    if (draft.workflow_state === 'internal_only') {
+      throw new HttpError(
+        409,
+        'This draft is marked internal only: change its editorial state before publishing',
+        'DRAFT_INTERNAL_ONLY',
+        { details: { id } }
+      );
+    }
+
     // FA-API-008: publishing sets the record's LEGAL status. `records:edit` is
     // authority to publish, not to place the record at an arbitrary GATED
     // status (a transition target, or any public status) — otherwise a clerk

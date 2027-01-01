@@ -769,6 +769,7 @@ defineExpose({
         :is-draft="isDraft"
         :has-unpublished-changes="hasUnpublishedChanges"
         :published-version="publishedVersion"
+        :internal-only="form.workflowState === 'internal_only'"
         :is-editing="isEditing"
         :autosave-status="autosaveStatus"
         :last-saved="lastSaved"

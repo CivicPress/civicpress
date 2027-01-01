@@ -230,6 +230,43 @@ describe('PublishDraftSaga Integration', () => {
     });
   });
 
+  describe('a draft marked internal only is not published', () => {
+    it('refuses, and leaves the draft and the records untouched', async () => {
+      const id = 'internal-only-draft';
+      await db.createDraft({
+        id,
+        title: 'Staff notes',
+        type: 'bylaw',
+        status: 'published',
+        workflow_state: 'internal_only',
+        markdown_body: '# Staff notes',
+        metadata: JSON.stringify({ author: 'testuser' }),
+        author: 'testuser',
+        created_by: 'testuser',
+      });
+      const saga = new PublishDraftSaga(
+        db,
+        recordManager,
+        civic.getGitEngine(),
+        civic.getHookSystem(),
+        civic.getIndexingService(),
+        testDir
+      );
+      await expect(
+        sagaExecutor.execute(saga, {
+          correlationId: 'internal-only-1',
+          idempotencyKey: 'internal-only-1',
+          startedAt: new Date(),
+          draftId: id,
+          user: testUser,
+          metadata: { recordId: id, draftId: id },
+        })
+      ).rejects.toThrow(/internal only/);
+      expect(await db.getRecord(id)).toBeNull();
+      expect((await db.getDraft(id))?.workflow_state).toBe('internal_only');
+    });
+  });
+
   describe('Successful Publish Flow', () => {
     it('should publish a new draft record successfully', async () => {
       const draftId = 'test-draft-1';

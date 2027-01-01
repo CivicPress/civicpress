@@ -267,6 +267,7 @@ export {
   RecordValidationError,
   RecordConflictError,
   DraftConflictError,
+  DraftInternalOnlyError,
   TemplateNotFoundError,
   TemplateExistsError,
   TemplateValidationError,

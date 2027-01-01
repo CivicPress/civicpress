@@ -21,6 +21,11 @@ interface Props {
    * that was published (null: never published). See S11.
    */
   publishedVersion?: { status: string; updatedAt: string | null } | null;
+  /**
+   * The draft is marked "Internal only": the server refuses to publish it
+   * (DRAFT_INTERNAL_ONLY), so Publish is not offered.
+   */
+  internalOnly?: boolean;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -31,6 +36,7 @@ const props = withDefaults(defineProps<Props>(), {
   disabled: false,
   allowedTransitions: () => [],
   publishedVersion: null,
+  internalOnly: false,
 });
 
 const emit = defineEmits<{
@@ -68,6 +74,7 @@ interface StatusOption {
 interface DropdownItem {
   label: string;
   icon?: string;
+  disabled?: boolean;
   onClick?: () => void;
 }
 
@@ -175,13 +182,30 @@ const isArchived = computed(() => {
 // published. Saving only writes the draft; say plainly that the public still
 // reads the old version, and put Publish in sight instead of behind the arrow.
 const { formatDate } = useRecordUtils();
+const hasPublicVersion = computed(
+  () =>
+    !!props.publishedVersion &&
+    isPublicStatus(props.publishedVersion.status.toLowerCase())
+);
 const publicSeesOlderVersion = computed(
   () =>
     props.isEditing &&
     props.isDraft &&
-    !!props.publishedVersion &&
-    isPublicStatus(props.publishedVersion.status.toLowerCase())
+    hasPublicVersion.value &&
+    !props.internalOnly
 );
+// "Internal only" is not published: say so, and what the public still sees.
+const internalOnlyNotice = computed(() => {
+  if (!props.isEditing || !props.internalOnly) return '';
+  if (!props.isDraft || !hasPublicVersion.value) {
+    return t('records.editor.internalOnlyNotPublished');
+  }
+  return publishedVersionDate.value
+    ? t('records.editor.internalOnlyPublicSeesOlderVersion', {
+        date: publishedVersionDate.value,
+      })
+    : t('records.editor.internalOnlyPublicSeesOlderVersionNoDate');
+});
 const publishedVersionDate = computed(() =>
   props.publishedVersion?.updatedAt
     ? formatDate(props.publishedVersion.updatedAt, {
@@ -211,6 +235,7 @@ const dropdownItems = computed(() => {
     firstSection.push({
       label: t('records.editor.saveAndPublish'),
       icon: 'i-lucide-send',
+      disabled: props.internalOnly,
       onClick: openSaveAndPublish,
     });
   }
@@ -522,6 +547,17 @@ const formatTime = (date: Date) => {
       >
         {{ t('records.editor.publishChanges') }}
       </UButton>
+    </div>
+
+    <!-- A draft marked "Internal only" is not published -->
+    <div
+      v-if="internalOnlyNotice"
+      data-testid="internal-only-not-published"
+      role="status"
+      class="flex flex-wrap items-center gap-3 mb-3 px-4 py-2.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 text-sm text-amber-800 dark:text-amber-200"
+    >
+      <UIcon name="i-lucide-lock" class="w-4 h-4 flex-shrink-0" />
+      <span class="flex-1 min-w-0">{{ internalOnlyNotice }}</span>
     </div>
 
     <!-- Publish Confirmation Modal -->

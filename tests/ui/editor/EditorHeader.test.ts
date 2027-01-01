@@ -746,6 +746,63 @@ describe('EditorHeader — what "published" means comes from configuration', () 
     });
   });
 
+  describe('a draft marked "Internal only" is not published', () => {
+    const published = {
+      status: 'published',
+      updatedAt: '2026-12-30T21:33:33.000Z',
+    };
+    const notice = (wrapper: ReturnType<typeof mountHeader>) =>
+      wrapper.find('[data-testid="internal-only-not-published"]');
+    const saveAndPublishItem = (wrapper: ReturnType<typeof mountHeader>) =>
+      menuOf(wrapper).find(
+        (item) => item.label === 'records.editor.saveAndPublish'
+      ) as MenuItem & { disabled?: boolean };
+
+    it('does not offer Publish and says why (never published)', () => {
+      const wrapper = mountHeader({
+        status: 'draft',
+        isDraft: true,
+        internalOnly: true,
+      });
+      expect(notice(wrapper).text()).toContain(
+        'records.editor.internalOnlyNotPublished'
+      );
+      expect(saveAndPublishItem(wrapper).disabled).toBe(true);
+    });
+
+    it('says the public still sees the published version, and how to take it down', () => {
+      const wrapper = mountHeader({
+        status: 'published',
+        isDraft: true,
+        publishedVersion: published,
+        internalOnly: true,
+      });
+      expect(notice(wrapper).text()).toContain(
+        `records.editor.internalOnlyPublicSeesOlderVersion ${JSON.stringify({
+          date: 'date(2026-12-30T21:33:33.000Z)',
+        })}`
+      );
+      // the S11 notice (with its Publish button) is replaced, not added to
+      expect(
+        wrapper.find('[data-testid="public-sees-older-version"]').exists()
+      ).toBe(false);
+      expect(wrapper.find('[data-testid="publish-changes"]').exists()).toBe(
+        false
+      );
+      expect(saveAndPublishItem(wrapper).disabled).toBe(true);
+    });
+
+    it('leaves everything as before when not marked', () => {
+      const wrapper = mountHeader({
+        status: 'published',
+        isDraft: true,
+        publishedVersion: published,
+      });
+      expect(notice(wrapper).exists()).toBe(false);
+      expect(saveAndPublishItem(wrapper).disabled).toBeFalsy();
+    });
+  });
+
   describe('the archive dialog', () => {
     it('says an archived record stays public, which is the default', () => {
       // It used to say "not publicly accessible" unconditionally — false
