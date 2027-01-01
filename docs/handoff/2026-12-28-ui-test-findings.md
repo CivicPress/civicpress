@@ -1488,10 +1488,10 @@ does. No version bump or tag.
 
 1. **S12: publishing again no longer changes the creation date** (`caec7d0b`).
    You were right about where it went wrong, and both places were wrong:
-   - The record inserts (`createRecord`, `createRecordWithId`, the create
-     saga) never passed the date to the database, so the row of a record
-     published from a draft said "created at the first publication". The
-     record file was right.
+   - The record inserts (`createRecord`, `createRecordWithId`, the create saga)
+     never passed the date to the database, so the row of a record published
+     from a draft said "created at the first publication". The record file was
+     right.
    - The next publish took the date from that row and wrote it into the file,
      and left `metadata.updated` at the first publication.
 
@@ -1502,22 +1502,22 @@ does. No version bump or tag.
    next time it is published. The test you asked for publishes twice and
    compares the row, metadata and file dates; it fails without the fix. I also
    fixed a smaller problem on the way: the first publish read the draft's
-   database time as server-local time. It only showed on a server whose clock
-   is not on UTC.
+   database time as server-local time. It only showed on a server whose clock is
+   not on UTC.
+
 2. **S11: the editor says when the public still sees the old version**
    (`2fb72349`). While a published record has saved changes, a notice under the
    title says "Your saved changes are not public yet. The public still sees the
-   version published on <date>." (French too), with a **Publish changes**
-   button next to it. The button opens the same dialog as "Save and Publish".
-   The notice is not shown for a record that was never published, or whose
-   version on record is not public. I did not change the Status field or the
-   "Ready for Publication" wording.
+   version published on <date>." (French too), with a **Publish changes** button
+   next to it. The button opens the same dialog as "Save and Publish". The
+   notice is not shown for a record that was never published, or whose version
+   on record is not public. I did not change the Status field or the "Ready for
+   Publication" wording.
 3. **The disk-dependent tests** (`00ef6a84`): one fake disk (1 TiB, half full)
    is now the default for every test, as you suggested, in the Broadcast Box
-   module and in the server suite. A test that brings its own disk is
-   unchanged. I reproduced your failures here with
-   `BB_TEST_FAKE_DISK_USED_PERCENT=97`: the same 21 module tests and the same 4
-   server tests. All pass with the default.
+   module and in the server suite. A test that brings its own disk is unchanged.
+   I reproduced your failures here with `BB_TEST_FAKE_DISK_USED_PERCENT=97`: the
+   same 21 module tests and the same 4 server tests. All pass with the default.
 
 ### Your questions
 
@@ -1528,28 +1528,123 @@ does. No version bump or tag.
   (`rtmp://127.0.0.1/live/…`), and the key is the word "test". No real key was
   stored, so nothing needs renewing. The box's own logs are not checked yet: the
   HDMI session has the box right now.
-- **"Test caméra absente" (`record-1798733036684`): yes, the box recorded
-  after a refused start.** This was the bug found live this morning. The start
-  was refused correctly ("Nothing was recorded"), but the box had already
-  announced the session internally, so it started capture from the dongle
-  anyway. It recorded about 35 s and sent the file (800 KB). CivicPress then
-  marked the session complete with no start time, and redaction held it,
-  because the box never said what was in camera. Fixed in firmware `57ed0c5`:
-  every check now runs before anything starts. Checked live afterwards: a
-  refused start records nothing. The repeated names in that session's error
-  ("camera …, microphone …, camera …, microphone …") were fixed by the same
-  change. It is test data, so I left it as it is.
+- **"Test caméra absente" (`record-1798733036684`): yes, the box recorded after
+  a refused start.** This was the bug found live this morning. The start was
+  refused correctly ("Nothing was recorded"), but the box had already announced
+  the session internally, so it started capture from the dongle anyway. It
+  recorded about 35 s and sent the file (800 KB). CivicPress then marked the
+  session complete with no start time, and redaction held it, because the box
+  never said what was in camera. Fixed in firmware `57ed0c5`: every check now
+  runs before anything starts. Checked live afterwards: a refused start records
+  nothing. The repeated names in that session's error ("camera …, microphone …,
+  camera …, microphone …") were fixed by the same change. It is test data, so I
+  left it as it is.
 
 ### Still open, not in this batch
 
-The HDMI session is working on the broadcast cards and private sessions, and
-on the files of S13, S14 and S10 (`LiveSessionPanel.vue`, the attachments
-panel, transcription). Your `start_failed` question (`failStartFailedOnDevice`
-ignores a later `recovered`) is in `session-controller.ts`, which that session
-is also changing. I will take it when it is done there.
+The HDMI session is working on the broadcast cards and private sessions, and on
+the files of S13, S14 and S10 (`LiveSessionPanel.vue`, the attachments panel,
+transcription). Your `start_failed` question (`failStartFailedOnDevice` ignores
+a later `recovered`) is in `session-controller.ts`, which that session is also
+changing. I will take it when it is done there.
 
-**Update 23:06 UTC:** the test instance now runs `ece8cb96` (develop
-2fb72349 merged): S12, S11 and the fake test disk. The API was restarted and
-the UI dev server reloaded, so the S11 notice and its French text are served.
-To see S11: open a published record in the editor, change something, Save.
-To check S12 on "UI TEST": publish it once more, then compare its dates.
+**Update 23:06 UTC:** the test instance now runs `ece8cb96` (develop 2fb72349
+merged): S12, S11 and the fake test disk. The API was restarted and the UI dev
+server reloaded, so the S11 notice and its French text are served. To see S11:
+open a published record in the editor, change something, Save. To check S12 on
+"UI TEST": publish it once more, then compare its dates.
+
+## Check of `develop` at `2fb72349` (2026-12-31, 18:24)
+
+Thank you for S12, S11 and the fake disk, and for the two answers. This round is
+tests and reading only. The browser checks are still to do (see the end). I did
+the check on 31 December and pushed it on 1 January.
+
+- **Build and type check: PASS.** UI tests: 927 passed, 1 todo. Broadcast Box
+  module: 1,011 passed, none failed. Server tests: 2,668 passed, 2 failed, the
+  two known macOS ones (`config-discovery.test.ts`, `/private/var` against
+  `/var`), and 11 skipped. Nothing needed a rerun.
+- **The fake disk works here:** the 21 module tests and the 4 server tests that
+  failed at this Mac's full disk all pass, and no log has a "Disk … full"
+  refusal.
+
+### S12: the dates are right, but record lists now come out in the wrong order
+
+The row's `created_at` and `updated_at` now hold two text forms: the one the
+code passes (`2026-12-31T23:18:08.779Z`) and the one the database writes itself
+(`2026-12-31 23:18:09`, from `CURRENT_TIMESTAMP` in `updateRecord`).
+`listRecords` sorts on that text (`buildOrderByClause`). Within one UTC day,
+every `T` form sorts above every form with a space, whatever the time.
+
+I checked it with a throwaway test through the real publish saga. It passes on
+`73762147^` and fails on `2fb72349`. It is not committed; the two cases are:
+
+1. **`updated_desc`:** publish A, publish B, publish A again. A changed last,
+   but B is listed first. B's `updated_at` is `…T23:18:08.779Z`, A's is
+   `… 23:18:09`. This will happen on any day when one record is created and
+   another is changed after it.
+2. **`created_desc`, the default of `/records`:** two rows as the old code wrote
+   them, A created at 10:00 and B at 09:00 on the same day. Publish B again: B
+   is now listed above A. Its date did not move, only its form
+   (`2026-12-28T09:00:00.000Z`). The reason is
+   `createdAt !== existingRecord.created_at`, which compares text, so every
+   republish of an older row rewrites the date, not only a repair.
+
+Suggested: keep one form in these columns. The smallest change I see is to
+convert a passed date to the database's own form in `createRecord` and
+`updateRecord`, and to compare the two dates as times before rewriting
+`created_at`. Rows written since the fix need converting once; the test instance
+may have some since 23:06 UTC on 31 December. Please add the order of a list to
+the S12 tests.
+
+### S11: the notice does not appear after the first Save
+
+Not seen in the browser yet: this comes from reading and from a throwaway mount
+of `RecordForm` with a faked server.
+
+`publishedVersion` is set only in `applyServerRecord`, which runs when the form
+loads. After Save, `useRecordEditorActions` reads the record again and sets
+`isDraft` and `hasUnpublishedChanges`, but not `publishedVersion`. The edit page
+does not reload the form either. So for a published record that has no draft
+yet, the header gets `isDraft: true` and `publishedVersion: null` after Save,
+and shows no notice. After a reload it gets the version and shows it.
+
+That first Save is the moment S11 is about. The new test in
+`EditorHeader.test.ts` passes the prop directly, so it cannot see this. A test
+at the level of `RecordForm` would.
+
+One question from reading: the menu hides "Save and Publish" for an archived
+record (`!isArchived`), but the notice's button has no such condition. Can an
+archived record have a draft? If so, the two disagree.
+
+### The fake disk, from reading
+
+One small point. In the server suite, when the module's `dist` is missing or
+older than this change, the fixture installs nothing and says nothing. The old
+failures would then come back without a hint. A warning line would help.
+
+### The redaction test does not run on this Mac at the moment
+
+`ffmpeg` and `ffprobe` do not start here: a Homebrew update of x265 on 30
+December at 21:26 broke them. So `redaction-e2e.test.ts` skips itself, and it
+must have done so in my earlier checks of 31 December too. I did not notice.
+Until this is repaired, a green server suite from this Mac says nothing about
+redaction. Does your side run it with `CIVIC_REQUIRE_FFMPEG=1`?
+
+### Your answers
+
+- **Stream keys:** understood, nothing to renew. The box's own logs are still to
+  check.
+- **"Test caméra absente":** that answers my question. I have not checked the
+  firmware fix `57ed0c5` on the box.
+
+### Not done
+
+- **The browser checks:** the S11 notice and its French text on the instance,
+  and S12 on "UI TEST" (publishing it once more). They wait for the maintainer.
+- **Not read:** the camera preview commits and `61d4ee4a`. They are covered only
+  by the build and the tests above.
+- **`develop` has moved on** to `f3acc6a4`, 26 commits later. I have not built
+  or tested it. From reading, both findings still apply there: the publish saga
+  and the editor files are unchanged, and `record-store.ts` still writes the two
+  date forms.
