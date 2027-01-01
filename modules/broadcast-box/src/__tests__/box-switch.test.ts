@@ -531,6 +531,21 @@ describe('switches of a device that numbers them', () => {
       expect(recordingState).not.toHaveProperty('unheard');
     });
 
+    it('the box reported "starting" and its link dropped: nothing is claimed', async () => {
+      await close();
+      await open();
+      await later(500);
+      await report();
+      await tracker.unregisterConnection(DEVICE, 'c1');
+      await later(RETURN_PROOF_MS + 1000);
+      await vi.waitFor(async () => expect(await inbox()).toHaveLength(1));
+      const [row] = (await notifier.list()).notifications as any[];
+      expect(row.title).toBe(
+        'CivicPress cannot confirm that recording has started: Council'
+      );
+      expect(row.body).toMatch(/last reported "starting".*lost contact/);
+    });
+
     it('a closing is proven only by off, in a report that is not older', async () => {
       const execute = box.execute.bind(box);
       box.execute = async (req) => {
@@ -749,6 +764,199 @@ describe('switches of a device that numbers them', () => {
       expect((await meta()).unconfirmedCloses![0]!.until).toBe(
         new Date(pressed + 90_000).toISOString()
       );
+    });
+  });
+
+  describe('a closing that never arrived, and switches made on the box since', () => {
+    const SEC = 1000;
+    let pressed: number;
+    beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      await report();
+      box.offline = true;
+      await expect(close()).rejects.toThrow();
+      box.offline = false;
+      box.commands = [];
+      pressed = Date.parse((await meta()).unconfirmedCloses![0]!.at);
+    });
+    /** The link comes back `s` seconds after the press; the box reports. */
+    const reconnected = async (s: number, options = {}) => {
+      vi.setSystemTime(pressed + s * SEC);
+      await tracker.registerConnection(DEVICE, 'c9', 'local');
+      await report(pressed + (s + 0.2) * SEC, { clientId: 'c9', ...options });
+    };
+    const on = (visibility: 'public' | 'in_camera', s: number) =>
+      box.switchTo(visibility, 'box', pressed + s * SEC);
+    const until = async () => (await meta()).unconfirmedCloses![0]!.until;
+    const at = (s: number) => new Date(pressed + s * SEC).toISOString();
+
+    it('closed and returned within a minute: not closed again, and told', async () => {
+      on('in_camera', 3);
+      on('public', 13);
+      await reconnected(20);
+      await report(pressed + 60 * SEC, { clientId: 'c9' });
+      expect(box.commands).toEqual([]);
+      expect(box.visibility).toBe('public');
+      expect(await until()).toBe(at(13));
+      const rows = (await notifier.list()).notifications as any[];
+      expect(rows.map((r) => r.dedupeKey)).toEqual(['bb:returned-on-box:s-1:2']);
+      expect(rows[0].body).toContain(`pressed in CivicPress at ${at(0)}`);
+    });
+
+    it('several pairs: the last return ends the press', async () => {
+      on('in_camera', 3);
+      on('public', 8);
+      on('in_camera', 15);
+      on('public', 21);
+      await reconnected(30);
+      expect(box.commands).toEqual([]);
+      expect(await until()).toBe(at(21));
+    });
+
+    it('closed on the box before the press and returned after it', async () => {
+      on('in_camera', -20);
+      on('public', 10);
+      await reconnected(20);
+      expect(box.commands).toEqual([]);
+      expect(await until()).toBe(at(10));
+    });
+
+    it('closed and returned before the press: the press is newer, and is sent', async () => {
+      on('in_camera', -60);
+      on('public', -10);
+      await reconnected(20);
+      await vi.waitFor(() => expect(box.visibility).toBe('in_camera'));
+      expect(await until()).toBeUndefined();
+    });
+
+    it('a report that may be late: not closed again, still hidden, and a person is asked', async () => {
+      on('in_camera', -60);
+      // Before the press too; the delay makes it look later.
+      on('public', 13);
+      await report(pressed + 20 * SEC);
+      await report(pressed + 50 * SEC);
+      expect(box.commands).toEqual([]);
+      expect(await until()).toBeUndefined();
+      expect(await inbox()).toContain(`bb:close-never-arrived:s-1:${at(0)}`);
+      expect(await title('close-never')).toBe(
+        'The box is public after Close was pressed: Council'
+      );
+    });
+
+    it('a single return that may be older than the press: sent again as before', async () => {
+      box.seq = 0;
+      on('in_camera', -60);
+      await put({
+        unconfirmedCloses: [{ at: at(0), seenSeq: 1 }],
+      });
+      on('public', 13);
+      await report(pressed + 20 * SEC);
+      await vi.waitFor(() => expect(box.visibility).toBe('in_camera'));
+      expect(await until()).toBeUndefined();
+    });
+
+    it('closed on the box, and the return pressed in CivicPress: public, nothing sent again', async () => {
+      on('in_camera', 3);
+      await reconnected(10);
+      expect((await meta()).visibility?.current).toBe('in_camera');
+      vi.setSystemTime(pressed + 13 * SEC);
+      await open();
+      await report(pressed + 20 * SEC, { clientId: 'c9' });
+      expect(box.sent('set_visibility').map((p) => p.visibility)).toEqual([
+        'public',
+      ]);
+      expect(await until()).toBe(at(13));
+    });
+
+    it('a closing kept for a resume is ended by them in the same way', async () => {
+      const kept = {
+        visibility: 'in_camera' as const,
+        at: at(0),
+        seenSeq: 0,
+      };
+      await put({ unconfirmedCloses: undefined, visibilityPendingResume: kept });
+      on('in_camera', 3);
+      on('public', 13);
+      await reconnected(20);
+      expect(box.commands).toEqual([]);
+      const m = await meta();
+      expect(m.visibilityPendingResume).toBeUndefined();
+      expect(m.unconfirmedCloses![0]).toMatchObject({
+        at: at(0),
+        until: at(13),
+      });
+    });
+  });
+
+  describe('a return pressed while the box was being resumed closed', () => {
+    /** The resume is carried out, but its answer is lost. */
+    const resumedUnheard = async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      await close();
+      box.held = true;
+      const execute = box.execute.bind(box);
+      let answer!: (r: unknown) => void;
+      box.execute = async (req) => {
+        await execute(req);
+        return new Promise((resolve) => (answer = resolve));
+      };
+      const attempt = controller.handleHeldSession(
+        DEVICE,
+        { session_id: ID, visibility: 'in_camera', switch: box.switch() },
+        { clientId: 'c2' }
+      );
+      await vi.waitFor(() => expect(box.held).toBe(false));
+      await open();
+      box.execute = execute;
+      answer({ success: false, error: 'Command timeout' });
+      await attempt;
+      await controller.settleHeldSessions();
+      box.commands = [];
+      expect((await meta()).visibilityPendingResume).toMatchObject({
+        visibility: 'public',
+        seenSeq: 1,
+      });
+      return Date.parse((await meta()).visibilityPendingResume!.at);
+    };
+
+    it('is sent once when the box reports that it runs closed', async () => {
+      const pressed = await resumedUnheard();
+      await report(pressed + 20_000, { clientId: 'c2' });
+      await vi.waitFor(async () =>
+        expect((await meta()).visibility?.current).toBe('public')
+      );
+      await report(pressed + 50_000, { clientId: 'c2' });
+      expect(box.sent('set_visibility')).toEqual([
+        { sessionId: ID, visibility: 'public', after_seq: 1 },
+      ]);
+      expect((await meta()).visibilityPendingResume).toBeUndefined();
+    });
+
+    it('fails again: a critical alert, and it is not repeated', async () => {
+      const pressed = await resumedUnheard();
+      box.offline = true;
+      await report(pressed + 20_000, { clientId: 'c2' });
+      await vi.waitFor(async () =>
+        expect(await inbox()).toContain('bb:visibility-not-applied:s-1')
+      );
+      await report(pressed + 50_000, { clientId: 'c2' });
+      expect(box.commands).toHaveLength(1);
+    });
+
+    it('too long ago: nothing is sent, a person is told', async () => {
+      const pressed = await resumedUnheard();
+      await report(pressed + 5 * MIN, { clientId: 'c2' });
+      expect(box.commands).toEqual([]);
+      expect(await inbox()).toContain('bb:visibility-not-applied:s-1');
+    });
+
+    it('closed again on the box since: nothing is sent', async () => {
+      const pressed = await resumedUnheard();
+      box.seq = 3;
+      box.by = 'box';
+      await report(pressed + 20_000, { clientId: 'c2' });
+      expect(box.commands).toEqual([]);
+      expect((await meta()).visibility?.current).toBe('in_camera');
     });
   });
 

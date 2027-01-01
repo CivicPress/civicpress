@@ -72,6 +72,7 @@ import {
 import {
   expectedRecording,
   followSwitch,
+  closedAndReturned,
   parseSwitch,
   recordingIn,
   recordsPrivately,
@@ -225,6 +226,8 @@ const BROADCAST_ALERT_RETRY_MS = 60_000;
  */
 export const CLOSE_PROOF_MS = 15_000;
 export const RETURN_PROOF_MS = 25_000;
+/** A device's last report counts for this long (they come every 30 s). */
+const REPORT_RECENT_MS = 60_000;
 /** A closing that never arrived is sent again this long after the press. */
 export const CLOSE_RESEND_MS = 2 * 60_000;
 
@@ -2114,7 +2117,14 @@ export class SessionController {
         // Held after a restart: the resume has its own alerts.
         if (this.isHeldOrResuming(sessionId)) return state;
         const last = this.lastRecording.get(sessionId);
-        const heard = !!last && last.receivedMs >= Date.parse(state.since);
+        const reportedSince =
+          !!last && last.receivedMs >= Date.parse(state.since);
+        // What it said counts only while it is connected and still reporting.
+        const heard =
+          reportedSince &&
+          Date.now() - last.receivedMs <= REPORT_RECENT_MS &&
+          this.connectionTracker.getConnectionState?.(session.deviceId)
+            ?.connected === true;
         const id = await this.alerts?.recordingNotAsAsked?.({
           sessionId,
           deviceId: session.deviceId,
@@ -2124,6 +2134,7 @@ export class SessionController {
           expected: state.expected,
           reported: state.reported,
           heard,
+          reportedSince,
         });
         if (id === null) return state;
         await this.sessionModel.update(sessionId, {
@@ -2173,7 +2184,16 @@ export class SessionController {
     report: SessionReport
   ): Promise<BroadcastSession> {
     const block = report.block as Record<string, unknown> | null | undefined;
-    const sw = parseSwitch(block?.switch, report.now);
+    const connection = this.connectionTracker.getConnectionState?.(
+      session.deviceId
+    );
+    const sw = parseSwitch(
+      block?.switch,
+      report.now,
+      connection?.clientId === report.clientId
+        ? connection?.connectedAt?.getTime()
+        : undefined
+    );
     if (!sw) return session;
     const said = recordingIn(block);
     const client = report.clientId ?? '';
@@ -2181,6 +2201,8 @@ export class SessionController {
     this.reportedOn.set(session.id, client);
     try {
       let followed = false;
+      // A press that never arrived and that the device's own return ended.
+      let ended: string | undefined;
       const updated = await withSessionLock(session.id, async () => {
         const fresh = await this.sessionModel.getById(session.id);
         if (!fresh || fresh.status !== 'recording') return fresh;
@@ -2210,6 +2232,16 @@ export class SessionController {
         if (followed) {
           metadata = followSwitch(metadata, sw, said.recordPrivate);
           this.visibilityDisagreesSince.delete(session.id);
+          const kept = before.visibilityPendingResume;
+          if (sw.by === 'box' && !openClose(metadata)) {
+            if (open && !open.confirmedAt) ended = open.lastPressAt ?? open.at;
+            else if (
+              kept?.visibility === 'in_camera' &&
+              !metadata.visibilityPendingResume
+            ) {
+              ended = kept.at;
+            }
+          }
           const at = metadata.visibility!.changedAt;
           if (closing && report.streaming && !metadata.broadcastEnding) {
             this.markBroadcastEnding(
@@ -2240,11 +2272,16 @@ export class SessionController {
         if (canonicalJson(metadata) === canonicalJson(before)) return fresh;
         return this.sessionModel.update(session.id, { metadata });
       });
-      if (followed) await this.announceSwitch(session, sw);
+      if (followed) await this.announceSwitch(session, sw, ended);
       if (!updated) return session;
-      return report.held
-        ? updated
-        : await this.settleLostClose(updated, sw, said.recordPrivate, report);
+      if (report.held) return updated;
+      await this.sendKeptReturn(updated, sw, report.now);
+      return await this.settleLostClose(
+        updated,
+        sw,
+        said.recordPrivate,
+        report
+      );
     } catch (error) {
       coreWarn('Could not take over what the device reports of a session', {
         operation: 'broadcast-box:session:follow-device-error',
@@ -2284,9 +2321,68 @@ export class SessionController {
       : open;
   }
 
+  /**
+   * The device runs the session closed although a return was pressed while it
+   * was being resumed (the answer to the resume was lost): the return is sent
+   * once, or the operator is told when that is too late.
+   */
+  private async sendKeptReturn(
+    session: BroadcastSession,
+    sw: DeviceSwitch,
+    now: number
+  ): Promise<void> {
+    const waiting = (s: BroadcastSession | null) => {
+      const kept = s?.metadata?.visibilityPendingResume;
+      return s?.status === 'recording' &&
+        kept?.visibility === 'public' &&
+        kept.seenSeq !== undefined &&
+        kept.seenSeq >= sw.seq &&
+        !kept.sentAt
+        ? kept
+        : undefined;
+    };
+    if (
+      sw.visibility !== 'in_camera' ||
+      !waiting(session) ||
+      this.switching.has(session.id) ||
+      this.heldAttempts.get(session.id)?.inFlight
+    ) {
+      return;
+    }
+    const kept = await withSessionLock(session.id, async () => {
+      const fresh = await this.sessionModel.getById(session.id);
+      const found = waiting(fresh);
+      if (!found) return undefined;
+      await this.sessionModel.update(session.id, {
+        metadata: {
+          ...fresh!.metadata,
+          visibilityPendingResume: {
+            ...found,
+            sentAt: new Date(now).toISOString(),
+          },
+        },
+      });
+      return found;
+    });
+    if (!kept) return;
+    if (now - Date.parse(kept.at) > CLOSE_RESEND_MS) {
+      await this.flagVisibilityNotApplied(
+        session,
+        'public',
+        'in_camera',
+        'it was asked for too long ago'
+      );
+      return;
+    }
+    // Not awaited: the ack arrives on the socket this report came from.
+    void this.applyKeptSwitch(session, kept, 'in_camera');
+  }
+
   private async announceSwitch(
     session: BroadcastSession,
-    sw: DeviceSwitch
+    sw: DeviceSwitch,
+    /** When "close" was pressed here, if this return ended that press. */
+    endedPress?: string
   ): Promise<void> {
     const at = new Date(sw.atMs).toISOString();
     await this.deviceEventModel.create({
@@ -2305,12 +2401,20 @@ export class SessionController {
       title: `Returned to public on the box at ${at}: ${labelOf(session)}`,
       body:
         `Someone at the box ended the closed session. CivicPress shows the ` +
-        `session as public from that time.`,
+        `session as public from that time.` +
+        (endedPress
+          ? ` Close was pressed in CivicPress at ${endedPress}, but the box ` +
+            `did not get it. It is not sent again, because the return was ` +
+            `made later. What was recorded between the press and the return ` +
+            `stays hidden in the public video and transcript. If the session ` +
+            `must be closed now, press Close again.`
+          : ''),
       data: {
         sessionId: session.id,
         deviceId: session.deviceId,
         civicpressSessionId: session.civicpressSessionId,
         at,
+        ...(endedPress ? { endedPress } : {}),
       },
       dedupeKey: returnedOnBoxKey(session.id, sw.seq),
       severity: 'warning',
@@ -2321,7 +2425,9 @@ export class SessionController {
    * A closing was pressed and the device, running the session, is still
    * public. Sent again shortly after the press; later only a person knows
    * whether the closed discussion is still going on. Once a return was asked
-   * for, nothing is sent: the device was public all along.
+   * for, nothing is sent: the device was public all along. Nor once people at
+   * the device closed it and returned themselves: the session is not closed
+   * again behind their back, and a person is asked at once.
    */
   private async settleLostClose(
     session: BroadcastSession,
@@ -2362,7 +2468,11 @@ export class SessionController {
       });
     }
     const pressedAt = open.lastPressAt ?? open.at;
-    if (report.now - Date.parse(pressedAt) <= CLOSE_RESEND_MS) {
+    const returned = lost && closedAndReturned(open, sw);
+    if (
+      !returned &&
+      report.now - Date.parse(pressedAt) <= CLOSE_RESEND_MS
+    ) {
       // Not awaited: the ack arrives on the socket this report came from.
       void this.setSessionVisibility(id, 'in_camera', undefined, {
         resend: true,
@@ -2395,6 +2505,7 @@ export class SessionController {
       civicpressSessionId: session.civicpressSessionId,
       label: labelOf(session),
       at: pressedAt,
+      ...(returned ? { returnedAt: new Date(sw.atMs).toISOString() } : {}),
     });
     if (alerted === null) return session;
     return withSessionLock(id, async () => {
@@ -3576,37 +3687,53 @@ export class SessionController {
       source: input.source,
     });
     if (late) {
-      const lateSwitch = late.visibility;
-      try {
-        await this.setSessionVisibility(session.id, lateSwitch, late.userId, {
+      await this.applyKeptSwitch(session, late, input.visibility ?? 'public');
+    }
+  }
+
+  /**
+   * Send a switch that was kept for a resume. `recording`: the visibility the
+   * device records with now. Never throws.
+   */
+  private async applyKeptSwitch(
+    session: BroadcastSession,
+    kept: NonNullable<SessionMetadata['visibilityPendingResume']>,
+    recording: SessionVisibility
+  ): Promise<void> {
+    try {
+      await this.setSessionVisibility(
+        session.id,
+        kept.visibility,
+        kept.userId,
+        {
           afterResume: true,
-          pressedAt: late.at,
-          recordPrivate: late.recordPrivate,
-          afterSeq: late.seenSeq,
-        });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        coreWarn('Visibility switch made during the resume was not applied', {
-          operation: 'broadcast-box:session:resume-visibility-late',
-          sessionId: session.id,
-          visibility: lateSwitch,
-          error: message,
-        });
-        // A recording the device lost is failed by that path; anything else
-        // means the device records with the resume's visibility, not the one
-        // asked for.
-        // A refused return leaves the session closed, as the record says.
-        if (
-          !(error instanceof SessionLostOnDeviceError) &&
-          !(error instanceof SwitchRefusedError)
-        ) {
-          await this.flagVisibilityNotApplied(
-            session,
-            lateSwitch,
-            input.visibility ?? 'public',
-            message
-          );
+          pressedAt: kept.at,
+          recordPrivate: kept.recordPrivate,
+          afterSeq: kept.seenSeq,
         }
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      coreWarn('Visibility switch made during the resume was not applied', {
+        operation: 'broadcast-box:session:resume-visibility-late',
+        sessionId: session.id,
+        visibility: kept.visibility,
+        error: message,
+      });
+      // A recording the device lost is failed by that path; anything else
+      // means the device records with the resume's visibility, not the one
+      // asked for.
+      // A refused return leaves the session closed, as the record says.
+      if (
+        !(error instanceof SessionLostOnDeviceError) &&
+        !(error instanceof SwitchRefusedError)
+      ) {
+        await this.flagVisibilityNotApplied(
+          session,
+          kept.visibility,
+          recording,
+          message
+        );
       }
     }
   }

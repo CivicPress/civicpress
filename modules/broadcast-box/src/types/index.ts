@@ -453,6 +453,8 @@ export interface SessionMetadata {
     recordPrivate?: boolean;
     /** The device's switch number the page showed at the press. */
     seenSeq?: number;
+    /** When a return was sent after all, without an answer to the resume. */
+    sentAt?: string;
   };
 
   /**

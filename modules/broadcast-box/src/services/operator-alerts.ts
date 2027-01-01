@@ -582,8 +582,9 @@ export class BroadcastBoxAlerts {
   }
 
   /**
-   * No proof in time that the device records as asked. `heard`: it reported
-   * since, so its own word is given; otherwise nothing is known.
+   * No proof in time that the device records as asked. `heard`: it is
+   * connected and reported since, so its own word is given; otherwise nothing
+   * is known for certain. `reportedSince`: it did report before that.
    */
   recordingNotAsAsked(input: {
     sessionId: string;
@@ -594,6 +595,7 @@ export class BroadcastBoxAlerts {
     expected: 'on' | 'off' | 'private';
     reported: string;
     heard: boolean;
+    reportedSince?: boolean;
   }): Promise<number | null> {
     const said = {
       on: 'The session is public, but nothing is being recorded',
@@ -611,7 +613,10 @@ export class BroadcastBoxAlerts {
       title: `${input.heard ? said : unknown}: ${input.label}`,
       body: input.heard
         ? `The box reports "${input.reported}". ${look}`
-        : `The box has sent no report since. ${look}`,
+        : input.reportedSince
+          ? `The box last reported "${input.reported}"; CivicPress has lost ` +
+            `contact with it since. ${look}`
+          : `The box has sent no report since. ${look}`,
       data: {
         sessionId: input.sessionId,
         deviceId: input.deviceId,
@@ -624,19 +629,31 @@ export class BroadcastBoxAlerts {
     });
   }
 
-  /** A closing was pressed a while ago and the device is still public. */
+  /**
+   * A closing was pressed a while ago and the device is still public.
+   * `returnedAt`: people at the device closed it and returned around then, and
+   * it is not known whether that return is newer than the press.
+   */
   closeNeverArrived(input: {
     sessionId: string;
     deviceId: string;
     civicpressSessionId?: string;
     label: string;
     at: string;
+    returnedAt?: string;
   }): Promise<number | null> {
     return this.raise({
-      title: `The box never closed: ${input.label}`,
+      title: input.returnedAt
+        ? `The box is public after Close was pressed: ${input.label}`
+        : `The box never closed: ${input.label}`,
       body:
         `Close was pressed at ${input.at}, but the box never received it and ` +
-        `is still recording. Close now, or return to public if the closed ` +
+        `is still recording. ` +
+        (input.returnedAt
+          ? `Someone at the box closed the session and returned to public at ` +
+            `about ${input.returnedAt}, so CivicPress did not close it again. `
+          : '') +
+        `Close now, or return to public if the closed ` +
         `discussion is over. The time since then stays hidden in the public ` +
         `video and transcript; it is in the original recording.`,
       data: {

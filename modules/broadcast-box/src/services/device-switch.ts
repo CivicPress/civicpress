@@ -8,14 +8,18 @@ import type {
   SessionMetadata,
   SessionRecordingState,
   SessionVisibility,
+  UnconfirmedClose,
 } from '../types/index.js';
 import { openClose, settleClosePress, withClosePress } from './closed-time.js';
 
 /**
  * A return on the device ends a press only when it was made this long after
- * it: a report that was delayed makes a switch look later than it was.
+ * it: a report that was delayed makes a switch look later than it was. Sooner
+ * only when the delay is ruled out (`notBeforeMs`).
  */
 export const SWITCH_DELAY_MS = 60_000;
+/** A connection may be older than we noted it, by this much. */
+const CONNECT_MARGIN_MS = 5_000;
 
 /** The device's latest switch; `atMs` on our clock. */
 export interface DeviceSwitch {
@@ -23,6 +27,11 @@ export interface DeviceSwitch {
   visibility: SessionVisibility;
   by: 'civicpress' | 'box' | null;
   atMs: number;
+  /**
+   * The switch was not made before this: its report was written after the
+   * connection it came on was opened.
+   */
+  notBeforeMs?: number;
 }
 
 const ACTIVITIES: DeviceRecordingActivity[] = [
@@ -39,10 +48,14 @@ export const switchNumber = (v: unknown): number | undefined =>
 const activity = (v: unknown): DeviceRecordingActivity | undefined =>
   ACTIVITIES.find((a) => a === v);
 
-/** `switch` of a report received at `nowMs`. Undefined: an older device. */
+/**
+ * `switch` of a report received at `nowMs`, on a connection opened at
+ * `connectedMs`. Undefined: an older device.
+ */
 export function parseSwitch(
   raw: unknown,
-  nowMs: number
+  nowMs: number,
+  connectedMs?: number
 ): DeviceSwitch | undefined {
   const s = raw as Record<string, unknown> | null | undefined;
   const seq = switchNumber(s?.seq);
@@ -59,7 +72,35 @@ export function parseSwitch(
     visibility,
     by: s!.by === 'box' || s!.by === 'civicpress' ? s!.by : null,
     atMs: nowMs - age * 1000,
+    ...(connectedMs !== undefined
+      ? { notBeforeMs: connectedMs - CONNECT_MARGIN_MS - age * 1000 }
+      : {}),
   };
+}
+
+/** Was this return made on the device, and certainly after the press? */
+function returnedAfter(sw: DeviceSwitch, pressedAt: string): boolean {
+  const pressed = Date.parse(pressedAt);
+  return (
+    sw.atMs - pressed > SWITCH_DELAY_MS ||
+    (sw.by === 'box' && (sw.notBeforeMs ?? -Infinity) > pressed)
+  );
+}
+
+/**
+ * The device's own switches show a closing and a return since the person who
+ * pressed last saw it, and the return may be newer than the press.
+ */
+export function closedAndReturned(
+  press: UnconfirmedClose,
+  sw: DeviceSwitch
+): boolean {
+  return (
+    sw.by === 'box' &&
+    sw.visibility === 'public' &&
+    sw.seq >= (press.seenSeq ?? 0) + 2 &&
+    sw.atMs > Date.parse(press.lastPressAt ?? press.at)
+  );
 }
 
 /** What a report, or the ack of a switch or resume, says is recorded. */
@@ -145,8 +186,7 @@ export function followSwitch(
     };
     return next;
   }
-  const after = (pressedAt: string) =>
-    sw.atMs - Date.parse(pressedAt) > SWITCH_DELAY_MS;
+  const after = (pressedAt: string) => returnedAfter(sw, pressedAt);
   let keptStays = false;
   if (kept?.visibility === 'in_camera') {
     keptStays = !after(kept.at);
