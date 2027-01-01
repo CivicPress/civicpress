@@ -167,6 +167,7 @@ describe('transcription Retry + manifest-changed marker', () => {
             redaction_status: 'complete',
             public_file: 'public-1',
             manifest_content_digest: 'a'.repeat(64),
+            segments: [{ start: 0, end: 10, visibility: 'in_camera' }],
           },
         },
       },
@@ -190,7 +191,7 @@ describe('transcription Retry + manifest-changed marker', () => {
     (sc as any).sessionModel = { list: vi.fn(async () => []) };
     const result = await (sc as any).applySessionManifest(
       'r1',
-      { segments: [{ start: 0, end: 10, visibility: 'in_camera' }] },
+      { segments: [{ start: 0, end: 12, visibility: 'in_camera' }] },
       { digest: 'b'.repeat(64), contentDigest: 'b'.repeat(64), deviceId: 'd1' }
     );
     expect(result.changedAfterRedaction).toBe(true);

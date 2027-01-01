@@ -1591,9 +1591,9 @@ export class SessionController {
       if (!answered && this.lastStreaming.get(session.deviceId) === false) {
         return;
       }
-      await withSessionLock(session.id, async () => {
+      const closed = await withSessionLock(session.id, async () => {
         const fresh = await this.sessionModel.getById(session.id);
-        if (!fresh || !closedOrToBe(fresh.metadata)) return;
+        if (!fresh || !closedOrToBe(fresh.metadata)) return false;
         const metadata: SessionMetadata = { ...fresh.metadata };
         const at = new Date().toISOString();
         if (answered) {
@@ -1602,8 +1602,9 @@ export class SessionController {
           this.markBroadcastEnding(fresh, metadata, at);
         }
         await this.sessionModel.update(session.id, { metadata });
+        return true;
       });
-      if (!answered) await send('stream.stop', {});
+      if (closed && !answered) await send('stream.stop', {});
     } catch (error) {
       coreWarn('Could not end the broadcast of a session being closed', {
         operation: 'broadcast-box:session:broadcast-end-error',

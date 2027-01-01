@@ -402,7 +402,7 @@ describe.skipIf(!HAVE_FFMPEG)(
         expect(text).toContain(avUuid);
         expect(await storage.getFileById(oldPublic)).toBeFalsy();
         expect(await storage.getFileById(avUuid)).toBeTruthy();
-        expect(raised).toMatchObject([{ recordId: id, canRemake: true }]);
+        expect(raised).toMatchObject([{ recordId: id, original: 'present' }]);
         expect(await sweep.runOnce()).toEqual({ withdrawn: 0, failed: 0 });
 
         // Made again on the normal path, with the closed part blanked.

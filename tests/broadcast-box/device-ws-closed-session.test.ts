@@ -430,4 +430,72 @@ describe('a closed session over the real wire (real realtime + mounted module)',
       },
     ]);
   }, 30000);
+
+  it('a manifest of an earlier recording changes nothing of the current one, and hides what was made from its own', async () => {
+    const { recordId, device, send } = await recording(() => null);
+    const [EARLIER, CURRENT, PUBLIC] = ['2', '3', '1'].map((d) =>
+      '00000000-0000-4000-8000-000000000000'.replace(/0/g, d)
+    );
+    const closed = [
+      { start: 0, end: 20, visibility: 'public' },
+      { start: 20, end: 40, visibility: 'in_camera' },
+    ];
+    const open = [{ start: 0, end: 40, visibility: 'public' }];
+    await recordManager.mergeCapture(
+      recordId,
+      {
+        device: device.id,
+        av_file: CURRENT,
+        redaction_status: 'pending',
+        other_recordings: { [EARLIER]: { segments: open, public_file: PUBLIC } },
+      },
+      SYSTEM_USER,
+      {
+        appendAttachedFile: {
+          id: PUBLIC,
+          path: `/api/v1/storage/files/${PUBLIC}`,
+          original_name: 'public.mp4',
+          category: 'Recording',
+        },
+        patchMetadata: () => ({
+          transcript_status: 'automated',
+          media: {
+            transcript_data: { segments: [{ start: 25, end: 30, text: 'x' }] },
+          },
+        }),
+      }
+    );
+    const manifest = (av_file: string, segments: unknown, digest: string) =>
+      send({
+        type: 'session.manifest',
+        payload: {
+          session_id: recordId,
+          digest: digest.repeat(64),
+          // What the firmware sends: no start or end time.
+          capture: { device: device.id, av_file, duration_s: 40, segments },
+        },
+      });
+    manifest(CURRENT, open, 'c');
+    manifest(EARLIER, closed, 'd');
+    await vi.waitFor(async () => {
+      const rec = await recordManager.getRecord(recordId);
+      expect(rec.metadata.capture).toMatchObject({
+        av_file: CURRENT,
+        segments: open,
+        segments_av_file: CURRENT,
+        other_recordings: { [EARLIER]: { segments: closed } },
+      });
+      expect(rec.attachedFiles ?? []).toEqual([]);
+      expect(rec.metadata.transcript_status).toBeUndefined();
+      expect(rec.metadata.media?.transcript_data).toBeUndefined();
+    }, 8000);
+    await vi.waitFor(async () =>
+      expect(
+        (await inbox()).map((r: any) => [r.dedupe_key, r.severity]).sort()
+      ).toEqual([
+        [`bb:closed-part-withdrawn:${recordId}`, 'critical'],
+        [`bb:manifest-other-recording:${recordId}:${EARLIER}`, 'warning'],
+      ])
+    );
+  }, 30000);
 });

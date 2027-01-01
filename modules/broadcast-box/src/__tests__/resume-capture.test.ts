@@ -776,9 +776,14 @@ describe('resume capture after a device restart (P2 contract section 5)', () => 
       visibility: 'in_camera',
       userId: 7,
     });
+    // The device is told at once, for its live broadcast; that confirms
+    // nothing about the recording.
+    await vi.waitFor(() =>
+      expect(device.commands.map((c) => c.action)).toContain('set_visibility')
+    );
     expect(
-      device.commands.filter((c) => c.action === 'set_visibility')
-    ).toHaveLength(0);
+      (await sessions.getById('s-1'))!.metadata.visibility?.current
+    ).toBeUndefined();
     // the retry resumes with in_camera
     await report(t0 + 15_000);
     await controller.settleHeldSessions();
@@ -801,10 +806,10 @@ describe('resume capture after a device restart (P2 contract section 5)', () => 
     });
     expect(outcome).toBe('resumed');
     expect(starts()[0]!.payload.visibility).toBe('public');
-    expect(device.commands.map((c) => c.action)).toEqual([
-      'start_session',
-      'set_visibility',
-    ]);
+    // Once for the live broadcast, and once more after the resume.
+    const sent = device.commands.map((c) => c.action);
+    expect(sent[0]).toBe('start_session');
+    expect(sent.filter((a) => a === 'set_visibility')).toHaveLength(2);
     const s = (await sessions.getById('s-1'))!;
     expect(s.metadata.visibility?.current).toBe('in_camera');
     expect(s.metadata.visibilityPendingResume).toBeUndefined();
@@ -823,7 +828,7 @@ describe('resume capture after a device restart (P2 contract section 5)', () => 
       controller.setSessionVisibility('s-1', 'in_camera')
     );
     expect(outcome).toBe('resumed');
-    expect(device.commands.map((c) => c.action)).toEqual(['start_session']);
+    expect(starts()).toHaveLength(1);
     const raw = await db
       .getAdapter()
       .query<any>(
