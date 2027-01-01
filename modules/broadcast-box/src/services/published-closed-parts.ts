@@ -104,6 +104,17 @@ export function hasTranscript(metadata: Obj): boolean {
   return !!(media.transcript || media.transcript_data);
 }
 
+/**
+ * `metadata` as far as it was made from the capture's current recording:
+ * nothing when the stored transcript is known to be of another one. The
+ * segments of `capture` say nothing about that one; its own manifest decides
+ * (SessionController.applySessionManifest).
+ */
+export function ofCurrentRecording(capture: Obj, metadata: Obj): Obj {
+  const of = capture.transcript_av_file;
+  return of && capture.av_file && of !== capture.av_file ? {} : metadata;
+}
+
 /** The lines of the stored transcript; null when it has none to read. */
 function transcriptLines(
   metadata: Obj
@@ -430,6 +441,7 @@ export class PublishedClosedPartsSweep {
     const { records } = await this.deps.records.listRecords({
       type: 'session',
       limit: 'all',
+      includeInternalOnly: true,
     });
     return records
       .filter((row) => {
@@ -443,7 +455,7 @@ export class PublishedClosedPartsSweep {
         return (
           !isObj(capture) ||
           publishedByHand(capture) ||
-          needsWithdrawal(capture, meta as Obj)
+          needsWithdrawal(capture, ofCurrentRecording(capture, meta as Obj))
         );
       })
       .map((row) => row.id);
@@ -455,7 +467,9 @@ export class PublishedClosedPartsSweep {
     if (!record) return false;
     const metadata = metadataOf(record);
     const capture = metadata.capture;
-    if (!isObj(capture) || !needsWithdrawal(capture, metadata)) return false;
+    if (!isObj(capture)) return false;
+    const made = ofCurrentRecording(capture, metadata);
+    if (!needsWithdrawal(capture, made)) return false;
 
     // Told first: a crash right after the withdrawal must not leave a
     // recording that disappeared without a word.
@@ -465,8 +479,8 @@ export class PublishedClosedPartsSweep {
         title: typeof record.title === 'string' ? record.title : undefined,
         underway: true,
         original: await originalInStorage(storage, capture),
-        minutes: minutesAfterWithdrawal(metadata),
-        reviewed: reviewedTranscript(metadata),
+        minutes: minutesAfterWithdrawal(made),
+        reviewed: reviewedTranscript(made),
         vouchedTimeHidden: hidesVouchedTime(capture),
       })
       .catch(() => null);
@@ -478,15 +492,24 @@ export class PublishedClosedPartsSweep {
       SYSTEM_USER,
       {
         precondition: (existing, current) =>
-          needsWithdrawal(existing, current ? metadataOf(current) : metadata),
+          needsWithdrawal(
+            existing,
+            ofCurrentRecording(
+              existing,
+              current ? metadataOf(current) : metadata
+            )
+          ),
         removeAttachedFileIds: (existing) =>
           typeof existing.public_file === 'string'
             ? [existing.public_file]
             : [],
         patchMetadata: (current) => {
           const now = isObj(current.capture) ? current.capture : capture;
-          files = generatedFiles(now, current);
-          return withdrawnTranscript(current, now.segments);
+          const own = ofCurrentRecording(now, current);
+          files = generatedFiles(now, own);
+          return own === current
+            ? withdrawnTranscript(current, now.segments)
+            : {};
         },
       }
     );

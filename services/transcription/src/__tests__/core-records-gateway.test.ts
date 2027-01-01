@@ -24,7 +24,7 @@ function fakeStore(records: CoreRecord[]): {
 } {
   const updates: Array<{ id: string; request: any; user: any }> = [];
   const reads: string[] = [];
-  const listCalls: Array<{ limit?: number | 'all'; offset?: number }> = [];
+  const listCalls: Parameters<RecordStore['listRecords']>[0][] = [];
   const byId = new Map(records.map((r) => [r.id, r]));
   const store: RecordStore = {
     // Mirrors core's listRecords contract (record-store.ts): `limit` is a page
@@ -155,6 +155,7 @@ describe('CoreRecordsGateway.findNeedingTranscription', () => {
     // Pin the mechanism, not just the outcome: a numeric page size here would
     // reintroduce the truncation the moment a deployment outgrew it.
     expect(listCalls.every((c) => c.limit === 'all')).toBe(true);
+    expect(listCalls.every((c) => c.includeInternalOnly)).toBe(true);
   });
 
   it('scopes the scan by status: already-transcribed rows are never read from disk', async () => {

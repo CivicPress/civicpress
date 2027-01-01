@@ -395,9 +395,16 @@ describe.skipIf(!HAVE_FFMPEG)(
         });
         expect(await sweep.runOnce()).toEqual({ withdrawn: 1, failed: 0 });
 
-        // Offline: nothing in the record refers to either any more.
+        // Offline: nothing in the record links to either any more. The id is
+        // only kept as one that must not be attached again.
         let text = await file();
-        expect(text).not.toContain(oldPublic);
+        expect(text).not.toContain(`files/${oldPublic}`);
+        const withdrawn = await recordManager.getRecord(id);
+        expect(withdrawn.attachedFiles ?? []).toEqual([]);
+        expect(withdrawn.metadata.capture).toMatchObject({
+          public_file: null,
+          detached_files: [oldPublic],
+        });
         expect(text).not.toContain('closed words');
         expect(text).toContain(avUuid);
         expect(await storage.getFileById(oldPublic)).toBeFalsy();

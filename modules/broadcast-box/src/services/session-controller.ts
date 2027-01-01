@@ -68,6 +68,7 @@ import {
   hidesVouchedTime,
   metadataOf,
   needsWithdrawal,
+  ofCurrentRecording,
   reviewedTranscript,
   transcriptShowsHiddenTime,
 } from './published-closed-parts.js';
@@ -196,6 +197,8 @@ interface Withdrawn {
   minutes?: 'kept' | 'removed';
   reviewed: boolean;
   vouchedTimeHidden?: boolean;
+  /** Made from an earlier recording than the record's current one. */
+  earlierRecording?: boolean;
 }
 
 /** The capture fields a manifest writes about one recording. */
@@ -229,7 +232,8 @@ function declarationOf(
 /**
  * `capture.other_recordings`: what is known of the record's recordings that
  * are not its current `av_file`, by file id: their declaration, and the
- * public video made from them while it is still attached.
+ * public video made from them while it is still attached (with
+ * `published_by_hand_at` when a manual publish made it).
  */
 function otherRecordings(
   capture: Record<string, unknown>
@@ -290,27 +294,36 @@ function keepPublishedByHand(
  * nobody has vouched for it, and declared segments count for it only when
  * their manifest names it. What was declared for another recording is kept
  * under that recording. `shared`: other sessions record for the same record,
- * so a manifest that names no recording could be theirs.
+ * so a manifest that names no recording could be theirs. `metadata`: the
+ * record's, whose transcript stays one of the earlier recording.
  */
 function forRecording(
   newFile: string,
   existing: Record<string, unknown>,
-  shared: boolean
+  shared: boolean,
+  metadata: Record<string, unknown>
 ): Record<string, unknown> {
   const current = fileId(existing.av_file);
   const described = fileId(existing.segments_av_file);
   const others = otherRecordings(existing);
   const patch: Record<string, unknown> = current
     ? {
-        ...keepPublishedByHand(existing),
         all_public: null,
+        published_by_hand_at: null,
         closed_parts_rule: null,
         manifest_changed_after_redaction_at: null,
+        ...(hasTranscript(metadata) && !fileId(existing.transcript_av_file)
+          ? { transcript_av_file: current }
+          : {}),
       }
     : {};
   if (described !== newFile && (current || described || shared)) {
     keepDeclaration(existing, others);
-    const { public_file: _made, ...own } = others[newFile] ?? {};
+    const {
+      public_file: _made,
+      published_by_hand_at: _byHand,
+      ...own
+    } = others[newFile] ?? {};
     delete others[newFile];
     for (const key of DECLARATION_KEYS) {
       if (existing[key] != null) patch[key] = key === 'segments' ? [] : null;
@@ -319,10 +332,16 @@ function forRecording(
     if (own.segments) patch.segments_av_file = newFile;
     else if (described) patch.segments_av_file = null;
   }
-  if (current && fileId(existing.public_file) && !publishedByHand(existing)) {
+  if (current && fileId(existing.public_file)) {
     others[current] = {
       ...others[current],
       public_file: existing.public_file,
+      ...(publishedByHand(existing)
+        ? {
+            published_by_hand_at:
+              existing.published_by_hand_at ?? new Date().toISOString(),
+          }
+        : {}),
     };
   }
   if (Object.keys(others).length > 0 || existing.other_recordings) {
@@ -1955,6 +1974,19 @@ export class SessionController {
       }
       if (report.sessionId === session.id) {
         this.missingOnDeviceSince.delete(session.id);
+        if (
+          session.metadata?.interruptedAt &&
+          report.heldSessionId !== session.id &&
+          reportsCapturing(report.state)
+        ) {
+          // It captures again, and nothing told us since when.
+          await withSessionLock(session.id, async () => {
+            const fresh = await this.sessionModel.getById(session.id);
+            if (!fresh?.metadata?.interruptedAt) return;
+            const { interruptedAt: _over, ...metadata } = fresh.metadata;
+            await this.sessionModel.update(session.id, { metadata });
+          });
+        }
         await this.reconcileVisibility(
           session,
           report.visibility,
@@ -2168,6 +2200,7 @@ export class SessionController {
       typeof startedAt === 'number' &&
       Number.isFinite(startedAt) &&
       now - startedAt < RESUME_MAX_AGE_MS;
+    if (mine) await this.noteInterruption(sessionId, held, now);
 
     if (
       mine &&
@@ -2192,6 +2225,41 @@ export class SessionController {
       result: ackText(result),
     });
     return 'release_sent';
+  }
+
+  /**
+   * Keep when the device stopped capturing (its held report), until it
+   * captures again: a visibility switch asked for later closes nothing
+   * recorded before. Never throws: the recording must resume in any case.
+   */
+  private async noteInterruption(
+    sessionId: string,
+    held: HeldSessionReport,
+    now: number
+  ): Promise<void> {
+    const ms =
+      typeof held.interrupted_at === 'string'
+        ? Date.parse(held.interrupted_at)
+        : NaN;
+    if (!Number.isFinite(ms)) return;
+    try {
+      await withSessionLock(sessionId, async () => {
+        const fresh = await this.sessionModel.getById(sessionId);
+        if (!fresh || fresh.metadata?.interruptedAt) return;
+        await this.sessionModel.update(sessionId, {
+          metadata: {
+            ...fresh.metadata,
+            interruptedAt: new Date(Math.min(ms, now)).toISOString(),
+          },
+        });
+      });
+    } catch (error) {
+      coreWarn('The time a recording was interrupted could not be stored', {
+        operation: 'broadcast-box:session:interruption-store',
+        sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   private async sendHeldStop(
@@ -2386,7 +2454,8 @@ export class SessionController {
     await withSessionLock(session.id, async () => {
       const fresh = await this.sessionModel.getById(session.id);
       if (!fresh) return;
-      let metadata: SessionMetadata = { ...(fresh.metadata ?? {}) };
+      const { interruptedAt: notedAt, ...rest } = fresh.metadata ?? {};
+      let metadata: SessionMetadata = rest;
       resumeNumber =
         Math.max(metadata.resumeCount ?? 0, metadata.resumes?.length ?? 0) + 1;
       metadata.resumeCount = resumeNumber;
@@ -2394,7 +2463,7 @@ export class SessionController {
         ...(metadata.resumes ?? []),
         {
           at,
-          interruptedAt: input.interruptedAt,
+          interruptedAt: input.interruptedAt ?? notedAt ?? null,
           gapSeconds: input.gapSeconds,
         },
       ].slice(-MAX_RESUMES);
@@ -3557,6 +3626,7 @@ export class SessionController {
         civicpressSessionId: session.civicpressSessionId,
       })) ?? []
     ).some((s) => s.id !== session.id);
+    let withdrawn: Withdrawn | null = null;
     const merged = await this.recordManager.mergeCapture(
       session.civicpressSessionId,
       patch,
@@ -3566,19 +3636,55 @@ export class SessionController {
         role: 'admin',
       } as any,
       {
-        precondition: (existing) => {
+        // What was made from the earlier recording stays public, and is kept
+        // under that recording so that a later manifest still finds it. What
+        // is not known to leave its closed parts out goes offline now.
+        precondition: (existing, current) => {
           if (existing.av_file === storageFileId) return false;
-          Object.assign(patch, forRecording(storageFileId, existing, shared));
+          const metadata = ofCurrentRecording(
+            existing,
+            metadataOf(current as unknown as Record<string, unknown>)
+          );
+          if (needsWithdrawal(existing, metadata)) {
+            withdrawn = {
+              capture: existing,
+              files: generatedFiles(existing, metadata),
+              minutes: minutesAfterWithdrawal(metadata),
+              reviewed: reviewedTranscript(metadata),
+              earlierRecording: true,
+            };
+          }
+          Object.assign(
+            patch,
+            withdrawn
+              ? forRecording(
+                  storageFileId,
+                  { ...existing, public_file: null },
+                  shared,
+                  {}
+                )
+              : forRecording(storageFileId, existing, shared, metadata)
+          );
           return true;
         },
-        // Nothing else would find it again if a closed part of the earlier
-        // recording is declared later.
         removeAttachedFileIds: (existing) =>
-          publishedByHand(existing) && typeof existing.public_file === 'string'
-            ? [existing.public_file]
+          withdrawn && fileId(existing.public_file)
+            ? [existing.public_file as string]
             : [],
+        patchMetadata: (current) =>
+          withdrawn &&
+          ofCurrentRecording(withdrawn.capture, current) === current
+            ? withdrawnTranscript(current, withdrawn.capture.segments)
+            : {},
       }
     );
+    if (withdrawn) {
+      await this.finishWithdrawal(
+        session.civicpressSessionId,
+        sessionRecord.title,
+        withdrawn
+      );
+    }
 
     // `merged` is false when the record already pointed at this file: a
     // retried link (P1-G) whose earlier attempt stopped after the record
@@ -3724,6 +3830,7 @@ export class SessionController {
     const removeAttached: string[] = [];
     // The segments that decide what a withdrawn transcript hides.
     let hiding: unknown;
+    let latest: Record<string, unknown> = {};
     await this.recordManager.mergeCapture(
       civicpressSessionId,
       overlay,
@@ -3733,11 +3840,16 @@ export class SessionController {
           const metadata = metadataOf(
             current as unknown as Record<string, unknown> | undefined
           );
+          latest = existing;
           const linked = fileId(existing.av_file);
           const others = otherRecordings(existing);
           if (named && linked && named !== linked) {
             ofOther = true;
-            const { public_file: made, ...before } = others[named] ?? {};
+            const {
+              public_file: made,
+              published_by_hand_at: byHandAt,
+              ...before
+            } = others[named] ?? {};
             if (before.manifest_content_digest === options.contentDigest) {
               duplicate = true;
               return false;
@@ -3746,7 +3858,14 @@ export class SessionController {
             // its own, and hides what was made public from that one.
             const declared = declarationOf(overlay);
             const files: string[] = [];
-            if (fileId(made) && hidesShownTime(before, declared)) {
+            const vouched = byHandAt ? { all_public: true } : {};
+            if (
+              fileId(made) &&
+              hidesShownTime(
+                { ...before, ...vouched },
+                { ...declared, ...vouched }
+              )
+            ) {
               files.push(made as string);
               removeAttached.push(made as string);
             }
@@ -3762,13 +3881,17 @@ export class SessionController {
                   ? minutesAfterWithdrawal(metadata)
                   : undefined,
                 reviewed: reopened && reviewedTranscript(metadata),
+                earlierRecording: true,
               };
             }
             for (const key of Object.keys(overlay)) delete overlay[key];
             others[named] = {
               ...declared,
               ...(made && removeAttached.length === 0
-                ? { public_file: made }
+                ? {
+                    public_file: made,
+                    ...(byHandAt ? { published_by_hand_at: byHandAt } : {}),
+                  }
                 : {}),
             };
             overlay.other_recordings = others;
@@ -3796,7 +3919,9 @@ export class SessionController {
           // manifest hides time it shows (or cannot be read), or when it is
           // not known to leave the closed parts out. A manual publish counts
           // for time nobody declared; a Retry since then does not change what
-          // it made. The same description again changes nothing.
+          // it made. The same description again changes nothing. A transcript
+          // of an earlier recording is not this manifest's concern.
+          const own = ofCurrentRecording(existing, metadata);
           const byHand = publishedByHand(existing);
           const vouched = byHand ? { all_public: true } : {};
           const before: Record<string, unknown> = { ...existing, ...vouched };
@@ -3807,17 +3932,17 @@ export class SessionController {
           };
           hiding = after.segments;
           reopened =
-            (byHand || !!existing.public_file || hasTranscript(metadata)) &&
+            (byHand || !!existing.public_file || hasTranscript(own)) &&
             ((declaredTime(before) !== declaredTime(after) &&
               hidesShownTime(before, after)) ||
-              needsWithdrawal(after, metadata));
+              needsWithdrawal(after, own));
           if (reopened) {
-            if (existing.public_file || hasTranscript(metadata)) {
+            if (existing.public_file || hasTranscript(own)) {
               withdrawn = {
                 capture: existing,
-                files: generatedFiles(existing, metadata),
-                minutes: minutesAfterWithdrawal(metadata),
-                reviewed: reviewedTranscript(metadata),
+                files: generatedFiles(existing, own),
+                minutes: minutesAfterWithdrawal(own),
+                reviewed: reviewedTranscript(own),
                 vouchedTimeHidden: hidesVouchedTime(after),
               };
             }
@@ -3866,7 +3991,10 @@ export class SessionController {
         },
         removeAttachedFileIds: () => removeAttached,
         patchMetadata: (current) =>
-          reopened ? withdrawnTranscript(current, hiding) : {},
+          reopened &&
+          (ofOther || ofCurrentRecording(latest, current) === current)
+            ? withdrawnTranscript(current, hiding)
+            : {},
       }
     );
 
@@ -4010,6 +4138,7 @@ export class SessionController {
         minutes: withdrawn.minutes,
         reviewed: withdrawn.reviewed,
         vouchedTimeHidden: withdrawn.vouchedTimeHidden,
+        earlierRecording: withdrawn.earlierRecording,
       })
       .catch(() => null);
     await this.alerts?.dismissKey?.(closedPartWithdrawFailedKey(recordId));
@@ -4118,8 +4247,11 @@ export class SessionController {
           // the closed parts out or the transcript shows time that is hidden:
           // then both go offline and both are made again.
           precondition: (existing, current) => {
-            const metadata = metadataOf(
-              current as unknown as Record<string, unknown> | undefined
+            const metadata = ofCurrentRecording(
+              existing,
+              metadataOf(
+                current as unknown as Record<string, unknown> | undefined
+              )
             );
             if (
               needsWithdrawal(existing, metadata) ||
@@ -4143,7 +4275,8 @@ export class SessionController {
               ? [existing.public_file as string]
               : [],
           patchMetadata: (current) =>
-            withdrawn
+            withdrawn &&
+            ofCurrentRecording(withdrawn.capture, current) === current
               ? withdrawnTranscript(current, withdrawn.capture.segments)
               : {},
         }

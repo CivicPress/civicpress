@@ -575,7 +575,7 @@ describe('RedactionWorker', () => {
     // Pin the mechanism, not just the outcome: a numeric page size here would
     // reintroduce the truncation the moment a deployment outgrew it.
     expect(records.listRecords).toHaveBeenCalledWith(
-      expect.objectContaining({ limit: 'all' })
+      expect.objectContaining({ limit: 'all', includeInternalOnly: true })
     );
   });
 

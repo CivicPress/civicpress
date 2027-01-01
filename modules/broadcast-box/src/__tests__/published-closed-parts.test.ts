@@ -227,6 +227,25 @@ describe('PublishedClosedPartsSweep', () => {
     ]);
   });
 
+  it('judges a transcript by the recording it was made from', async () => {
+    const r: any = record('a', {
+      av_file: 'raw-2',
+      transcript_av_file: 'raw-1',
+      all_public: undefined,
+      public_file: 'pub-2',
+      closed_parts_rule: 1,
+    });
+    r.metadata.media = {
+      transcript_data: { segments: [{ start: 25, end: 26 }] },
+    };
+    const t = setup([r]);
+    expect(await t.sweep.runOnce()).toEqual({ withdrawn: 0, failed: 0 });
+    expect(t.byId.get('a').metadata.capture.public_file).toBe('pub-2');
+    // Control: the same transcript, made from the current recording.
+    r.metadata.capture.transcript_av_file = 'raw-2';
+    expect(await t.sweep.runOnce()).toMatchObject({ withdrawn: 1 });
+  });
+
   it('an original that could not be looked up is not called missing', async () => {
     const t = setup([record('a', { public_file: 'pub-a' })]);
     t.storage.getFileById.mockRejectedValue(new Error('storage down'));

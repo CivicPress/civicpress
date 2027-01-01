@@ -123,6 +123,49 @@ describe('closedWindows', () => {
     expect(closedWindows(session(metadata, null), 3600)[0]!.end).toBe(3065);
   });
 
+  describe('after the device stopped capturing (restart)', () => {
+    const closes = [{ at: at(3660) }];
+    const interruptedAt = at(3600);
+    const end = (stopS: number, metadata: any, length = 3600) =>
+      closedWindows(session(metadata, stopS), length);
+
+    it.each([
+      ['unconfirmed', { unconfirmedCloses: closes }],
+      [
+        'kept for the resume',
+        { visibilityPendingResume: { visibility: 'in_camera', at: at(3660) } },
+      ],
+    ])('a press %s closes only the last seconds', (_w, press) => {
+      for (const stop of [3900, 7500]) {
+        expect(end(stop, { ...press, interruptedAt })).toEqual([
+          { start: 3595, end: 3600 },
+        ]);
+      }
+    });
+
+    it('a press before it is counted back from there, not from the stop', () => {
+      const metadata = { unconfirmedCloses: [{ at: at(3000) }], interruptedAt };
+      expect(end(7500, metadata)).toEqual([{ start: 2995, end: 3600 }]);
+      // Lost time nobody reported still moves it earlier.
+      expect(end(7500, metadata, 3500)[0]!.start).toBe(2895);
+    });
+
+    it('whatever was recorded after it all the same is closed', () => {
+      const metadata = { unconfirmedCloses: closes, interruptedAt };
+      expect(end(7500, metadata, 5000)).toEqual([{ start: 3595, end: 5000 }]);
+    });
+
+    it('a press before the resume closes what came after the resume', () => {
+      const metadata = {
+        unconfirmedCloses: closes,
+        resumes: [{ at: at(4000), interruptedAt, gapSeconds: 400 }],
+      };
+      expect(end(7500, metadata, 7100)).toEqual([{ start: 3595, end: 7100 }]);
+      // A gap nobody reported before: what came after the resume counts.
+      expect(end(7500, metadata, 7000)[0]!.start).toBe(3495);
+    });
+  });
+
   it('closes everything when the press cannot be placed', () => {
     const lost = { startedAt: undefined, stoppedAt: undefined };
     expect(closedWindows({ ...lost, metadata: press() }, 600)).toEqual([

@@ -368,6 +368,8 @@ export class BroadcastBoxAlerts {
     reviewed?: boolean;
     /** Time nobody declared, vouched for by a manual publish, is hidden. */
     vouchedTimeHidden?: boolean;
+    /** They were made from an earlier recording than the current one. */
+    earlierRecording?: boolean;
   }): Promise<number | null> {
     const verb = input.underway ? 'are being taken' : 'were taken';
     const minutes =
@@ -386,15 +388,18 @@ export class BroadcastBoxAlerts {
         'A part of the meeting is declared closed. The public video and ' +
         'transcript did not leave that part out for certain, so both ' +
         `${verb} offline. ` +
-        (input.original === 'present'
-          ? 'The video is made again without the closed part if redaction ' +
-            'runs on this server, and the transcript if transcription does; ' +
-            'otherwise they stay offline. '
-          : input.original === 'missing'
-            ? 'The original recording was not found in storage, so they ' +
-              'cannot be made again automatically. '
-            : 'Storage could not be read, so it is not known whether the ' +
-              'original recording is there to make them again. ') +
+        (input.earlierRecording
+          ? 'They were made from an earlier recording of this record and are ' +
+            'not made again automatically. '
+          : input.original === 'present'
+            ? 'The video is made again without the closed part if redaction ' +
+              'runs on this server, and the transcript if transcription does; ' +
+              'otherwise they stay offline. '
+            : input.original === 'missing'
+              ? 'The original recording was not found in storage, so they ' +
+                'cannot be made again automatically. '
+              : 'Storage could not be read, so it is not known whether the ' +
+                'original recording is there to make them again. ') +
         (input.reviewed
           ? 'The transcript had been reviewed: a new one is automatic and ' +
             'must be reviewed again. '

@@ -393,6 +393,37 @@ describe('closed session', () => {
       expect(sent()).not.toContain('stream.stop');
     });
 
+    it('when it stopped capturing is kept until it captures again', async () => {
+      const interrupted = new Date(Date.now() - 60_000).toISOString();
+      const held = (clientId: string) =>
+        controller.handleHeldSession(
+          DEVICE,
+          { session_id: ID, visibility: 'public', interrupted_at: interrupted },
+          { clientId }
+        );
+      tracker.setProtocol(DEVICE, { resume_capture: 1 });
+      expect(await held('client-1')).toBe('resume_failed');
+      expect((await meta()).interruptedAt).toBe(interrupted);
+      await close(); // kept for a resume that has not come
+      expect((await meta()).interruptedAt).toBe(interrupted);
+      reply = () => ack();
+      expect(await held('client-2')).toBe('resumed');
+      expect((await meta()).interruptedAt).toBeUndefined();
+      expect((await meta()).resumes![0]!.interruptedAt).toBe(interrupted);
+    });
+
+    it('a status that says it captures ends the interruption', async () => {
+      const interruptedAt = new Date().toISOString();
+      await sessions.update(ID, { metadata: { interruptedAt } });
+      await hold(false);
+      await controller.settleHeldSessions();
+      expect((await meta()).interruptedAt).toBe(interruptedAt);
+      await status(false, Date.now(), 'public');
+      await vi.waitFor(async () =>
+        expect((await meta()).interruptedAt).toBeUndefined()
+      );
+    });
+
     it('a resume in camera does not hide that it is still on', async () => {
       await close().catch(() => {});
       asked.length = 0;

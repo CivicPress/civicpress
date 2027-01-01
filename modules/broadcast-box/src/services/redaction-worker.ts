@@ -176,6 +176,7 @@ export interface RedactionRecordStore {
     type?: string;
     limit?: number | 'all';
     offset?: number;
+    includeInternalOnly?: boolean;
   }): Promise<{ records: ScannedRecordRow[] }>;
   getRecord(id: string): Promise<Record<string, any> | null>;
   /**
@@ -492,6 +493,7 @@ export class RedactionWorker {
     const { records: rows } = await records.listRecords({
       type: 'session',
       limit: 'all',
+      includeInternalOnly: true,
     });
     for (const row of rows) {
       if (this.stopRequested) break;

@@ -31,6 +31,7 @@ export interface BackfillRecordStore {
     type?: string;
     limit?: number | 'all';
     offset?: number;
+    includeInternalOnly?: boolean;
   }): Promise<{ records: Array<{ id: string }> }>;
   getRecord(id: string): Promise<Record<string, any> | null>;
   updateRecord(
@@ -117,13 +118,20 @@ export async function backfillPublicRaws(opts: {
   const { records: sessionIds } = await records.listRecords({
     type: 'session',
     limit: 'all',
+    includeInternalOnly: true,
   });
   for (const { id } of sessionIds) {
     const rec = await records.getRecord(id);
     if (!rec) continue;
     const capture = rec.metadata?.capture ?? rec.capture ?? {};
     if (capture.av_file) avFileToRecord.set(String(capture.av_file), id);
-    if (capture.public_file) publicFileIds.add(String(capture.public_file));
+    // Of earlier recordings too, while their public video is still attached.
+    for (const made of [
+      capture,
+      ...Object.values<any>(capture.other_recordings ?? {}),
+    ]) {
+      if (made?.public_file) publicFileIds.add(String(made.public_file));
+    }
   }
 
   const publicFiles = await storage.listFiles('recordings');

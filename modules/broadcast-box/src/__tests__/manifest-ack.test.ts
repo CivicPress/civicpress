@@ -955,6 +955,35 @@ describe('a manifest and a manual publish', () => {
     expect(h.notifier.systemError).toHaveBeenCalledTimes(1);
   });
 
+  it('a press after the box stopped recording hides only the last seconds', async () => {
+    const h = await makeHarness({ redaction_status: 'pending' });
+    const T0 = Date.parse('2026-06-01T10:00:00.000Z');
+    const at = (s: number) => new Date(T0 + s * 1000);
+    h.sessions.push({
+      startedAt: at(0),
+      stoppedAt: at(7500),
+      metadata: {
+        interruptedAt: at(3600).toISOString(),
+        visibilityPendingResume: {
+          visibility: 'in_camera',
+          at: at(3660).toISOString(),
+        },
+      },
+    });
+    await h.send(
+      signedPayload({
+        duration_s: 3600,
+        segments: [{ start: 0, end: 3600, visibility: 'public' }],
+      })
+    );
+    const { capture } = h.records.byId.get(RECORD).metadata;
+    expect(capture.segments).toEqual([
+      { start: 0, end: 3595, visibility: 'public' },
+      { start: 3595, end: 3600, visibility: 'in_camera' },
+    ]);
+    expect(resolveVisibility(capture).kind).toBe('partial');
+  });
+
   describe('another recording for the same record', () => {
     const RAW_2 = 'raw-2';
     const PART_2 = [
@@ -999,6 +1028,108 @@ describe('a manifest and a manual publish', () => {
       };
     }
 
+    const OPEN = [{ start: 0, end: 60, visibility: 'public' }];
+    const EARLIER_PUBLIC = {
+      redaction_status: 'complete',
+      closed_parts_rule: 1,
+      public_file: PUBLIC_FILE,
+      duration_s: 60,
+      segments: OPEN,
+      manifest_content_digest: 'd1',
+    };
+    /** A transcript with a line inside the closed part of both recordings. */
+    const reviewed = (start = 70, end = 75) => ({
+      transcript_status: 'reviewed',
+      media: { transcript_data: { segments: [{ start, end, text: 'x' }] } },
+    });
+    const keysOf = (h: Harness) =>
+      h.notifier.systemError.mock.calls.map((c: any[]) => c[0].dedupeKey);
+
+    it.each([
+      ['a closed part', PART_2],
+      ['no segments', []],
+    ])(
+      'its manifest with %s leaves the transcript of the earlier one alone',
+      async (_w, segments) => {
+        for (const transcript_av_file of ['raw-1', undefined]) {
+          const t = await twoSessions({ ...EARLIER_PUBLIC, transcript_av_file });
+          Object.assign(t.rec.metadata, reviewed());
+          await t.link();
+          expect(t.capture().transcript_av_file).toBe('raw-1');
+          await t.h.send(manifest(RAW_2, segments, 120));
+          expect(t.rec.metadata).toMatchObject(reviewed());
+          expect(t.h.notifier.systemError).not.toHaveBeenCalled();
+        }
+      }
+    );
+
+    it('nor does a Retry, or a closed part declared once its video is public', async () => {
+      const t = await twoSessions({ ...EARLIER_PUBLIC });
+      Object.assign(t.rec.metadata, reviewed());
+      await t.link();
+      await t.h.send(second);
+      await t.h.controller.overrideRedaction(RECORD, 'retry', 'clerk');
+      expect(t.rec.metadata).toMatchObject(reviewed());
+      Object.assign(t.capture(), {
+        public_file: 'public-2',
+        closed_parts_rule: 1,
+        redaction_status: 'complete',
+      });
+      await t.h.send(
+        manifest(RAW_2, [{ start: 0, end: 120, visibility: 'in_camera' }], 120)
+      );
+      expect(t.capture().public_file).toBeNull();
+      expect(t.rec.metadata).toMatchObject(reviewed());
+    });
+
+    it('a video published by hand stays, and goes offline when its manifest closes a part', async () => {
+      // Time after 60 s is described by nobody: the publish vouched for it.
+      const t = await twoSessions({
+        ...EARLIER_PUBLIC,
+        all_public: true,
+        published_by_hand_at: 'then',
+      });
+      await t.link();
+      await t.link('bs-2', 'raw-3');
+      expect(t.rec.attachedFiles).toEqual([
+        { id: PUBLIC_FILE },
+        { id: 'agenda' },
+      ]);
+      const earlier = () => t.capture().other_recordings['raw-1'];
+      expect(earlier()).toMatchObject({
+        segments: OPEN,
+        public_file: PUBLIC_FILE,
+        published_by_hand_at: 'then',
+      });
+      await t.h.send(manifest('raw-1', OPEN, 90));
+      expect(earlier()).toMatchObject({ published_by_hand_at: 'then' });
+      expect(t.rec.attachedFiles).toHaveLength(2);
+      await t.h.send(
+        manifest('raw-1', [...OPEN, { start: 60, end: 90, visibility: 'in_camera' }], 90)
+      );
+      expect(t.rec.attachedFiles).toEqual([{ id: 'agenda' }]);
+      expect(earlier().public_file).toBeUndefined();
+      expect(keysOf(t.h)).toContain(`bb:closed-part-withdrawn:${RECORD}`);
+    });
+
+    it('takes offline, and says so, what may show a closed part of the earlier one', async () => {
+      const t = await twoSessions({ ...published, segments: SEGMENTS });
+      Object.assign(t.rec.metadata, reviewed(25, 30));
+      await t.link();
+      expect(t.rec.attachedFiles).toEqual([{ id: 'agenda' }]);
+      expect(t.rec.metadata.transcript_status).toBeUndefined();
+      expect(t.rec.metadata.media).toBeUndefined();
+      expect(t.capture().other_recordings['raw-1']).toEqual({
+        segments: SEGMENTS,
+      });
+      expect(t.h.notifier.systemError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          dedupeKey: `bb:closed-part-withdrawn:${RECORD}`,
+          body: expect.stringContaining('earlier recording'),
+        })
+      );
+    });
+
     it('is not vouched for by the publish or the segments of the earlier one', async () => {
       const t = await twoSessions({
         ...published,
@@ -1014,9 +1145,8 @@ describe('a manifest and a manual publish', () => {
         closed_parts_rule: null,
         segments: [],
         manifest_content_digest: null,
-        published_by_hand_at: 'then',
+        published_by_hand_at: null,
       });
-      expect(t.rec.attachedFiles).toEqual([{ id: 'agenda' }]);
       expect(t.decide().kind).toBe('hold');
     });
 

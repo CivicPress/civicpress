@@ -140,6 +140,24 @@ function knownGapsBefore(metadata: SessionMetadata, atMs: number): number {
   return lostAt === null ? gaps : gaps + (atMs - lostAt) / 1000;
 }
 
+/**
+ * The time without capture (a device restart) that `ms` falls in, if any:
+ * from `from` until `to`, or until the end when it was never resumed.
+ */
+function captureGapAt(
+  metadata: SessionMetadata,
+  ms: number
+): { from: number; to?: number } | undefined {
+  const gaps = (metadata.resumes ?? []).map((r) => ({
+    from: Date.parse(r.interruptedAt ?? ''),
+    to: Date.parse(r.at) as number | undefined,
+  }));
+  if (metadata.interruptedAt) {
+    gaps.push({ from: Date.parse(metadata.interruptedAt), to: undefined });
+  }
+  return gaps.find((g) => g.from <= ms && (g.to === undefined || ms < g.to));
+}
+
 /** The asked-for closed time in seconds of a recording of `durationS`. */
 export function closedWindows(
   session: Pick<BroadcastSession, 'startedAt' | 'stoppedAt' | 'metadata'>,
@@ -147,17 +165,33 @@ export function closedWindows(
 ): TimeRange[] {
   const metadata = session.metadata ?? {};
   const startMs = session.startedAt?.getTime() ?? NaN;
-  const stopMs = session.stoppedAt?.getTime() ?? NaN;
+  // Where the recording ends: at the stop, or where the device stopped
+  // capturing when it never resumed.
+  const stopMs = metadata.interruptedAt
+    ? Date.parse(metadata.interruptedAt)
+    : (session.stoppedAt?.getTime() ?? NaN);
   return mergeRanges(
     closePresses(metadata).map((c) => {
-      const placed = (ms: number) => [
+      /** Position counted from the start, and back from the end. */
+      const placed = (ms: number, backMs = ms) => [
         (ms - startMs) / 1000 - knownGapsBefore(metadata, ms),
-        durationS - (stopMs - ms) / 1000,
+        durationS - (stopMs - backMs) / 1000,
       ];
-      const positions = placed(Date.parse(c.at)).filter(Number.isFinite);
+      const pressMs = Date.parse(c.at);
+      // Pressed while nothing was captured: what was recorded before the gap
+      // is not affected, what came after it is closed.
+      const gap = captureGapAt(metadata, pressMs);
+      const positions = (
+        gap ? placed(gap.from, gap.to ?? gap.from) : placed(pressMs)
+      ).filter(Number.isFinite);
       const from = positions.length ? Math.min(...positions) : 0;
-      // Beyond the end: the press cannot be placed, so all of it is closed.
-      const start = from >= durationS ? 0 : Math.max(0, from - CLOSE_MARGIN_S);
+      // Beyond the end: the press cannot be placed, so all of it is closed,
+      // unless nothing was recorded after it.
+      const atEnd = !!gap && gap.to === undefined;
+      const start =
+        from >= durationS && !atEnd
+          ? 0
+          : Math.max(0, Math.min(from, durationS) - CLOSE_MARGIN_S);
       // Known gaps are an estimate: they shorten closed time only when the
       // position counted back from the stop bears them out.
       const untilMs = c.until ? Date.parse(c.until) : NaN;

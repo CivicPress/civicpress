@@ -402,8 +402,10 @@ describe('a closed session over the real wire (real realtime + mounted module)',
     );
   }, 30000);
 
-  it('start-up: a recording published over a closed part goes offline', async () => {
+  // Public reads go by status alone: an internal_only record counts too.
+  it.each([null, 'internal_only'])('start-up: a recording published over a closed part goes offline (workflow state %s)', async (workflowState) => {
     const recordId = await seedSessionRecord();
+    await recordManager.updateRecord(recordId, { workflowState }, SYSTEM_USER);
     await recordManager.mergeCapture(
       recordId,
       {
@@ -418,6 +420,7 @@ describe('a closed session over the real wire (real realtime + mounted module)',
     );
     const { container } = await mount();
     expect(container.isRegistered('broadcastBoxBroadcastWatch')).toBe(true);
+    expect(container.isRegistered('broadcastBoxEnrollmentCleanup')).toBe(true);
     await vi.waitFor(async () => {
       const { capture } = (await recordManager.getRecord(recordId)).metadata;
       expect(capture).toMatchObject({ all_public: null, public_file: null });

@@ -452,6 +452,12 @@ export interface SessionMetadata {
   };
 
   /**
+   * The device holds the session after a restart: when it stopped capturing.
+   * Removed once it captures into the session again.
+   */
+  interruptedAt?: string;
+
+  /**
    * P2 contract section 5: the device restarted during the meeting and
    * capture was resumed into this session (newest last, capped).
    */

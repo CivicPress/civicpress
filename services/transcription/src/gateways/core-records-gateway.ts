@@ -69,6 +69,7 @@ export interface RecordStore {
     type?: string;
     limit?: number | 'all';
     offset?: number;
+    includeInternalOnly?: boolean;
   }): Promise<{ records: ScannedRecordRow[] }>;
   getRecord(id: string): Promise<CoreRecord | null>;
   /**
@@ -316,6 +317,7 @@ export class CoreRecordsGateway implements RecordsGateway {
     const { records } = await this.opts.records.listRecords({
       type: 'session',
       limit: 'all',
+      includeInternalOnly: true,
     });
     return records;
   }
