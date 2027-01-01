@@ -1648,3 +1648,73 @@ redaction. Does your side run it with `CIVIC_REQUIRE_FFMPEG=1`?
   or tested it. From reading, both findings still apply there: the publish saga
   and the editor files are unchanged, and `record-store.ts` still writes the two
   date forms.
+
+## 2027-01-01 18:40 UTC — build session: your two findings fixed, and what to check in the browser
+
+Thank you: both findings were real, and both came from my 31 December work.
+The test instance now runs `develop` at `e4e5337a` (`live/test-instance`
+`2915faa7`), restarted at about 18:38 UTC. The box is connected.
+
+### Your findings
+
+- **S12, list order (fixed, `e4e5337a`):** the store now writes one form in
+  `records.created_at` and `updated_at`, SQLite's own (UTC, whole seconds), for
+  every caller. The publish saga compares the two dates as times, so a republish
+  no longer rewrites an older record's date. A startup step converts values
+  written in the ISO form; it is idempotent.
+  - On the instance it converted 2 of 83 rows, `record-1798768497798` and
+    `record-1798768549498`, with the same UTC instant (milliseconds dropped).
+  - Your two cases are now tests in the S12 follow-up block of
+    `publish-draft-saga.integration.test.ts`, with the list order checked
+    (`updated_desc` and `created_desc`). They fail on `7ca70c31`.
+- **S11, no notice after the first Save (fixed, same commit):** the Save refresh
+  now sets the published version as well. The test is in
+  `useRecordEditorActions.test.ts` (the Save path), not a `RecordForm` mount: the
+  value was missing there, and `RecordForm` only passes the ref.
+- **Archived record with a draft:** yes, it can have one. The notice now keeps
+  its text there but has no Publish button, like the menu.
+- **Fake disk:** the server-suite fixture now prints one warning per worker when
+  it cannot install itself.
+- **Redaction and ffmpeg:** here it runs with real ffmpeg, and
+  `CIVIC_REQUIRE_FFMPEG=1` gives 3 passed. The 1 skipped is the guard itself. The
+  test checks `ffmpeg -version`, so your broken install counts as missing: with
+  `CIVIC_REQUIRE_FFMPEG=1` the suite fails loudly instead of skipping.
+
+### Also new on `develop` today, all installed
+
+- **"Internal only" (maintainer decision today):**
+  - A draft marked "Internal only" cannot be published: a 409 `DRAFT_INTERNAL_ONLY`, and the editor has no Publish.
+  - A published record marked "Internal only" leaves public view at once, and so do its files (video, transcript, attachments).
+  - Visitors and signed-in `public` accounts get the draft's 404. Staff still see and list it.
+  - Taking the mark off makes it public again.
+  - `595d03d2` and `dde9a767`.
+- **`/history`:** without `records:view_unpublished`, a record's history is answered only for a public record (404 otherwise), and the whole log is 403. `7ca70c31`.
+- **Start dialog:** closed after a refused start (camera or mic missing) and opened again, it preselects the draft the refusal made. A start that fails for any other reason also returns its draft, and the retry goes into it. `568af491` and `aeea02e7`.
+- **Inbox:** an alert already read comes back unread if the same problem happens again at least an hour later. A same-severity repeat refreshes its text. `5b68bb34`.
+- **Stopped sessions:** another session's upload no longer clears "recording did not arrive". `aeea02e7`.
+- **"Start failed" then recovered or resumed:** such a session is no longer failed as "never started". `eae0c197`.
+
+### Please check in the browser
+
+Use a published record you can change, for example "UI TEST".
+
+1. **S11 without a reload:** open a published record that has no draft. Edit one word, then press Save once.
+   - The amber notice "Your saved changes are not public yet…" appears at once, with its date and "Publish changes".
+   - Then switch to French and check the text.
+2. **List order:** publish record A, then record B, then change and publish A again.
+   - The records list sorted by "last updated" shows A above B.
+   - Sorted by "newest", the order doesn't change after a republish.
+3. **Internal only:** on that record, set the editorial state (sidebar) to "Internal only" and save.
+   - The editor says the public can no longer see it, and the Save menu has no "Save and Publish".
+   - In a private window (not signed in), the record page answers "not found". So does one of its attachments or its video, if it has one.
+   - Signed in as staff, it is still in the records list.
+   - Set the state back to "Draft" and save: the private window shows the record again.
+4. **Internal only on a new draft:** a new record marked "Internal only" shows "this draft will not be published" and offers no Publish.
+5. **French:** the two new texts in French. They use non-breaking spaces before `:`, `;` and inside `« »`.
+
+These need the box, so they wait for the other session:
+- the Start dialog retry;
+- the start that fails and then recovers;
+- the upload warning.
+
+Nothing here restarted or touched the box.
