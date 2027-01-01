@@ -72,22 +72,33 @@ export interface BroadcastDevice {
    * known: it is offline, or has no such page.
    */
   control?: ControlPage;
+  /** Where that page was open at its last report, while `control` is absent. */
+  lastControl?: ControlPageAddress;
+}
+
+export interface ControlPageAddress {
+  /** The page is open. */
+  running: boolean;
+  port: number;
+  addresses: string[];
 }
 
 /** What an appliance reports about its own control page. */
-export interface ControlPage {
-  /** On: somebody created a PIN for it. */
+export interface ControlPage extends ControlPageAddress {
+  /** Somebody created a PIN for it. */
   enabled: boolean;
-  port: number;
-  addresses: string[];
   /** SHA-256 of its certificate, lower-case hex. */
   fingerprint: string | null;
+  /** Many wrong PINs were tried during the last hour. */
+  wrong_pins: boolean;
   error: string | null;
 }
 
-/** The web addresses of an appliance's control page, while it is on. */
-export function controlPageUrls(control: ControlPage | undefined): string[] {
-  if (!control?.enabled || !control.port) return [];
+/** The web addresses of an appliance's control page, while it is open. */
+export function controlPageUrls(
+  control: ControlPageAddress | undefined
+): string[] {
+  if (!control?.running || !control.port) return [];
   return control.addresses.map((a) =>
     a.includes(':')
       ? `https://[${a}]:${control.port}/`

@@ -29,14 +29,17 @@ const fingerprint = computed(
 );
 
 const pin = ref('');
-const notRunning = ref(false);
+// There is a PIN, but the box has not opened its page (yet).
+const notRunning = computed(
+  () =>
+    props.connected && control.value?.enabled === true && !control.value.running
+);
 const asking = ref<'replace' | 'remove' | null>(null);
 const busy = ref(false);
 const error = ref('');
 
 const reset = () => {
   pin.value = '';
-  notRunning.value = false;
   asking.value = null;
   error.value = '';
 };
@@ -48,6 +51,7 @@ const ERRORS: Record<string, string> = {
   PIN_NOT_CONFIRMED: 'notConfirmed',
   DEVICE_NOT_CONNECTED: 'offline',
   CERTIFICATE_MISMATCH: 'certificateMismatch',
+  CERTIFICATE_NOT_LIMITED: 'certificateNotLimited',
   CERTIFICATE_UNREACHABLE: 'certificateUnreachable',
 };
 const run = async (task: (deviceId: string) => Promise<void>) => {
@@ -72,14 +76,12 @@ const createPin = () =>
     // The dialog was closed, or shows another box: the PIN is not shown.
     if (!open.value || props.device?.id !== deviceId) return;
     pin.value = made.pin;
-    notRunning.value = !made.enabled;
     emit('changed');
   });
 const removePin = () =>
   run(async (deviceId) => {
     await bb.removeControlPin(deviceId);
     pin.value = '';
-    notRunning.value = false;
     emit('changed');
   });
 const downloadCertificate = () =>
@@ -130,16 +132,16 @@ const downloadCertificate = () =>
           <p class="text-sm">{{ k('newPin') }}</p>
           <p class="text-3xl font-mono tracking-widest">{{ pin }}</p>
           <p class="text-sm font-semibold">{{ k('onlyOnce') }}</p>
-          <p
-            v-if="notRunning"
-            class="text-sm text-error"
-            data-testid="control-not-running"
-          >
-            {{ k('notRunning') }}
-          </p>
         </div>
 
-        <template v-if="control?.enabled">
+        <p
+          v-if="notRunning"
+          class="text-sm text-error"
+          data-testid="control-not-running"
+        >
+          {{ k('notRunning') }}
+        </p>
+        <template v-if="control?.running">
           <div v-if="urls.length > 0">
             <p class="text-sm font-medium">{{ k('address') }}</p>
             <p v-for="url in urls" :key="url">
@@ -177,7 +179,7 @@ const downloadCertificate = () =>
           </div>
         </template>
         <p
-          v-else-if="connected && !pin"
+          v-else-if="connected && !pin && !control?.enabled"
           class="text-sm"
           data-testid="control-off"
         >

@@ -10,6 +10,8 @@ const K = 'settings.broadcastBox.controlPage';
 
 const on = {
   enabled: true,
+  running: true,
+  wrong_pins: false,
   port: 8792,
   addresses: ['192.0.2.7'],
   fingerprint: 'ab'.repeat(32),
@@ -56,7 +58,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('ControlPageDialog', () => {
   it('creates a PIN and shows it once: closing the dialog forgets it', async () => {
-    const w = await show({ ...on, enabled: false });
+    const w = await show({ ...on, enabled: false, running: false });
     expect(at(w, 'off').exists()).toBe(true);
     expect(at(w, 'address').exists()).toBe(false);
     await press(w, 'create');
@@ -75,7 +77,7 @@ describe('ControlPageDialog', () => {
   it('a PIN that arrives after the dialog was closed is not shown', async () => {
     let arrive: (v: unknown) => void = () => {};
     api.mockReturnValue(new Promise((r) => (arrive = r)));
-    const w = await show({ ...on, enabled: false });
+    const w = await show({ ...on, enabled: false, running: false });
     await press(w, 'create');
     await w.setProps({ open: false });
     arrive({ success: true, pin: '01234567', enabled: true });
@@ -89,6 +91,17 @@ describe('ControlPageDialog', () => {
     expect(at(w, 'address').attributes('href')).toBe('https://192.0.2.7:8792/');
     expect(at(w, 'fingerprint').text()).toBe(Array(32).fill('AB').join(':'));
     expect(at(w, 'advice').text()).toBe(`${K}.advice`);
+  });
+
+  it('a PIN without an open page: says so, and gives no address', async () => {
+    const w = await show({ ...on, running: false });
+    expect(at(w, 'not-running').text()).toBe(`${K}.notRunning`);
+    for (const id of ['address', 'certificate', 'off', 'create']) {
+      expect(at(w, id).exists()).toBe(false);
+    }
+    expect(at(w, 'replace').exists()).toBe(true);
+    await w.setProps({ device: { id: 'dev-1', control: on } as any });
+    expect(at(w, 'not-running').exists()).toBe(false);
   });
 
   it('replacing and removing ask first', async () => {
@@ -113,7 +126,7 @@ describe('ControlPageDialog', () => {
     ['SOMETHING', 'failed'],
   ])('%s is explained', async (code, key) => {
     api.mockRejectedValue({ data: { error: { code } } });
-    const w = await show({ ...on, enabled: false });
+    const w = await show({ ...on, enabled: false, running: false });
     await press(w, 'create');
     expect(at(w, 'failed').text()).toContain(`${K}.${key}`);
     expect(at(w, 'pin').exists()).toBe(false);
@@ -132,6 +145,7 @@ describe('ControlPageDialog', () => {
     expect(click).toHaveBeenCalledTimes(1);
     for (const [code, key] of [
       ['CERTIFICATE_MISMATCH', 'certificateMismatch'],
+      ['CERTIFICATE_NOT_LIMITED', 'certificateNotLimited'],
       ['CERTIFICATE_UNREACHABLE', 'certificateUnreachable'],
     ]) {
       api.mockRejectedValue({ data: { error: { code } } });

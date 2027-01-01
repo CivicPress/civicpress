@@ -995,6 +995,7 @@
         "certificate": "Télécharger le certificat",
         "certificateMismatch": "Le certificat trouvé à cette adresse n'est pas celui de ce boîtier. Il n'a pas été téléchargé. N'utilisez pas la page et avisez la personne responsable du réseau.",
         "certificateUnreachable": "CivicPress ne peut pas joindre la page du boîtier. Ouvrez l'adresse sur l'appareil du greffe et comparez l'empreinte ci-dessus avec celle que le navigateur affiche.",
+        "certificateNotLimited": "Le certificat de ce boîtier pourrait aussi se porter garant d'autres sites Web. Il n'a pas été téléchargé. Ne l'installez pas et avisez la personne responsable du boîtier.",
         "advice": "Écrivez l'adresse et le NIP sur une carte pour le greffe. Si ni CivicPress ni la page du boîtier ne fonctionnent, débranchez la caméra et le microphone, pas l'alimentation.",
         "create": "Créer un NIP",
         "replace": "Remplacer le NIP",
@@ -1279,7 +1280,8 @@
         "reminderPrivate": "À huis clos depuis {minutes} minutes, enregistré en privé. Revenez en public quand la discussion est terminée.",
         "reminder": "À huis clos depuis {minutes} minutes. Revenez en public quand la discussion est terminée.",
         "reminderTab": "Huis clos depuis {minutes} min",
-        "controlPage": "Page du boîtier :"
+        "controlPage": "Page du boîtier :",
+        "controlPageLastKnown": "Page du boîtier (dernière adresse connue) :"
       },
       "redactionHold": {
         "visibilityUnknown": "En attente de révision : l'appareil n'a pas indiqué quelles parties de la séance étaient à huis clos, donc rien n'a été publié.",

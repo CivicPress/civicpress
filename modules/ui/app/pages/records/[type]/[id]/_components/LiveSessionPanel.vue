@@ -191,7 +191,8 @@ const latestFailed = (list: BroadcastSession[]) => {
 // The device, for its features, its own page and the names of its inputs.
 // Not everybody may see devices: the panel works without it.
 const device = ref<BroadcastDevice | null>(null);
-// Kept when the device goes offline: that is when its page is needed.
+// The last known address when the device is offline: that is when its page is
+// needed.
 const controlUrls = ref<string[]>([]);
 const loadDevice = async () => {
   const id = session.value?.deviceId;
@@ -202,7 +203,7 @@ const loadDevice = async () => {
   const found = list.find((d) => d.id === id);
   if (!found) return;
   device.value = found;
-  if (found.control) controlUrls.value = controlPageUrls(found.control);
+  controlUrls.value = controlPageUrls(found.control ?? found.lastControl);
 };
 const noControlPage = computed(() => {
   if (!device.value || controlUrls.value.length > 0) return false;
@@ -241,6 +242,8 @@ const openReturnWindow = () => {
 watch(visibility, (next) => {
   if (next === 'in_camera') closeOpen.value = false;
   else refusal.value = null;
+  // It says what the state was before this.
+  switchError.value = '';
 });
 
 /** What a refused return says; empty when it was not refused. */
@@ -270,6 +273,7 @@ const switchVisibility = async (
 ) => {
   const current = session.value;
   if (!current) return;
+  const before = visibility.value;
   busy.value = true;
   try {
     const updated = await bb.setSessionVisibility(current.id, next, options);
@@ -302,6 +306,8 @@ const switchVisibility = async (
       answers += 1;
       await load().catch(() => undefined);
       if (!session.value) return;
+      // Somebody else did it meanwhile.
+      if (before !== next && visibility.value === next) return;
     }
     refusal.value = next === 'public' ? sourceMissingOf(err) : null;
     if (refusal.value) {
@@ -849,7 +855,13 @@ onUnmounted(() => {
         class="mt-4 text-sm text-gray-600 dark:text-gray-400"
         data-testid="live-control-page"
       >
-        {{ t('settings.broadcastBox.live.controlPage') }}
+        {{
+          t(
+            device?.control
+              ? 'settings.broadcastBox.live.controlPage'
+              : 'settings.broadcastBox.live.controlPageLastKnown'
+          )
+        }}
         <a
           v-for="url in controlUrls"
           :key="url"

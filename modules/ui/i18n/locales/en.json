@@ -995,6 +995,7 @@
         "certificate": "Download the certificate",
         "certificateMismatch": "The certificate found at this address is not the one of this box. It was not downloaded. Do not use the page and tell the person who looks after the network.",
         "certificateUnreachable": "CivicPress cannot reach the box's page. Open the address on the clerk's device and compare the fingerprint above with the one the browser shows.",
+        "certificateNotLimited": "The certificate of this box could also vouch for other websites. It was not downloaded. Do not install it, and tell the person who looks after the box.",
         "advice": "Write the address and the PIN on a card for the clerk. If neither CivicPress nor the box's page works, unplug the camera and the microphone, not the power.",
         "create": "Create a PIN",
         "replace": "Replace the PIN",
@@ -1279,7 +1280,8 @@
         "reminderPrivate": "Closed for {minutes} minutes, recorded privately. Return to public when the closed discussion is over.",
         "reminder": "Closed for {minutes} minutes. Return to public when the closed discussion is over.",
         "reminderTab": "Closed for {minutes} min",
-        "controlPage": "The box's own page:"
+        "controlPage": "The box's own page:",
+        "controlPageLastKnown": "The box's own page (last known address):"
       },
       "redactionHold": {
         "visibilityUnknown": "Held for review: the device did not say which parts of the meeting were in camera, so nothing was published.",

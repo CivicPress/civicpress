@@ -747,6 +747,8 @@ describe('LiveSessionPanel', () => {
           capabilities: { protocol: { closed_recording: 1, control_page: 1 } },
           control: {
             enabled: true,
+            running: true,
+            wrong_pins: false,
             port: 8792,
             addresses: ['192.0.2.7', '2001:db8::7'],
             fingerprint: null,
@@ -921,6 +923,71 @@ describe('LiveSessionPanel', () => {
       expect(el(w, 'live-interrupted').exists()).toBe(false);
     });
 
+    it.each([
+      ['refused', refuse('ERR_CLOSED_ON_BOX'), 'closedOnBox'],
+      [
+        'not confirmed',
+        () => Promise.reject({ status: 502 }),
+        'notConfirmedStillInCamera',
+      ],
+    ])('a return %s, then public: the error goes', async (_w, answer, key) => {
+      const w = await show(closed(false, 'off'));
+      onVisibility = answer;
+      await goPublic(w);
+      expect(el(w, 'live-switch-error').text()).toContain(`live.${key}`);
+      list = [open('on')];
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(visibilityText(w)).toContain('live.public');
+      expect(el(w, 'live-switch-error').exists()).toBe(false);
+    });
+
+    it('a return refused because it is public already is no error', async () => {
+      const w = await show(closed(false, 'off'));
+      onVisibility = () => {
+        list = [open('on')];
+        return refuse('ERR_STATE_CHANGED')();
+      };
+      await goPublic(w);
+      expect(visibilityText(w)).toContain('live.public');
+      expect(el(w, 'live-switch-error').exists()).toBe(false);
+    });
+
+    it('an unconfirmed closing, then closed by somebody else: the error goes', async () => {
+      const w = await show(open('on'));
+      onVisibility = () => Promise.reject({ status: 502 });
+      await goInCamera(w);
+      expect(el(w, 'live-switch-error').exists()).toBe(true);
+      list = [closed(false, 'off')];
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(el(w, 'live-switch-error').exists()).toBe(false);
+    });
+
+    it('a page that is not open is not offered, and the closing warns', async () => {
+      devices[0].control.running = false;
+      const w = await show(open('on'));
+      expect(el(w, 'live-control-page').exists()).toBe(false);
+      await el(w, 'go-in-camera').trigger('click');
+      expect(el(w, 'close-no-box-page').exists()).toBe(true);
+    });
+
+    it('after a reload with the box offline: the last known address', async () => {
+      const { control, ...rest } = devices[0];
+      devices = [
+        {
+          ...rest,
+          lastControl: {
+            running: true,
+            port: control.port,
+            addresses: ['192.0.2.7'],
+          },
+        },
+      ];
+      const w = await show(closed(false, 'off'));
+      const page = el(w, 'live-control-page');
+      expect(page.text()).toContain('live.controlPageLastKnown');
+      expect(page.find('a').attributes('href')).toBe('https://192.0.2.7:8792/');
+    });
+
     it('a missing input: still closed, and another one can be chosen', async () => {
       const w = await show(closed(false, 'off'));
       onVisibility = refuse('ERR_SOURCE_MISSING', {
@@ -975,7 +1042,14 @@ describe('LiveSessionPanel', () => {
           .map((a) => a.attributes('href'));
       const both = ['https://192.0.2.7:8792/', 'https://[2001:db8::7]:8792/'];
       expect(links()).toEqual(both);
-      devices = [{ ...devices[0], control: undefined }];
+      const { addresses, port } = devices[0].control;
+      devices = [
+        {
+          ...devices[0],
+          control: undefined,
+          lastControl: { running: true, port, addresses },
+        },
+      ];
       list = [open('on')];
       await vi.advanceTimersByTimeAsync(5000);
       await el(w, 'go-in-camera').trigger('click'); // asks for the device again
