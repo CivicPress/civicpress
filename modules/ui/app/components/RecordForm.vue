@@ -568,6 +568,7 @@ const {
   draftSync,
   savedStatus,
   revertRefusedStatus,
+  publishedVersion,
 });
 
 // Save. Not while someone else holds the lock (the person's own lock never

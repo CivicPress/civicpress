@@ -7,8 +7,8 @@
  *
  * The module's BUILT disk-admission file: the API loads the module from
  * dist, and that one file instance is what its upload processor and media
- * jobs read. Skipped when the module is not built (tests that need it fail on
- * their own import, with a clearer error).
+ * jobs read. When the module is not built (or built before this hook) the
+ * fixture installs nothing and prints one warning per test worker.
  */
 import { beforeEach } from 'vitest';
 
@@ -31,6 +31,16 @@ try {
   install = mod.setDefaultStatfsForTests ?? null;
 } catch {
   install = null;
+}
+if (!install) {
+  // Say so: without it, a nearly full disk on this machine brings back the
+  // "Disk … full" refusals, with nothing pointing here (Mac check).
+  console.warn(
+    '[fake-disk] not installed: modules/broadcast-box/dist is missing or ' +
+      'older than setDefaultStatfsForTests. Build the module ' +
+      '(pnpm -C modules/broadcast-box run build), or uploads and media jobs ' +
+      'may be refused on a nearly full disk.'
+  );
 }
 
 beforeEach(() => {

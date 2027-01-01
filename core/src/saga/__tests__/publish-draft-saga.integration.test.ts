@@ -230,6 +230,130 @@ describe('PublishDraftSaga Integration', () => {
     });
   });
 
+  describe('S12 follow-up: one date form, so lists keep their order (Mac check of 2fb72349)', () => {
+    const DB_FORM = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+    let run = 0;
+    const makeDraft = (id: string, body: string) =>
+      db.createDraft({
+        id,
+        title: id,
+        type: 'bylaw',
+        status: 'published',
+        markdown_body: body,
+        metadata: JSON.stringify({ author: 'testuser' }),
+        author: 'testuser',
+        created_by: 'testuser',
+      });
+    const publish = async (id: string) => {
+      run += 1;
+      const saga = new PublishDraftSaga(
+        db,
+        recordManager,
+        civic.getGitEngine(),
+        civic.getHookSystem(),
+        civic.getIndexingService(),
+        testDir
+      );
+      const result = await sagaExecutor.execute(saga, {
+        correlationId: `s12b-${run}`,
+        idempotencyKey: `s12b-${run}`,
+        startedAt: new Date(),
+        draftId: id,
+        user: testUser,
+        metadata: { recordId: id, draftId: id },
+      });
+      expect(result.compensated).toBe(false);
+    };
+    const row = async (id: string) =>
+      (
+        await db.getAdapter().query<{
+          created_at: string;
+          updated_at: string;
+        }>('SELECT created_at, updated_at FROM records WHERE id = ?', [id])
+      )[0];
+    const order = async (sort: string) =>
+      (await db.listRecords({ sort })).records
+        .map((r: any) => r.id)
+        .filter((id: string) => id.startsWith('s12b-'));
+
+    it('every publish writes the database form', async () => {
+      await makeDraft('s12b-a', 'one');
+      await publish('s12b-a');
+      await makeDraft('s12b-a', 'two');
+      await publish('s12b-a');
+      const r = await row('s12b-a');
+      expect(r.created_at).toMatch(DB_FORM);
+      expect(r.updated_at).toMatch(DB_FORM);
+    });
+
+    it('updated_desc: the record changed last is listed first', async () => {
+      await makeDraft('s12b-a', 'one');
+      await publish('s12b-a');
+      await makeDraft('s12b-b', 'one');
+      await publish('s12b-b');
+      // B changed a minute ago (kept in the form it was written in).
+      const b = await row('s12b-b');
+      const earlier = new Date(
+        Date.parse(
+          b.updated_at.includes('T')
+            ? b.updated_at
+            : `${b.updated_at.replace(' ', 'T')}Z`
+        ) - 60_000
+      ).toISOString();
+      await db
+        .getAdapter()
+        .execute('UPDATE records SET updated_at = ? WHERE id = ?', [
+          b.updated_at.includes('T')
+            ? earlier
+            : earlier.slice(0, 19).replace('T', ' '),
+          's12b-b',
+        ]);
+      await makeDraft('s12b-a', 'two');
+      await publish('s12b-a');
+      expect(await order('updated_desc')).toEqual(['s12b-a', 's12b-b']);
+    });
+
+    it('created_desc: republishing an older record neither moves it nor rewrites its date', async () => {
+      for (const id of ['s12b-a', 's12b-b']) {
+        await makeDraft(id, 'one');
+        await publish(id);
+      }
+      // Two rows as the old code wrote them: A created at 10:00, B at 09:00.
+      const set = (id: string, at: string) =>
+        db
+          .getAdapter()
+          .execute(
+            'UPDATE records SET created_at = ?, metadata = ? WHERE id = ?',
+            [at, JSON.stringify({ author: 'testuser' }), id]
+          );
+      await set('s12b-a', '2026-12-28 10:00:00');
+      await set('s12b-b', '2026-12-28 09:00:00');
+      await makeDraft('s12b-b', 'two');
+      await publish('s12b-b');
+      expect((await row('s12b-b')).created_at).toBe('2026-12-28 09:00:00');
+      expect(await order('created_desc')).toEqual(['s12b-a', 's12b-b']);
+    });
+
+    it('the startup migration turns rows written in the other form into the database form', async () => {
+      await makeDraft('s12b-a', 'one');
+      await publish('s12b-a');
+      await db
+        .getAdapter()
+        .execute(
+          "UPDATE records SET created_at = '2026-12-31T23:18:08.779Z', updated_at = '2027-01-01T00:00:01.000Z' WHERE id = ?",
+          ['s12b-a']
+        );
+      const { normalizeRecordDateForms } =
+        await import('../../database/schema/migrations.js');
+      await normalizeRecordDateForms(db.getAdapter());
+      await normalizeRecordDateForms(db.getAdapter()); // idempotent
+      expect(await row('s12b-a')).toEqual({
+        created_at: '2026-12-31 23:18:08',
+        updated_at: '2027-01-01 00:00:01',
+      });
+    });
+  });
+
   describe('a draft marked internal only is not published', () => {
     it('refuses, and leaves the draft and the records untouched', async () => {
       const id = 'internal-only-draft';

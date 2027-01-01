@@ -734,6 +734,21 @@ describe('EditorHeader — what "published" means comes from configuration', () 
       expect(notice(wrapper).exists()).toBe(false);
     });
 
+    it('offers no Publish button on an archived record, like the menu', () => {
+      const wrapper = mountHeader({
+        status: 'archived',
+        isDraft: true,
+        publishedVersion: {
+          status: 'archived',
+          updatedAt: published.updatedAt,
+        },
+      });
+      expect(notice(wrapper).exists()).toBe(true);
+      expect(wrapper.find('[data-testid="publish-changes"]').exists()).toBe(
+        false
+      );
+    });
+
     it('says so without a date when the date is unknown', () => {
       const wrapper = mountHeader({
         status: 'published',

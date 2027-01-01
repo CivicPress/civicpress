@@ -537,6 +537,7 @@ const formatTime = (date: Date) => {
         }}
       </span>
       <UButton
+        v-if="!isArchived"
         data-testid="publish-changes"
         color="primary"
         size="xs"
