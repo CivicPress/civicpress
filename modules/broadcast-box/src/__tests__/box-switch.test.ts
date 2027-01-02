@@ -1076,6 +1076,71 @@ describe('switches of a device that numbers them', () => {
       await notAppliedAndForgotten(pressed + 20 * MIN);
     });
 
+    it.each(['civicpress', 'box'] as const)(
+      'it took effect (by %s) and the box restarted again: resumed in public',
+      async (by) => {
+        const pressed = await resumedUnheard();
+        const kept = (await meta()).visibilityPendingResume!;
+        await put({ visibilityPendingResume: { ...kept, sentAt: kept.at } });
+        boot();
+        box.switchTo('public', by, pressed + 5_000);
+        vi.setSystemTime(pressed + 3 * MIN);
+        expect(await resumed(pressed + 3 * MIN)).toMatchObject({
+          visibility: 'public',
+          after_seq: 2,
+        });
+        expect(box.visibility).toBe('public');
+        const m = await meta();
+        expect(m.visibility?.current).toBe('public');
+        expect(m.visibilityPendingResume).toBeUndefined();
+        expect(m.visibilityMismatch).toBeUndefined();
+        expect(await inbox()).not.toContain('bb:visibility-not-applied:s-1');
+      }
+    );
+
+    /** Sent and carried out, but the answer never comes; `fail` ends it. */
+    const sentUnheard = async () => {
+      const pressed = await resumedUnheard();
+      const execute = box.execute.bind(box);
+      let fail!: () => void;
+      box.execute = async (req) => {
+        await execute(req);
+        return new Promise((resolve) => {
+          fail = () => resolve({ success: false, error: 'Command timeout' });
+        });
+      };
+      await report(pressed + 20_000, { clientId: 'c2' });
+      await vi.waitFor(() => expect(box.visibility).toBe('public'));
+      box.execute = execute;
+      return { pressed, fail };
+    };
+
+    it('a report told of it before the command timed out: no alert', async () => {
+      const { pressed, fail } = await sentUnheard();
+      await report(pressed + 22_000, { clientId: 'c3' });
+      const flag = vi.spyOn(controller as any, 'flagVisibilityNotApplied');
+      fail();
+      await vi.waitFor(() => expect(flag).toHaveBeenCalled());
+      await flag.mock.results[0].value;
+      expect(await inbox()).toEqual([]);
+      const m = await meta();
+      expect(m.visibility?.current).toBe('public');
+      expect(m.visibilityMismatch).toBeUndefined();
+    });
+
+    it('the command timed out before the report: the alert is taken back', async () => {
+      const { pressed, fail } = await sentUnheard();
+      fail();
+      await vi.waitFor(async () =>
+        expect(await inbox()).toContain('bb:visibility-not-applied:s-1')
+      );
+      await report(pressed + 30_000, { clientId: 'c3' });
+      expect(await inbox()).toEqual([]);
+      const m = await meta();
+      expect(m.visibility?.current).toBe('public');
+      expect(m.visibilityMismatch).toBeUndefined();
+    });
+
     it('closed again on the box since: nothing is sent', async () => {
       const pressed = await resumedUnheard();
       box.seq = 3;

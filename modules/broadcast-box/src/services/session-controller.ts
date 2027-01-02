@@ -2293,6 +2293,7 @@ export class SessionController {
       let followed = false;
       // A press that never arrived and that the device's own return ended.
       let ended: string | undefined;
+      let wronglyTold = false;
       const updated = await withSessionLock(session.id, async () => {
         const fresh = await this.sessionModel.getById(session.id);
         if (!fresh) return fresh;
@@ -2332,6 +2333,8 @@ export class SessionController {
         if (followed) {
           metadata = followSwitch(metadata, sw, said.recordPrivate);
           this.visibilityDisagreesSince.delete(session.id);
+          wronglyTold =
+            !closing && before.visibilityMismatch?.returnNotApplied === true;
           const kept = before.visibilityPendingResume;
           if (sw.by === 'box' && !openClose(metadata)) {
             if (open && !open.confirmedAt) ended = open.lastPressAt ?? open.at;
@@ -2374,6 +2377,10 @@ export class SessionController {
       });
       if (followed) await this.announceSwitch(session, sw, ended);
       if (!updated) return session;
+      if (wronglyTold) {
+        // The return did take effect: the alert said that it had not.
+        await this.alerts?.dismissKey?.(visibilityNotAppliedKey(session.id));
+      }
       if (report.held) {
         const kept = updated.metadata?.visibilityPendingResume;
         if (
@@ -3881,7 +3888,8 @@ export class SessionController {
    * reconcile path (which compares with the pending switch) keeps it
    * visible. A return to public does not stay: a later resume must not open
    * what was declared closed. `visibilityMismatch.returnNotApplied` keeps it
-   * visible. Never throws.
+   * visible. A session that is public by now has had its return: nothing is
+   * flagged. Never throws.
    */
   private async flagVisibilityNotApplied(
     session: BroadcastSession,
@@ -3894,22 +3902,26 @@ export class SessionController {
     const keptAt = kept.at;
     const reopening = requested === 'public';
     try {
-      await withSessionLock(session.id, async () => {
+      const applied = await withSessionLock(session.id, async () => {
         const fresh = await this.sessionModel.getById(session.id);
-        if (!fresh) return;
-        const metadata: SessionMetadata = {
-          ...fresh.metadata,
-          visibilityMismatch: {
+        if (!fresh) return false;
+        const returned =
+          reopening && fresh.metadata?.visibility?.current === 'public';
+        const metadata: SessionMetadata = { ...fresh.metadata };
+        if (!returned) {
+          metadata.visibilityMismatch = {
             deviceReports: recording,
             since,
             ...(reopening ? { returnNotApplied: true } : {}),
-          },
-        };
+          };
+        }
         if (reopening && metadata.visibilityPendingResume?.at === keptAt) {
           delete metadata.visibilityPendingResume;
         }
         await this.sessionModel.update(session.id, { metadata });
+        return returned;
       });
+      if (applied) return;
       await this.deviceEventModel.create({
         id: uuidv4(),
         deviceId: session.deviceId,
