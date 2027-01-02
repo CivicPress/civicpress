@@ -744,13 +744,17 @@ describe('switches of a device that numbers them', () => {
   });
 
   describe('a closing that never arrived', () => {
+    beforeEach(() => vi.useFakeTimers({ toFake: ['Date'] }));
     const lost = async (recordPrivate = false) => {
       await report();
       box.offline = true;
       await expect(close(recordPrivate)).rejects.toThrow();
       box.offline = false;
       box.commands = [];
-      return Date.parse((await meta()).unconfirmedCloses![0]!.at);
+      const pressed = Date.parse((await meta()).unconfirmedCloses![0]!.at);
+      // What is pressed next comes later: a return counts only after the press.
+      vi.setSystemTime(pressed + 1000);
+      return pressed;
     };
 
     it('is sent again within two minutes, with its choice; the press keeps its time', async () => {
@@ -798,6 +802,7 @@ describe('switches of a device that numbers them', () => {
         new Date(pressed + 30_000).toISOString()
       );
       // Pressing close again starts over.
+      vi.setSystemTime(pressed + 40_000);
       box.offline = true;
       await close().catch(() => {});
       expect((await meta()).unconfirmedCloses).toHaveLength(2);
