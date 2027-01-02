@@ -24,6 +24,12 @@ import type {
 
 /** Clock and command latency allowed for around a press, in seconds. */
 export const CLOSE_MARGIN_S = 5;
+/**
+ * A closed period of the device covers a press made up to this long before
+ * it. With a clock that is 1 s off it still stays below the 3 s hidden before
+ * every closed part; what was filmed since an earlier press would be shown.
+ */
+const COVERED_LEAD_S = 1;
 
 /**
  * The closed periods a device lists count for positions only when the length
@@ -249,8 +255,7 @@ function gapsForPositions(
   const unrecorded = unrecordedTime(session.metadata ?? {}, sure);
   const short = recordedSeconds(startMs, stopMs, unrecorded) - durationS;
   const starts = 1 + unrecorded.length;
-  return short >= -LENGTH_FIT_S &&
-    short <= LENGTH_FIT_S + START_LOSS_S * starts
+  return short >= -LENGTH_FIT_S && short <= LENGTH_FIT_S + START_LOSS_S * starts
     ? sure
     : [];
 }
@@ -272,17 +277,17 @@ function closedByDevice(
         const length =
           (Date.parse(g.wall_end) - Date.parse(g.wall_start)) / 1000;
         const inside = {
-          start: g.at + CLOSE_MARGIN_S,
+          start: g.at + COVERED_LEAD_S,
           end: g.at + length - CLOSE_MARGIN_S,
         };
         return (
           closed.some(
-            (s) => s.start <= g.at! + CLOSE_MARGIN_S && s.end >= g.at!
+            (s) => s.start <= g.at! + COVERED_LEAD_S && s.end >= g.at!
           ) && subtractRanges([inside], closed).length === 0
         );
       })
       .map((g) => ({
-        start: Date.parse(g.wall_start) - CLOSE_MARGIN_S * 1000,
+        start: Date.parse(g.wall_start) - COVERED_LEAD_S * 1000,
         end: Date.parse(g.wall_end) + CLOSE_MARGIN_S * 1000,
       }))
   );

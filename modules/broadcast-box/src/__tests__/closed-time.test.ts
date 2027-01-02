@@ -221,13 +221,49 @@ describe('closed periods the device lists', () => {
   it('a press they fully cover, within the margin, adds nothing', () => {
     expect(windows(press, [])).toEqual(all);
     expect(windows(press, [gap()])).toEqual([]);
-    expect(windows(press, [gap(845, 3115)])).toEqual([]);
+    expect(windows(press, [gap(841, 3115)])).toEqual([]);
     // Not recorded, then recorded: one closure in two entries.
     const length = 3120 + 600;
     const two = [gap(840, 2520), gap(2520, 3120, { recorded: true })];
     expect(windows(press, two, { length })).not.toEqual([]);
     const segments = [{ start: 838, end: 1440, visibility: 'in_camera' }];
     expect(windows(press, two, { length, segments })).toEqual([]);
+  });
+
+  // The box closed 1 s after the press or later; the public copy hides 3 s
+  // before its closing.
+  it.each([1, 2, 4.5])(
+    'closed %s s after a press: no more is shown',
+    (late) => {
+      const closed = 840 + late;
+      const segments = [
+        { start: 0, end: closed, visibility: 'public' as const },
+        { start: closed, end: closed + 1, visibility: 'in_camera' as const },
+        { start: closed + 1, end: 3120 + late, visibility: 'public' as const },
+      ];
+      const options = { length: 3120 + late, segments };
+      const found = windows(
+        press,
+        [gap(closed, 3120, { at: closed })],
+        options
+      );
+      expect(found).toHaveLength(late > 1 ? 1 : 0);
+      const starts = closeWindows(segments, found)
+        .segments.filter((s) => s.visibility !== 'public')
+        .map((s) => s.start - 3);
+      expect(Math.min(...starts)).toBeLessThanOrEqual(840);
+    }
+  );
+
+  it('a period recorded privately must be closed from its start', () => {
+    const entry = gap(840, 3120, { recorded: true });
+    const from = (start: number) =>
+      windows(press, [entry], {
+        length: 5400,
+        segments: [{ start, end: 3120, visibility: 'in_camera' }],
+      });
+    expect(from(841)).toEqual([]);
+    expect(from(844)).toEqual([{ start: 835, end: 3125 }]);
   });
 
   it('a press that began before is placed with the pause taken out', () => {
@@ -367,12 +403,14 @@ describe('private recordings the declared segments do not account for', () => {
           visibility: {
             current: 'public',
             changedAt: at(0),
-            transitions: closures.flatMap(([from, to, recordPrivate = true]) => [
-              { visibility: 'in_camera', at: at(from * MIN), recordPrivate },
-              ...(to === undefined
-                ? []
-                : [{ visibility: 'public', at: at(to * MIN) }]),
-            ]),
+            transitions: closures.flatMap(
+              ([from, to, recordPrivate = true]) => [
+                { visibility: 'in_camera', at: at(from * MIN), recordPrivate },
+                ...(to === undefined
+                  ? []
+                  : [{ visibility: 'public', at: at(to * MIN) }]),
+              ]
+            ),
           },
           ...metadata,
         },
@@ -393,9 +431,7 @@ describe('private recordings the declared segments do not account for', () => {
   });
 
   it('none, when the segments close them', () => {
-    expect(
-      missing([[10, 30]], [pub(0, 10), cam(10, 30), pub(30, 90)])
-    ).toBe(0);
+    expect(missing([[10, 30]], [pub(0, 10), cam(10, 30), pub(30, 90)])).toBe(0);
     // Still closed at the stop; the camera came 7 s late.
     expect(
       missing([[70]], [pub(0, 70), cam(70, 89.8)], { length: 89.88 })
@@ -441,9 +477,9 @@ describe('private recordings the declared segments do not account for', () => {
         metadata: { resumes },
       })
     ).toBe(0);
-    expect(
-      missing([[10, 48]], [pub(0, 10), cam(10, 20)], { length: 20 })
-    ).toBe(0);
+    expect(missing([[10, 48]], [pub(0, 10), cam(10, 20)], { length: 20 })).toBe(
+      0
+    );
   });
 
   it('are found when a clock that went back moved the closed part away', () => {
@@ -457,17 +493,17 @@ describe('private recordings the declared segments do not account for', () => {
         stop: 51,
         metadata: { resumes },
       });
-    expect(
-      found([pub(0, 30), cam(30, 30.01), pub(30.01, 50)])
-    ).toBeGreaterThan(19 * MIN);
-    expect(
-      found([pub(0, 10), cam(10, 17), pub(17, 50)])
-    ).toBeGreaterThan(12 * MIN);
+    expect(found([pub(0, 30), cam(30, 30.01), pub(30.01, 50)])).toBeGreaterThan(
+      19 * MIN
+    );
+    expect(found([pub(0, 10), cam(10, 17), pub(17, 50)])).toBeGreaterThan(
+      12 * MIN
+    );
     // The file itself limits how much a wrong gap explains.
     resumes[0]!.gapSeconds = 3600;
-    expect(
-      found([pub(0, 30), cam(30, 30.01), pub(30.01, 50)])
-    ).toBeGreaterThan(19 * MIN);
+    expect(found([pub(0, 30), cam(30, 30.01), pub(30.01, 50)])).toBeGreaterThan(
+      19 * MIN
+    );
   });
 });
 
