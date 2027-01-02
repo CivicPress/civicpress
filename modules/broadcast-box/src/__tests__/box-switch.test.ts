@@ -576,6 +576,57 @@ describe('switches of a device that numbers them', () => {
     });
   });
 
+  describe("the box's clock is set back after its answer", () => {
+    const BACK = 10 * MIN;
+    beforeEach(() => vi.useFakeTimers({ toFake: ['Date'] }));
+    const state = async () => (await meta()).recordingState!;
+    /** A report `ms` later, by a clock that is behind. */
+    const saysLater = async (
+      ms: number,
+      recording: string,
+      clientId = 'c1'
+    ) => {
+      box.recording = recording;
+      vi.setSystemTime(Date.now() + ms);
+      await report(Date.now(), { clientId, madeAt: Date.now() - BACK });
+    };
+
+    it('a recording that begins or is lost is still seen', async () => {
+      await close();
+      await open();
+      await saysLater(3500, 'on');
+      expect(await state()).toMatchObject({ reported: 'on', expected: 'on' });
+      await saysLater(20_000, 'starting');
+      expect((await state()).reported).toBe('starting');
+    });
+
+    it('a report made before the answer and right behind it is not', async () => {
+      await close();
+      await open();
+      await saysLater(500, 'on');
+      expect((await state()).reported).toBe('starting');
+      // On another connection it cannot be one.
+      await saysLater(500, 'on', 'c2');
+      expect((await state()).reported).toBe('on');
+    });
+
+    it('returned on the box after a power cut: followed, and recorded', async () => {
+      await close();
+      box.switchTo('public', 'box');
+      await saysLater(500, 'on', 'c2');
+      expect(await state()).toMatchObject({ reported: 'on', expected: 'on' });
+    });
+
+    it('a report by the earlier clock is no proof of a later switch', async () => {
+      await close(true);
+      vi.setSystemTime(Date.now() + 5000);
+      await report(Date.now(), { madeAt: Date.now() + BACK });
+      vi.setSystemTime(Date.now() + 5000);
+      await close(false); // the same number: it was closed already
+      expect(await state()).toMatchObject({ reported: 'off', expected: 'off' });
+    });
+  });
+
   describe('switches made on the box', () => {
     it('are followed at once, both ways, at the time they were made', async () => {
       await report();

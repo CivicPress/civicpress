@@ -211,6 +211,19 @@ describe('closed session', () => {
       );
     });
 
+    it("the box's clock was set back: its later reports count all the same", async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const past = () => Date.now() - 600_000;
+      await close();
+      vi.setSystemTime(Date.now() + 5000);
+      await status(false, past());
+      await vi.waitFor(async () =>
+        expect((await meta()).broadcastEnding).toBeUndefined()
+      );
+      await status(true, past());
+      expect((await meta()).broadcastEnding).toBeDefined();
+    });
+
     it('a stop that arrives before the ack is stored still counts', async () => {
       answer = async () => {
         await stopped();

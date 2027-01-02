@@ -230,6 +230,11 @@ export const CLOSE_PROOF_MS = 15_000;
 export const RETURN_PROOF_MS = 25_000;
 /** A device's last report counts for this long (they come every 30 s). */
 const REPORT_RECENT_MS = 60_000;
+/**
+ * A report written before the device's answer to a switch arrives this soon
+ * after it: both come on one connection, one right after the other.
+ */
+const REPORT_BEHIND_ANSWER_MS = 2_000;
 /** Private recording that the declared closed parts may fall short of. */
 const PRIVATE_TIME_TOLERANCE_S = 30;
 /** A closing that never arrived is sent again this long after the press. */
@@ -240,8 +245,15 @@ interface EndingBroadcast {
   deviceId: string;
   civicpressSessionId?: string;
   sinceMs: number;
-  deviceAckMs: number;
   timer?: NodeJS.Timeout;
+}
+
+/** The device's answer to a switch or a resume. */
+interface DeviceAnswer {
+  /** By the device's clock; NaN when it did not say. */
+  deviceMs: number;
+  receivedMs: number;
+  clientId?: string;
 }
 
 /** Why a manual publish was refused; nothing was changed. */
@@ -268,6 +280,10 @@ export class PublishRefusedError extends Error {
     this.name = 'PublishRefusedError';
   }
 }
+
+/** When the device answered, by its own clock (ms). */
+const ackTime = (ack: { timestamp?: unknown } | undefined): number =>
+  typeof ack?.timestamp === 'string' ? Date.parse(ack.timestamp) : NaN;
 
 /** Is the session in camera, or kept to become so when it resumes? */
 function closedOrToBe(metadata: SessionMetadata | undefined): boolean {
@@ -842,8 +858,8 @@ export class SessionController {
   >();
   /** Is the device broadcasting, as its last status report says? */
   private lastStreaming = new Map<string, boolean>();
-  /** sessionId → device clock (ms) of the last confirmed switch to in camera. */
-  private lastCloseAck = new Map<string, number>();
+  /** sessionId → the device's last answer to a switch or a resume. */
+  private lastAnswer = new Map<string, DeviceAnswer>();
   /** Sessions with a switch on its way to the device, and how many. */
   private switching = new Map<string, number>();
   /** sessionId → the connection of its last report. */
@@ -1784,7 +1800,7 @@ export class SessionController {
         metadata.switchSeq = Math.max(said.seq, newest ?? 0);
       }
       if (sourceOverride) metadata.sourceOverride = sourceOverride;
-      this.applyRecordingAck(session, metadata, said, result.ack, at);
+      this.applyRecordingAck(session, metadata, said, result.ack, at, sentAt);
       if (visibility === 'in_camera') {
         this.applyBroadcastAck(session, metadata, result, sentAt, at);
       } else if (metadata.broadcastEnding) {
@@ -2004,30 +2020,66 @@ export class SessionController {
     return asked && said.recordPrivate !== false;
   }
 
-  /** What the ack of a switch says is recorded; proof may have come first. */
+  private noteAnswer(
+    session: BroadcastSession,
+    ack: { timestamp?: unknown } | undefined
+  ): void {
+    this.lastAnswer.set(session.id, {
+      deviceMs: ackTime(ack),
+      receivedMs: Date.now(),
+      clientId: this.connectionTracker.getConnectionState?.(session.deviceId)
+        ?.clientId,
+    });
+  }
+
+  /**
+   * Was this report written before the device's last answer, and came in just
+   * after it? Later, or on another connection, it is the newer one whatever
+   * its time says: the device's clock may have been set back.
+   */
+  private isBehindAnswer(
+    sessionId: string,
+    reportedAtMs: number | null | undefined,
+    receivedMs: number,
+    clientId: string | undefined
+  ): boolean {
+    const answer = this.lastAnswer.get(sessionId);
+    return (
+      !!answer &&
+      typeof reportedAtMs === 'number' &&
+      reportedAtMs <= answer.deviceMs && // false when the answer had no time
+      receivedMs - answer.receivedMs <= REPORT_BEHIND_ANSWER_MS &&
+      (!clientId || !answer.clientId || clientId === answer.clientId)
+    );
+  }
+
+  /**
+   * What the ack of a switch says is recorded; proof may have come first.
+   * `sentMs`: when it was asked for. No report from before that is proof.
+   */
   private applyRecordingAck(
     session: BroadcastSession,
     metadata: SessionMetadata,
     said: ReturnType<typeof recordingIn>,
     ack: { timestamp?: unknown } | undefined,
-    at: string
+    at: string,
+    sentMs: number
   ): void {
+    this.noteAnswer(session, ack);
     if (!said.recording) {
       this.setRecordingState(session, metadata, undefined);
       return;
     }
-    const deviceAckAt =
-      typeof ack?.timestamp === 'string' ? ack.timestamp : undefined;
     const last = this.lastRecording.get(session.id);
     const newer =
       !!last &&
-      last.reportedAtMs > Date.parse(deviceAckAt ?? '') &&
+      last.receivedMs >= sentMs &&
+      last.reportedAtMs > ackTime(ack) &&
       (last.seq ?? 0) >= (said.seq ?? 0);
     this.setRecordingState(session, metadata, {
       reported: newer ? last.recording : said.recording,
       since: at,
       expected: expectedRecording(metadata),
-      ...(deviceAckAt ? { deviceAckAt } : {}),
     });
   }
 
@@ -2044,9 +2096,12 @@ export class SessionController {
     if (
       !reported ||
       (said.seq !== undefined && said.seq < (metadata.switchSeq ?? 0)) ||
-      (state?.deviceAckAt &&
-        typeof report.reportedAtMs === 'number' &&
-        report.reportedAtMs <= Date.parse(state.deviceAckAt))
+      this.isBehindAnswer(
+        session.id,
+        report.reportedAtMs,
+        report.now,
+        report.clientId
+      )
     ) {
       return;
     }
@@ -2616,10 +2671,7 @@ export class SessionController {
     at: string
   ): void {
     const deviceAckAt = result.ack?.timestamp;
-    this.lastCloseAck.set(
-      session.id,
-      typeof deviceAckAt === 'string' ? Date.parse(deviceAckAt) : NaN
-    );
+    this.noteAnswer(session, result.ack);
     const broadcast = broadcastInAck(result.ack?.payload);
     if (broadcast === undefined) {
       // An older device does not say; its reports may.
@@ -2746,13 +2798,13 @@ export class SessionController {
   private async noteStillStreaming(
     session: BroadcastSession,
     reportedAtMs: number | null | undefined,
-    now: number
+    now: number,
+    clientId: string | undefined
   ): Promise<void> {
     if (
       !closedOrToBe(session.metadata) ||
       session.metadata?.broadcastEnding ||
-      (typeof reportedAtMs === 'number' &&
-        reportedAtMs <= (this.lastCloseAck.get(session.id) ?? NaN))
+      this.isBehindAnswer(session.id, reportedAtMs, now, clientId)
     ) {
       return;
     }
@@ -2787,7 +2839,6 @@ export class SessionController {
       deviceId: session.deviceId,
       civicpressSessionId: session.civicpressSessionId,
       sinceMs,
-      deviceAckMs: Date.parse(ending.deviceAckAt ?? ''),
     };
     this.endingBroadcasts.set(session.id, entry);
     if (!ending.alertedAt) {
@@ -2934,7 +2985,8 @@ export class SessionController {
     /** The report's own time (device clock, ms), when it has one. */
     reportedAtMs?: number,
     /** The capability flags in the report itself. */
-    flags?: Record<string, number> | null
+    flags?: Record<string, number> | null,
+    clientId?: string
   ): Promise<void> {
     if (typeof streaming === 'boolean') {
       this.lastStreaming.set(deviceId, streaming);
@@ -2948,13 +3000,7 @@ export class SessionController {
     if (!proof) return;
     for (const [id, e] of [...this.endingBroadcasts]) {
       if (e.deviceId !== deviceId || receivedAt < e.sinceMs) continue;
-      if (
-        typeof reportedAtMs === 'number' &&
-        Number.isFinite(reportedAtMs) &&
-        reportedAtMs <= e.deviceAckMs // false when the ack had no time
-      ) {
-        continue;
-      }
+      if (this.isBehindAnswer(id, reportedAtMs, receivedAt, clientId)) continue;
       await this.settleEndingBroadcast(id);
     }
   }
@@ -3078,7 +3124,12 @@ export class SessionController {
         report.streaming === true &&
         (report.sessionId === session.id || report.heldSessionId === session.id)
       ) {
-        await this.noteStillStreaming(session, report.reportedAtMs, now);
+        await this.noteStillStreaming(
+          session,
+          report.reportedAtMs,
+          now,
+          report.clientId
+        );
       }
       if (report.sessionId === session.id) {
         this.missingOnDeviceSince.delete(session.id);
@@ -3681,7 +3732,14 @@ export class SessionController {
         }
         if (!overtaken) {
           if (said.seq !== undefined) metadata.switchSeq = said.seq;
-          this.applyRecordingAck(fresh, metadata, said, input.ack, at);
+          this.applyRecordingAck(
+            fresh,
+            metadata,
+            said,
+            input.ack,
+            at,
+            input.now
+          );
         }
         if (
           input.visibility === 'public' ||

@@ -500,7 +500,7 @@ export interface SessionMetadata {
    * not been proven ended: the ack said `broadcast: "stopping"`, or a status
    * says that it is on. Removed only on proof: `streaming.rtmp.stopped`, or a
    * newer status saying it is not streaming, from a device that advertises
-   * `protocol.broadcast_proof`. `deviceAckAt` is the device's clock.
+   * `protocol.broadcast_proof`. `deviceAckAt`: the ack, by the device's clock.
    */
   broadcastEnding?: { since: string; deviceAckAt?: string; alertedAt?: string };
 
@@ -559,8 +559,6 @@ export interface SessionRecordingState {
   reported: DeviceRecordingActivity;
   since: string;
   expected: 'off' | 'private' | 'on';
-  /** The device's clock at the ack the proof must follow. */
-  deviceAckAt?: string;
   alertedAt?: string;
   /** With `alertedAt`: no report had come since. */
   unheard?: boolean;
