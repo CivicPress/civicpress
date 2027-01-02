@@ -8,6 +8,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import {
   createAPITestContext,
   cleanupAPITestContext,
@@ -153,6 +154,71 @@ describe('"Internal only" is not public', () => {
     await saveDraftState(id, 'draft');
     expect(readFileSync(file, 'utf8')).not.toContain('internal_only');
     expect((await get('guest', `/api/v1/records/${id}`)).status).toBe(200);
+  });
+
+  it('the mark keeps the updated time and the list order; the commits say what changed and who', async () => {
+    const alpha = await publishedPolicy('Alpha');
+    await new Promise((r) => setTimeout(r, 1100));
+    const beta = await publishedPolicy('Beta');
+    const db = context.civic.getDatabaseService();
+    const file = await recordFile(alpha);
+    const updatedLine = (t: string) => t.match(/^updated: .*$/m)?.[0];
+    const before = (await db.getRecord(alpha)).updated_at;
+    const fileBefore = updatedLine(readFileSync(file, 'utf8'));
+    await new Promise((r) => setTimeout(r, 1100));
+
+    await saveDraftState(alpha, 'internal_only');
+    expect(readFileSync(file, 'utf8')).toMatch(/^internal_only: true$/m);
+    expect((await db.getRecord(alpha)).updated_at).toBe(before);
+    expect(updatedLine(readFileSync(file, 'utf8'))).toBe(fileBefore);
+
+    await saveDraftState(alpha, 'draft');
+    expect((await db.getRecord(alpha)).updated_at).toBe(before);
+    expect(updatedLine(readFileSync(file, 'utf8'))).toBe(fileBefore);
+
+    const order = (
+      (await get('guest', '/api/v1/records?sort=updated_desc&limit=100')).body
+        .data.records as any[]
+    ).map((r) => r.id);
+    expect(order.indexOf(beta)).toBeLessThan(order.indexOf(alpha));
+
+    const subjects = execFileSync(
+      'git',
+      [
+        'log',
+        '-2',
+        '--format=%s',
+        '--',
+        file.slice(context.civic.getDataDir().length + 1),
+      ],
+      { cwd: context.civic.getDataDir(), encoding: 'utf8' }
+    )
+      .trim()
+      .split('\n');
+    expect(subjects[0]).toMatch(
+      /Remove Internal only \(public again\) by clerk: /
+    );
+    expect(subjects[1]).toMatch(
+      /Mark Internal only \(hidden from the public\) by clerk: /
+    );
+  });
+
+  it('a request body cannot set the commit message or keep the date', async () => {
+    const id = await publishedPolicy('Staff rota');
+    const res = await request(app())
+      .put(`/api/v1/records/${id}`)
+      .set('Authorization', `Bearer ${clerkToken}`)
+      .send({
+        title: 'Staff rota 2',
+        commitMessage: 'FORGED',
+        keepUpdatedAt: true,
+      });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const subject = execFileSync('git', ['log', '-1', '--format=%s'], {
+      cwd: context.civic.getDataDir(),
+      encoding: 'utf8',
+    });
+    expect(subject).not.toContain('FORGED');
   });
 
   it('a database rebuilt from the files keeps the record hidden', async () => {

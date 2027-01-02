@@ -128,6 +128,14 @@ export interface UpdateRecordRequest {
   content?: string;
   status?: string; // Legal status (stored in YAML + DB)
   workflowState?: string | null; // Internal editorial status (DB-only; "Internal only" is also written to the file). null clears it
+  /**
+   * Keep the record's updated time (file `updated:` and the database): for a
+   * change that is not an edit, such as the "Internal only" mark
+   * (maintainer decision 2027-01-02). The git commit still dates it.
+   */
+  keepUpdatedAt?: boolean;
+  /** The git commit message, when the default "Update record: <title>" would not say what changed. */
+  commitMessage?: string;
   relativePath?: string;
   skipSaga?: boolean; // Skip saga pattern (for sync operations that update DB only)
   skipFileGeneration?: boolean; // Skip file generation/updates

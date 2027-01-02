@@ -36,6 +36,7 @@ interface EditorCommands {
 
 interface SidebarCommands {
   refreshYaml?: () => void;
+  openActivity?: () => void;
 }
 
 interface RecordEditorProps {
@@ -82,6 +83,8 @@ export interface UseRecordEditorActionsDeps {
   // Template refs from RecordForm.vue.
   editorRef: Ref<EditorCommands | null>;
   sidebarRef: Ref<SidebarCommands | null>;
+  /** The side panel on a phone (closed by default); "View history" opens it. */
+  showSidebar?: Ref<boolean>;
   // startAutosave is a thin wrapper around autosave.start() the SFC defines;
   // mirrored here to keep handler bodies byte-for-byte the same.
   startAutosave: () => void;
@@ -549,11 +552,12 @@ export function useRecordEditorActions(deps: UseRecordEditorActionsDeps) {
     }
   };
 
-  // Handle view history
+  // "View history": the record's history is the side panel's Activity
+  // section (there is no history page; this led to a 404 since 2025-12).
   const handleViewHistory = () => {
-    if (form.id) {
-      navigateTo(`/records/${form.type}/${form.id}/history`);
-    }
+    if (!form.id) return;
+    if (deps.showSidebar) deps.showSidebar.value = true;
+    sidebarRef.value?.openActivity?.();
   };
 
   // Handle duplicate

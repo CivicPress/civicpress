@@ -3,6 +3,7 @@ import type { CivicRecord } from '~/stores/records';
 import type { ApiResponse } from '~/utils/api-response';
 import type { RecordResponse } from '~/types/api-responses';
 import SystemFooter from '~/components/SystemFooter.vue';
+import { isApiError } from '~/utils/errors';
 
 // Route parameters
 const route = useRoute();
@@ -90,6 +91,14 @@ const fetchRecord = async () => {
       throw new Error(t('records.raw.failedToFetch'));
     }
   } catch (err: unknown) {
+    // 404 (and 403) answer both "no such record" and "not yours to see", as
+    // on the record page: the same sentence, and no toast, since a visitor
+    // who follows an old link made no mistake.
+    const status = isApiError(err) ? err.status : undefined;
+    if (status === 404 || status === 403) {
+      error.value = t('records.notFoundOrNoAccess');
+      return;
+    }
     const errorMessage =
       (err instanceof Error ? err.message : '') ||
       t('records.failedToLoadRecord');

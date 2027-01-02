@@ -161,3 +161,34 @@ describe('"Internal only" in the file (2027-01-01)', () => {
     expect(RecordParser.parseFromMarkdown(md).workflowState).toBeUndefined();
   });
 });
+
+describe('"Internal only" written by hand (2027-01-02)', () => {
+  const withLine = (line: string) =>
+    RecordParser.serializeToMarkdown({
+      ...baseRecord({}),
+      status: 'published',
+    } as RecordData).replace(
+      /^status: published$/m,
+      `status: published\n${line}`
+    );
+
+  it.each(['yes', 'on', '1', '"true"', 'True', 'Y', 'anything'])(
+    '`internal_only: %s` marks the record (and the file still parses)',
+    (v) => {
+      expect(
+        RecordParser.parseFromMarkdown(withLine(`internal_only: ${v}`))
+          .workflowState
+      ).toBe('internal_only');
+    }
+  );
+
+  it.each(['false', 'no', 'off', '0', '"false"', ''])(
+    '`internal_only: %s` leaves it public',
+    (v) => {
+      expect(
+        RecordParser.parseFromMarkdown(withLine(`internal_only: ${v}`))
+          .workflowState
+      ).toBeUndefined();
+    }
+  );
+});

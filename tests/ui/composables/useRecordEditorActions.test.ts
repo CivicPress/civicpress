@@ -114,6 +114,22 @@ describe('useRecordEditorActions', () => {
     );
   });
 
+  it('"View history" opens the Activity section (there is no history page)', () => {
+    const openActivity = vi.fn();
+    const showSidebar = ref(false);
+    const { deps } = makeDeps({ id: 'r1', type: 'bylaw' }, { isEditing: true });
+    const { handleViewHistory } = useRecordEditorActions({
+      ...deps,
+      sidebarRef: ref({ openActivity }),
+      showSidebar,
+    } as any);
+    (navigateTo as any).mockClear?.();
+    handleViewHistory();
+    expect(openActivity).toHaveBeenCalledTimes(1);
+    expect(showSidebar.value).toBe(true);
+    expect(navigateTo).not.toHaveBeenCalled();
+  });
+
   it('S11: the first Save of a published record sets the version the public reads (the notice needs no reload)', async () => {
     const published = {
       status: 'published',

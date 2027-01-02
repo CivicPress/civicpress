@@ -763,9 +763,19 @@ export class RecordsDrafts {
     const marked = record.workflow_state === 'internal_only';
     const wantMarked = draftWorkflowState === 'internal_only';
     if (marked === wantMarked) return;
+    // Not an edit of the record: its updated time stays (maintainer
+    // decision 2027-01-02), so it keeps its place in "Last updated" and the
+    // date the public version shows. The commit says what changed, and who.
+    const who = user.username || `user ${user.id}`;
     const updated = await this.deps.recordManager.updateRecord(
       id,
-      { workflowState: wantMarked ? 'internal_only' : null },
+      {
+        workflowState: wantMarked ? 'internal_only' : null,
+        keepUpdatedAt: true,
+        commitMessage: wantMarked
+          ? `Mark Internal only (hidden from the public) by ${who}: ${record.title}`
+          : `Remove Internal only (public again) by ${who}: ${record.title}`,
+      },
       user
     );
     if (!updated) {

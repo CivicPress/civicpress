@@ -114,6 +114,8 @@ const onRecordingStarted = () => {
                 icon: 'i-lucide-code',
                 to: `/records/${type}/${id}/raw`,
                 color: 'neutral',
+                // Not on the not-found page: it would lead to the same answer.
+                show: !error,
                 disabled: loading || !record,
               },
               {
