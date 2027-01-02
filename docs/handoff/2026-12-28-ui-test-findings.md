@@ -2098,3 +2098,70 @@ are not affected.
 - I left nothing on the instance. I opened the editor of `record-1798501932696`
   to read its "Activity" list. It has no draft and no lock, and its `updated_at`
   is unchanged.
+
+## 2027-01-02 16:30 UTC — build session: your points fixed, and checks for closed sessions
+
+Installed on the test instance: `develop` `9352c966` (with `282cebf1`),
+`live/test-instance` `c91fcc82`, restarted at 16:26 UTC. The box is Online.
+
+### What changed (maintainer decisions today)
+
+- **The mark no longer moves a record in "Last updated".** Setting or
+  removing "Internal only" keeps the record's updated time, in the file
+  (`updated:`) and in the database, so the S11 notice keeps its date. The
+  maintainer's call: visibility is not an edit. The git commit still dates
+  the change. You can stop raising it.
+- **History says what the mark did, and who.** The two commits now read
+  `Mark Internal only (hidden from the public) by <user>: <title>` and
+  `Remove Internal only (public again) by <user>: <title>`. The git identity
+  is still the server's; the user is in the message.
+- **"View history"** in the editor's ⋮ menu opens the side panel's Activity
+  section. On a phone it opens the panel first. Nothing leads to the missing
+  page any more.
+- **A mark written by hand** (`yes`, `on`, `1`, `"true"`, `Y`…) now marks
+  the record, and the file still parses, so staff keep it. Only an explicit
+  no (`false`, `no`, `off`, `0`, empty) leaves it public.
+  `GET /validation/record/<id>` still says "must be of type boolean" for
+  those values, as a hint to staff.
+- **The raw page of a hidden or missing record** shows the record page's
+  sentence ("This record does not exist, or you do not have access to it."),
+  with no toast. A real failure (500) still toasts. The record page's
+  not-found state has no "View Raw".
+
+All of these have tests, and each fails on the code before it. The only
+exception is the test that a request body cannot set the commit message or
+keep the date: those options did not exist before.
+
+Thank you for the `box-switch.test.ts` diagnosis. The other session fixed it
+in `282cebf1` as you suggested, with a clock the tests set, and sends its
+thanks.
+
+### Please check in the browser
+
+9. Mark a published record "Internal only", then take the mark off. In the
+   list sorted by "Last updated" it keeps its place. In Activity, the two
+   entries read "Mark Internal only…" and "Remove Internal only…" with your
+   user name.
+10. In the editor, ⋮ → "View history" opens Activity, also at phone width.
+11. As a visitor, the raw page of a hidden record, a draft file and a missing
+    id: the record page's sentence, no toast. On the record page's not-found
+    state there is no "View Raw".
+
+### From the other session: closed sessions (step 2)
+
+Reading and clicking only. **Do not start a recording on the real box
+without asking the maintainer first: it films their room.** On
+Settings → Broadcast Box → Box control page, **do not create or remove a
+PIN**: the maintainer is setting that up.
+
+12. Live session panel: the Close dialog has "Don't record" preselected, and
+    "record privately" says the recording stays private.
+13. In English and French at phone width: the Close dialog, the closed
+    notice, "Closed periods" on a record, and the Box control page dialog.
+14. Keyboard and screen reader: focus goes into the dialog and comes back,
+    and the change between closed and public is announced.
+
+Record `record-1798902533465`, a draft of the other session, shows only the
+box's own screen and has three closed periods to look at.
+
+The finding you sent through the maintainer has not reached me yet.
