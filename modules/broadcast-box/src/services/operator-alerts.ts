@@ -17,6 +17,8 @@
  *   bb:unclean-boot                        the API did not shut down cleanly
  *   bb:capture-alert:<sessionId>:<kind>    the device's capture.alert event
  *   bb:session-stuck-stopping:<sessionId>  `stopping` with no device report
+ *   bb:stop-not-received:<sessionId>       a stop the device did not confirm;
+ *                                          dismissed when it has stopped
  *   bb:manifest-changed-after-redaction:<recordId>
  *                                          a different manifest arrived after
  *                                          the public version was published
@@ -31,12 +33,26 @@
  *   bb:closed-part-withdraw-failed:<recordId>  ... and that did not work (yet)
  *   bb:closed-on-request:<recordId>        time kept closed because a switch
  *                                          to in camera was never confirmed
+ *   bb:closed-part-unclear:<recordId>      held: where the closed part is in the
+ *                                          recording cannot be relied on
  *   bb:manifest-other-recording:<recordId>:<file>
  *                                          a manifest of another recording than
  *                                          the record's current one
  *   bb:broadcast-not-ended:<sessionId>:<at> no proof that the broadcast ended
  *                                          when the session was closed
  *   bb:reopened-before-proof:<sessionId>:<at> public again before that proof came
+ *   bb:public-not-recorded:<sessionId>     the device recorded nothing of a
+ *                                          session that had been public
+ *   bb:recording-not-as-asked:<sessionId>:<since>
+ *                                          no proof that the device records, or
+ *                                          stopped recording, as asked
+ *   bb:close-never-arrived:<sessionId>:<at> the device never got a closing
+ *   bb:returned-on-box:<sessionId>:<seq>   a return to public made on the box
+ *   bb:resumed-closed:<sessionId>:<at>     resumed closed: the device did not
+ *                                          say whether the session was public
+ *   bb:control-page-wrong-pins:<deviceId>  many wrong PINs on the box's page;
+ *                                          never closed by itself
+ *   bb:control-page-not-open:<deviceId>    that page has a PIN but stays closed
  *
  * (`bb:recording-unconfirmed:*` and `bb:recording-needs-attention:*` are
  * raised by RecordingStatusService.)
@@ -68,6 +84,8 @@ export const captureAlertKey = (sessionOrDevice: string, kind: string) =>
   `bb:capture-alert:${sessionOrDevice}:${kind}`;
 export const stuckStoppingKey = (sessionId: string) =>
   `bb:session-stuck-stopping:${sessionId}`;
+export const stopNotReceivedKey = (sessionId: string) =>
+  `bb:stop-not-received:${sessionId}`;
 export const manifestChangedAfterRedactionKey = (recordId: string) =>
   `bb:manifest-changed-after-redaction:${recordId}`;
 /**
@@ -95,14 +113,35 @@ export const closedPartWithdrawFailedKey = (recordId: string) =>
   `bb:closed-part-withdraw-failed:${recordId}`;
 export const manifestOfOtherRecordingKey = (recordId: string, file: string) =>
   `bb:manifest-other-recording:${recordId}:${file}`;
+export const closedPartUnclearKey = (recordId: string) =>
+  `bb:closed-part-unclear:${recordId}`;
 export const closedOnRequestKey = (recordId: string) =>
   `bb:closed-on-request:${recordId}`;
 /** `since`: when the box answered, so a second closed part gets its own entry. */
 export const broadcastNotEndedKey = (sessionId: string, since: string) =>
   `bb:broadcast-not-ended:${sessionId}:${since}`;
 
+/** The device recorded nothing of a session that had been public. */
+export const publicNotRecordedKey = (sessionId: string) =>
+  `bb:public-not-recorded:${sessionId}`;
+
+/** `since`: when the switch was confirmed, so each one gets its own entry. */
+export const recordingNotAsAskedKey = (sessionId: string, since: string) =>
+  `bb:recording-not-as-asked:${sessionId}:${since}`;
+export const closeNeverArrivedKey = (sessionId: string, at: string) =>
+  `bb:close-never-arrived:${sessionId}:${at}`;
+export const returnedOnBoxKey = (sessionId: string, seq: number) =>
+  `bb:returned-on-box:${sessionId}:${seq}`;
+export const resumedClosedKey = (sessionId: string, at: string) =>
+  `bb:resumed-closed:${sessionId}:${at}`;
+
 export const reopenedBeforeProofKey = (sessionId: string, since: string) =>
   `bb:reopened-before-proof:${sessionId}:${since}`;
+
+export const controlPageWrongPinsKey = (deviceId: string) =>
+  `bb:control-page-wrong-pins:${deviceId}`;
+export const controlPageNotOpenKey = (deviceId: string) =>
+  `bb:control-page-not-open:${deviceId}`;
 
 /** The slice of core's OperatorNotifier used here. */
 export interface AlertNotifier {
@@ -309,7 +348,9 @@ export class BroadcastBoxAlerts {
       body:
         `The public version of this recording was not produced: ${why}. ` +
         `Open the session record and choose Retry, or Publish if the whole ` +
-        `recording is public.`,
+        `recording is public. If a part was closed, it cannot be published ` +
+        `this way: cut that part out of a copy of the original recording and ` +
+        `add the result to the record as a file.`,
       data: {
         recordId: input.recordId,
         reason: input.reason,
@@ -467,12 +508,37 @@ export class BroadcastBoxAlerts {
   }
 
   /**
+   * Nothing is published: the session had a closed part, and the device does
+   * not say where it is in the recording, or its account cannot be right.
+   */
+  closedPartUnclear(input: {
+    recordId: string;
+    title?: string;
+  }): Promise<number | null> {
+    return this.raise({
+      title: `Recording held, closed part unclear: ${input.title || input.recordId}`,
+      body:
+        `This session was closed for a part of the meeting, and the box could ` +
+        `not say reliably where that part is in the recording (its clock may ` +
+        `have been wrong). Nothing is published, and the original recording ` +
+        `is complete and private. Check it, cut the closed part out of a ` +
+        `copy, and add the result to the record as a file. Check the clock ` +
+        `of the box before the next meeting.`,
+      data: { recordId: input.recordId },
+      dedupeKey: closedPartUnclearKey(input.recordId),
+      severity: 'critical',
+    });
+  }
+
+  /**
    * Parts of a recording are kept closed because the operator asked for it
    * and the device never confirmed: public time may be hidden with them.
+   * `nothingPublic`: with them closed, no public part is left.
    */
   closedOnRequest(input: {
     recordId: string;
     windows: Array<{ start: number; end: number }>;
+    nothingPublic?: boolean;
   }): Promise<number | null> {
     const clock = (s: number) => {
       const t = Math.round(s);
@@ -484,12 +550,18 @@ export class BroadcastBoxAlerts {
       .map((w) => `${clock(w.start)} to ${clock(w.end)}`)
       .join(', ');
     return this.raise({
-      title: `Part of a recording kept closed: ${input.recordId}`,
+      title: input.nothingPublic
+        ? `Nothing of this recording is public: ${input.recordId}`
+        : `Part of a recording kept closed: ${input.recordId}`,
       body:
         `The switch to in camera was asked for, but the device did not ` +
         `confirm it at the time, and its description of the recording calls ` +
         `this part public: ${parts}. CivicPress treats it as closed until ` +
-        `the confirmed return to public. It is left out of the public video and transcript. ` +
+        `the confirmed return to public. ` +
+        (input.nothingPublic
+          ? `With it closed, no public part is left: nothing of this ` +
+            `recording is public, and no public video or transcript is made. `
+          : `It is left out of the public video and transcript. `) +
         `The times are estimated on the safe side, so some public minutes may ` +
         `be hidden too; the original recording is complete.`,
       data: { recordId: input.recordId, windows: input.windows },
@@ -530,6 +602,32 @@ export class BroadcastBoxAlerts {
     });
   }
 
+  /** Stop was pressed and the device did not confirm it. */
+  stopNotReceived(input: {
+    sessionId: string;
+    deviceId: string;
+    civicpressSessionId?: string;
+    label: string;
+    at: string;
+  }): Promise<number | null> {
+    return this.raise({
+      title: `The box has not received the stop; it is still recording: ${input.label}`,
+      body:
+        `Stop was pressed at ${input.at}, and the box did not confirm it. The ` +
+        `room may still be recorded until the box is connected again: the ` +
+        `stop is then sent again. This notice goes away when the box has ` +
+        `stopped.`,
+      data: {
+        sessionId: input.sessionId,
+        deviceId: input.deviceId,
+        civicpressSessionId: input.civicpressSessionId,
+        stopPressedAt: input.at,
+      },
+      dedupeKey: stopNotReceivedKey(input.sessionId),
+      severity: 'warning',
+    });
+  }
+
   /** Public again before it was proven that the broadcast had stopped. */
   reopenedBeforeProof(input: {
     sessionId: string;
@@ -555,6 +653,126 @@ export class BroadcastBoxAlerts {
       },
       dedupeKey: reopenedBeforeProofKey(input.sessionId, input.since),
       severity: 'warning',
+    });
+  }
+
+  /**
+   * No proof in time that the device records as asked. `heard`: it is
+   * connected and reported since, so its own word is given; otherwise nothing
+   * is known for certain. `reportedSince`: it did report before that.
+   */
+  recordingNotAsAsked(input: {
+    sessionId: string;
+    deviceId: string;
+    civicpressSessionId?: string;
+    label: string;
+    since: string;
+    expected: 'on' | 'off' | 'private';
+    reported: string;
+    heard: boolean;
+    reportedSince?: boolean;
+  }): Promise<number | null> {
+    const said = {
+      on: 'The session is public, but nothing is being recorded',
+      off: 'The session is closed, but the box is still recording',
+      private: 'The private recording is not running',
+    }[input.expected];
+    const unknown = {
+      on: 'CivicPress cannot confirm that recording has started',
+      off: 'CivicPress cannot confirm that recording has stopped',
+      private:
+        'CivicPress cannot confirm that the private recording is running',
+    }[input.expected];
+    const look = `Look at the room screen or the box's page.`;
+    return this.raise({
+      title: `${input.heard ? said : unknown}: ${input.label}`,
+      body: input.heard
+        ? `The box reports "${input.reported}". ${look}`
+        : input.reportedSince
+          ? `The box last reported "${input.reported}"; CivicPress has lost ` +
+            `contact with it since. ${look}`
+          : `The box has sent no report since. ${look}`,
+      data: {
+        sessionId: input.sessionId,
+        deviceId: input.deviceId,
+        civicpressSessionId: input.civicpressSessionId,
+        since: input.since,
+        expected: input.expected,
+        reported: input.heard ? input.reported : null,
+      },
+      dedupeKey: recordingNotAsAskedKey(input.sessionId, input.since),
+    });
+  }
+
+  /** Somebody may be guessing the PIN of a box's control page. */
+  controlPageWrongPins(input: {
+    deviceId: string;
+    label: string;
+  }): Promise<number | null> {
+    return this.raise({
+      title: `Many wrong PINs on the box's page: ${input.label}`,
+      body:
+        `Within an hour, many wrong PINs were entered on the control page of ` +
+        `this box. If nobody of your staff did this, find out who can reach ` +
+        `the box on the network, and replace the PIN.`,
+      data: { deviceId: input.deviceId },
+      dedupeKey: controlPageWrongPinsKey(input.deviceId),
+      severity: 'warning',
+    });
+  }
+
+  /** The control page has a PIN but has not been open for a while. */
+  controlPageNotOpen(input: {
+    deviceId: string;
+    label: string;
+    error: string | null;
+  }): Promise<number | null> {
+    return this.raise({
+      title: `The box's own page is not open: ${input.label}`,
+      body:
+        `If CivicPress loses this box during a closed session, nobody can ` +
+        `return to public on the box. The box keeps trying to open the page.` +
+        (input.error ? ` It reports: ${input.error}` : ''),
+      data: { deviceId: input.deviceId },
+      dedupeKey: controlPageNotOpenKey(input.deviceId),
+      severity: 'warning',
+    });
+  }
+
+  /**
+   * A closing was pressed a while ago and the device is still public.
+   * `returnedAt`: people at the device closed it and returned around then, and
+   * it is not known whether that return is newer than the press.
+   */
+  closeNeverArrived(input: {
+    sessionId: string;
+    deviceId: string;
+    civicpressSessionId?: string;
+    label: string;
+    at: string;
+    returnedAt?: string;
+  }): Promise<number | null> {
+    return this.raise({
+      title: input.returnedAt
+        ? `The box is public after Close was pressed: ${input.label}`
+        : `The box never closed: ${input.label}`,
+      body:
+        `Close was pressed at ${input.at}, but the box never received it and ` +
+        `is still recording. ` +
+        (input.returnedAt
+          ? `Someone at the box closed the session and returned to public at ` +
+            `about ${input.returnedAt}, so CivicPress did not close it again. `
+          : '') +
+        `Close now, or return to public if the closed ` +
+        `discussion is over. The time since then stays hidden in the public ` +
+        `video and transcript; it is in the original recording.`,
+      data: {
+        sessionId: input.sessionId,
+        deviceId: input.deviceId,
+        civicpressSessionId: input.civicpressSessionId,
+        at: input.at,
+      },
+      dedupeKey: closeNeverArrivedKey(input.sessionId, input.at),
     });
   }
 }

@@ -3,6 +3,7 @@ import SystemFooter from '~/components/SystemFooter.vue';
 import DeviceSourcesDialog from './_components/DeviceSourcesDialog.vue';
 import PictureSettingsDialog from './_components/PictureSettingsDialog.vue';
 import RoomScreenDialog from './_components/RoomScreenDialog.vue';
+import ControlPageDialog from './_components/ControlPageDialog.vue';
 import MissingSources from '~/components/broadcast-box/MissingSources.vue';
 import StartRefused from '~/components/broadcast-box/StartRefused.vue';
 // Import the composable explicitly (not via auto-import): pulling `type`s from
@@ -12,6 +13,7 @@ import {
   useBroadcastBox,
   pipCameraId,
   cleanSourceName,
+  hasFeature,
   realCameras,
   refusedRecordOf,
   sourceMissingOf,
@@ -223,6 +225,17 @@ const refreshReadiness = useSourceReadiness(
   devices,
   () => canViewDevices.value
 );
+
+// --- The page the appliance serves itself ---
+const controlOpen = ref(false);
+const controlDeviceId = ref<string | undefined>(undefined);
+const controlDevice = computed(
+  () => devices.value.find((d) => d.id === controlDeviceId.value) ?? null
+);
+const openControl = (d: BroadcastDevice) => {
+  controlDeviceId.value = d.id;
+  controlOpen.value = true;
+};
 
 // --- Picture settings of a device's cameras ---
 const pictureOpen = ref(false);
@@ -921,6 +934,21 @@ onMounted(refresh);
                 >
                   {{ t('settings.broadcastBox.roomScreen.title') }}
                 </UButton>
+                <UButton
+                  v-if="
+                    canManageDevices &&
+                    isManageable(d) &&
+                    hasFeature(d, 'control_page')
+                  "
+                  size="xs"
+                  color="neutral"
+                  variant="soft"
+                  icon="i-lucide-key-round"
+                  data-testid="open-control-page"
+                  @click="openControl(d)"
+                >
+                  {{ t('settings.broadcastBox.controlPage.title') }}
+                </UButton>
                 <UBadge :color="deviceColor(d.status)" variant="soft">
                   {{ statusLabel('device', d.status) }}
                 </UBadge>
@@ -1375,6 +1403,15 @@ onMounted(refresh);
         :device="screenDevice"
         :recording="screenDeviceRecording"
         @saved="loadScreens"
+      />
+
+      <ControlPageDialog
+        v-model:open="controlOpen"
+        :device="controlDevice"
+        :connected="
+          !!controlDevice && live[controlDevice.id]?.connected === true
+        "
+        @changed="refreshReadiness"
       />
 
       <UModal

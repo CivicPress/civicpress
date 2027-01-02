@@ -55,6 +55,10 @@ database guarantee rather than a convention.
 
 ### Security
 
+- **Commands to a Broadcast Box were logged with their secrets.** The line
+  "Command sent directly to device" held the full payload, so the stream key of
+  a broadcast was in the server log. Secret fields are now redacted. Replace a
+  stream key if your logs were readable by others.
 - **Any editor could publish without review on an older workflow** (S2,
   2026-12-29). The status-write guard checked only statuses that some transition
   leads into. On the `workflows.yml` shipped before 2026-09-30 — which every
@@ -265,6 +269,28 @@ database guarantee rather than a convention.
   (`RATE_LIMIT_CAMERA_PREVIEW_MAX`, 10,000 per 15 minutes per address), apart
   from the general one. It needs `broadcast-box:devices:manage` and a box that
   knows `camera.preview.frame`; with an older one the dialog has no picture.
+
+- **Closed sessions are not recorded, unless asked.** "Go in camera" now opens a
+  window that asks whether to record the closed part privately; "Don't record"
+  is chosen each time. The live page says "not recorded" only once the box
+  confirms that nothing records any more, and "recording" after a return only
+  once the box says so; until then it warns in red. It reminds after 15 minutes
+  closed, then every 5, on the page, as a toast and in the browser tab, and
+  never returns to public by itself. The edit page of a session record shows the
+  closed state too. The public page of a record lists its closed periods, in the
+  town's time zone. This needs a box that reports the `closed_recording`
+  feature; an older one keeps recording closed sessions privately, and the page
+  says so. API clients that send `in_camera` without `record_private: true` get
+  no recording of the closed part on such a box.
+- **Control page of the Broadcast Box.** Settings → Broadcast Box creates,
+  replaces and removes the PIN of the page a box serves itself, and shows its
+  address, its fingerprint and its certificate. The PIN is shown once and never
+  stored. The certificate is offered only if it matches the fingerprint the box
+  reported and is limited to the addresses of the box. Operators get an alert
+  for many wrong PINs, and when the page stays closed although it has a PIN. The
+  live page still gives the last known address when the box is offline. Needs
+  `broadcast-box:devices:manage` and a box that reports `control_page`. See
+  `modules/broadcast-box/README.md`.
 
 - **Room screen settings for the Broadcast Box.** Settings → Broadcast Box now
   configures what a box shows on a TV in the meeting room: on or off, a
@@ -764,6 +790,12 @@ database guarantee rather than a convention.
   with the generic message; the detail stays in the audit log.
 
 ### Changed
+
+- **Closing a session over the device command API moved.**
+  `POST /api/v1/broadcast-box/devices/:id/command` no longer accepts
+  `set_visibility` and answers 400. Use
+  `POST /api/v1/broadcast-box/sessions/:id/visibility` with
+  `{visibility, record_private?}`, which also tells CivicPress of the change.
 
 - **The root test suite declares what it imports.** `tests/ui/editor/*` and
   `tests/realtime/harness.ts` import `@civicpress/editor-schema`, `@tiptap/core`

@@ -142,6 +142,9 @@ describe('room screen payloads', () => {
     expect(validateDefinition('displayStatus', status).errors).toEqual([]);
     expect(
       validateDefinition('displayStatus', { ...status, state: 'closed' }).valid
+    ).toBe(true);
+    expect(
+      validateDefinition('displayStatus', { ...status, state: 'shut' }).valid
     ).toBe(false);
     expect(
       validateDefinition('startSessionPayload', { sessionId: 's', title: 'T' })
@@ -164,5 +167,98 @@ describe('room screen payloads', () => {
         payload: { display: { state: 'new-state' } },
       }).valid
     ).toBe(true);
+  });
+});
+
+describe('closed sessions', () => {
+  const gap = {
+    at: 840,
+    wall_start: '2026-06-22T20:14:00.000Z',
+    wall_end: '2026-06-22T20:52:00.000Z',
+    reason: 'closed',
+    recorded: false,
+    clock_sure: true,
+  };
+  const manifest = (capture: Record<string, unknown>) =>
+    validateMessage({
+      type: 'session.manifest',
+      id: '1',
+      timestamp: TS,
+      payload: { session_id: 's', capture: { device: 'bb-001', ...capture } },
+    });
+  const { at: _at, ...unplaced } = gap;
+
+  it('a manifest lists the closed periods, and may have no recording', () => {
+    expect(manifest({ gaps: [gap, unplaced] }).errors).toEqual([]);
+    expect(
+      manifest({
+        gaps: [unplaced],
+        device_session_id: 'b-1',
+        nothing_recorded: true,
+      }).errors
+    ).toEqual([]);
+    expect(manifest({ gaps: [{ ...gap, recorded: 'no' }] }).valid).toBe(false);
+    expect(manifest({ gaps: [{ ...gap, wall_end: '20:52' }] }).valid).toBe(
+      false
+    );
+    expect(manifest({ nothing_recorded: false }).valid).toBe(false);
+  });
+
+  const sw = { seq: 3, visibility: 'in_camera', by: 'box', age_s: 1.5 };
+  const salt = 'c2FsdHNhbHQ=';
+  it.each([
+    [
+      'setVisibilityPayload',
+      { sessionId: 's', visibility: 'in_camera', record_private: false },
+      { visibility: 'closed' },
+    ],
+    [
+      'setVisibilityPayload',
+      { visibility: 'public', after_seq: 3, source_override: { video: 'v' } },
+      { visibility: 'public', after_seq: -1 },
+    ],
+    [
+      'visibilityAckPayload',
+      { recording: 'stopping', record_private: false, switch_seq: 3 },
+      { recording: 'maybe' },
+    ],
+    [
+      'startSessionPayload',
+      { sessionId: 's', resume: true, record_private: true, after_seq: 2 },
+      { sessionId: 's', resume: true, after_seq: 'x' },
+    ],
+    [
+      'sessionStatus',
+      { session_id: 's', recording: 'off', record_private: false, switch: sw },
+      { switch: { ...sw, by: 'clerk' } },
+    ],
+    [
+      'heldSessionStatus',
+      { session_id: 's', recording: 'off', switch: { ...sw, by: null } },
+      { session_id: 's', recording: 'on' },
+    ],
+    [
+      'controlStatus',
+      {
+        enabled: true,
+        running: true,
+        port: 8792,
+        addresses: ['192.0.2.10'],
+        fingerprint: null,
+        wrong_pins: false,
+        error: null,
+      },
+      { enabled: true },
+    ],
+    [
+      'controlSetPinPayload',
+      { pin_hash: `scrypt$16384$8$1$${salt}$${salt}` },
+      { pin_hash: '12345678' },
+    ],
+    ['controlSetPinPayload', { pin_hash: null }, {}],
+    ['controlSetPinAckPayload', { enabled: false, port: 8792 }, { port: 1 }],
+  ])('%s', (name, good, bad) => {
+    expect(validateDefinition(name, good).errors).toEqual([]);
+    expect(validateDefinition(name, bad).valid).toBe(false);
   });
 });

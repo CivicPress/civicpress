@@ -189,6 +189,8 @@ describe('room screen: a simulated box (real realtime + mounted module)', () => 
     capabilities: object = { display: 1 }
   ) {
     const commands: any[] = [];
+    /** An action the test answers itself. */
+    const answers: { skip?: string } = {};
     const sock = new WebSocket(
       `ws://127.0.0.1:${port}/realtime/devices/${uuid}`,
       { headers: { Authorization: `Bearer ${token}` } }
@@ -207,6 +209,7 @@ describe('room screen: a simulated box (real realtime + mounted module)', () => 
       }
       if (m.type !== 'command') return;
       commands.push(m);
+      if (m.action === answers.skip) return;
       if (m.action !== 'display.apply') {
         send({ type: 'ack', commandId: m.id, success: true });
       } else if (!state.deaf) {
@@ -223,6 +226,7 @@ describe('room screen: a simulated box (real realtime + mounted module)', () => 
     return {
       sock,
       commands,
+      answers,
       applies,
       report: () =>
         send({
@@ -357,6 +361,101 @@ describe('room screen: a simulated box (real realtime + mounted module)', () => 
         path.join(testDir, '.system-data', 'broadcast-box', 'display-images')
       )
     ).toEqual([image.sha256]);
+  }, 40000);
+
+  it('the control page: its PIN reaches the box as a hash only, its address the device list', async () => {
+    const logged: unknown[] = [];
+    for (const to of ['log', 'info', 'warn', 'error', 'debug'] as const) {
+      vi.spyOn(console, to).mockImplementation((...a) => void logged.push(a));
+    }
+    const { addBox, api } = await mount();
+    const { device, token } = await addBox('Cam');
+    const sim = await box(
+      device.deviceUuid,
+      token,
+      { applied: 0 },
+      { protocol: { control_page: 1 } }
+    );
+    const auth = civic.getAuthService();
+    const admin = await auth.createUser({ username: 'boss', role: 'admin' });
+    const session = await auth.createSession(admin.id);
+    const call = async (method: string, route: string) => {
+      const res = await fetch(`${api}/devices${route}`, {
+        method,
+        headers: { Authorization: `Bearer ${session.token}` },
+      });
+      return { status: res.status, body: await res.json() };
+    };
+    // A command the box acks without saying that the page is on: no PIN.
+    await until(
+      async () =>
+        (await call('POST', `/${device.id}/control-pin`)).status === 502
+    );
+    sim.sock.on('message', (d) => {
+      const m = JSON.parse(d.toString());
+      if (m.action !== 'control.set_pin') return;
+      const enabled = m.payload.pin_hash !== null;
+      sim.sock.send(
+        JSON.stringify({
+          type: 'ack',
+          commandId: m.id,
+          success: true,
+          payload: { enabled, port: 8792 },
+        })
+      );
+    });
+    sim.answers.skip = 'control.set_pin';
+    const made = await call('POST', `/${device.id}/control-pin`);
+    expect(made).toEqual({
+      status: 200,
+      body: {
+        success: true,
+        pin: expect.stringMatching(/^\d{8}$/),
+        enabled: true,
+      },
+    });
+    const { pin_hash } = sim.commands.at(-1).payload;
+    expect(pin_hash).toMatch(/^scrypt\$/);
+
+    sim.sock.send(
+      JSON.stringify({
+        type: 'status',
+        payload: {
+          state: 'idle',
+          control: {
+            enabled: true,
+            port: 8792,
+            addresses: ['192.0.2.7'],
+            fingerprint: 'AB:'.repeat(31) + 'AB',
+            error: null,
+          },
+        },
+      })
+    );
+    await until(async () => {
+      const { body } = await call('GET', '');
+      return body.devices[0].control?.addresses[0] === '192.0.2.7';
+    });
+    expect((await call('GET', '')).body.devices[0].control.fingerprint).toBe(
+      'ab'.repeat(32)
+    );
+
+    expect((await call('DELETE', `/${device.id}/control-pin`)).status).toBe(
+      200
+    );
+    expect(sim.commands.at(-1).payload).toEqual({ pin_hash: null });
+    const events = await civic
+      .getDatabaseService()
+      .getAdapter()
+      .query('SELECT event_data FROM broadcast_device_events');
+    const kept = JSON.stringify(events);
+    expect(kept).toContain('control.set_pin');
+    expect(kept).not.toContain(pin_hash);
+    expect(kept).not.toContain(made.body.pin);
+    const log = JSON.stringify(logged);
+    expect(log).toContain('control.set_pin');
+    expect(log).not.toContain(pin_hash);
+    expect(log).not.toContain(made.body.pin);
   }, 40000);
 
   it('the session title goes with start_session; a box without a screen gets no settings', async () => {

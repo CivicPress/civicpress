@@ -72,6 +72,7 @@ global.useNuxtApp = vi.fn(() => ({
 }));
 
 global.navigateTo = vi.fn();
+global.useHead = vi.fn();
 global.useToast = vi.fn(() => ({
   add: vi.fn(),
 }));

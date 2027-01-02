@@ -4,6 +4,7 @@ import type { ApiResponse } from '~/utils/api-response';
 import type { RecordResponse } from '~/types/api-responses';
 import RecordForm from '~/components/RecordForm.vue';
 import FormSkeleton from '~/components/FormSkeleton.vue';
+import ClosedSessionNotice from '~/components/broadcast-box/ClosedSessionNotice.vue';
 import StartRecordingAction from '~/components/broadcast-box/StartRecordingAction.vue';
 
 // Page metadata - require authentication for editing records
@@ -284,6 +285,7 @@ const breadcrumbItems = computed(() => {
             v-if="currentType === 'session'"
             class="flex-shrink-0 mb-4 empty:hidden"
           >
+            <ClosedSessionNotice :record-id="id" />
             <StartRecordingAction
               :record="record"
               @started="onRecordingStarted"

@@ -47,6 +47,9 @@ vi.mock('~/components/broadcast-box/StartRecordingAction.vue', () => ({
     template: '<div class="StartRecordingAction" />',
   },
 }));
+vi.mock('~/pages/records/[type]/[id]/_components/ClosedPeriods.vue', () => ({
+  default: { name: 'ClosedPeriods', props: ['gaps'], template: '<ul />' },
+}));
 vi.mock('~/components/SystemFooter.vue', () => panelStub('SystemFooter'));
 
 import DetailPage from '~/pages/records/[type]/[id]/index.vue';
@@ -71,7 +74,7 @@ const record = {
   type: 'session',
   content: '# Agenda',
   status: 'draft',
-  metadata: {},
+  metadata: { capture: { gaps: [{ reason: 'closed' }] } },
 };
 
 const makeRd = () => ({
@@ -125,6 +128,13 @@ describe('record page — start recording (S1)', () => {
     expect(
       wrapper.findComponent({ name: 'StartRecordingAction' }).exists()
     ).toBe(false);
+  });
+
+  it('hands the closed periods of the meeting to the page', () => {
+    const { wrapper } = openOn('session');
+    expect(
+      wrapper.findComponent({ name: 'ClosedPeriods' }).props('gaps')
+    ).toEqual(record.metadata.capture.gaps);
   });
 
   it('brings up the live controls and re-reads the record once it records', async () => {

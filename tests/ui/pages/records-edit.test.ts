@@ -34,6 +34,14 @@ vi.mock('~/components/broadcast-box/StartRecordingAction.vue', () => ({
     template: '<div class="start-recording" />',
   },
 }));
+// Covered in ClosedSessionNotice.test.ts.
+vi.mock('~/components/broadcast-box/ClosedSessionNotice.vue', () => ({
+  default: {
+    name: 'ClosedSessionNotice',
+    props: ['recordId'],
+    template: '<div />',
+  },
+}));
 
 import Edit from '~/pages/records/[type]/[id]/edit.vue';
 
@@ -325,6 +333,21 @@ describe('records edit page', () => {
   // record_drafts. The view read (GET /records/:id) answers 404 for it, so
   // the record page cannot show it; the editor reads it with ?edit=true, and
   // is where the Drafts page sends the clerk. The recording starts from here.
+  it('shows that the session is closed on a session record only', async () => {
+    const notice = async (type: string) => {
+      routeParams = { type, id: 'rec-1' };
+      civicApiMock.mockResolvedValue({
+        success: true,
+        data: { ...publishedRecord().data, id: 'rec-1', type },
+      });
+      const wrapper = mount(Edit, mountOptions);
+      await flushPromises();
+      return wrapper.findComponent({ name: 'ClosedSessionNotice' });
+    };
+    expect((await notice('session')).props('recordId')).toBe('rec-1');
+    expect((await notice('bylaw')).exists()).toBe(false);
+  });
+
   describe('Start recording on a session draft', () => {
     const agendaDraft = {
       success: true,

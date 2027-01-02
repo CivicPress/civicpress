@@ -25,6 +25,7 @@ import {
 import { DeviceAuthService } from '../services/device-auth.js';
 import type { DeviceConnectionTracker } from '../services/device-connection-tracker.js';
 import type { SourceReadiness } from '../services/source-readiness.js';
+import type { ControlPageStatus } from '../services/control-page.js';
 import {
   rearmedCount,
   type DeviceCommandService,
@@ -35,6 +36,8 @@ import type {
   CreateDeviceRequest,
   UpdateDeviceRequest,
   DeviceStatus,
+  BroadcastDevice,
+  LastControl,
 } from '../types/index.js';
 import { BroadcastBoxErrorCode } from '../types/errors.js';
 import { clientIp } from '../utils/client-ip.js';
@@ -66,16 +69,41 @@ function noEnrollmentCodeMessage(deviceId: string): string {
 
 /**
  * A device as the API answers it: the stored row, plus whether its chosen
- * camera and microphone are connected, while the device itself is.
+ * camera and microphone are connected and where its control page is, while the
+ * device itself is connected. Until it says so again, `lastControl` is where
+ * that page was open at its last report.
  */
-function deviceView<T extends { id: string }>(
-  device: T,
+function deviceView(
+  { lastControl, ...device }: BroadcastDevice,
   connectionTracker?: DeviceConnectionTracker
-): T & { sourceReadiness?: SourceReadiness } {
+): Omit<BroadcastDevice, 'lastControl'> & {
+  sourceReadiness?: SourceReadiness;
+  control?: ControlPageStatus;
+  lastControl?: Pick<LastControl, 'running' | 'port' | 'addresses'>;
+} {
   const live = connectionTracker?.getConnectionState(device.id);
-  return live?.connected && live.sourceReadiness
-    ? { ...device, sourceReadiness: live.sourceReadiness }
-    : device;
+  const control = live?.connected ? live.control : undefined;
+  const view = {
+    ...device,
+    ...(!control && lastControl?.running
+      ? {
+          lastControl: {
+            running: true,
+            port: lastControl.port,
+            addresses: lastControl.addresses,
+          },
+        }
+      : {}),
+  };
+  return live?.connected
+    ? {
+        ...view,
+        ...(live.sourceReadiness
+          ? { sourceReadiness: live.sourceReadiness }
+          : {}),
+        ...(control ? { control } : {}),
+      }
+    : view;
 }
 
 export function createDevicesRouter(
@@ -909,7 +937,6 @@ export function createDevicesRouter(
           'list_sources',
           'start_session',
           'stop_session',
-          'set_visibility',
           'preview.start',
           'preview.stop',
           'record.start',
@@ -932,6 +959,15 @@ export function createDevicesRouter(
           'camera.preview.frame',
           'camera.preview.stop',
         ];
+        if (req.body.action === 'set_visibility') {
+          return res.status(400).json({
+            success: false,
+            error: {
+              message:
+                'Invalid action: set_visibility. Use POST /api/v1/broadcast-box/sessions/:id/visibility with {"visibility": "in_camera" | "public", "record_private"?: boolean}',
+            },
+          });
+        }
         if (!allowedActions.includes(req.body.action)) {
           return res.status(400).json({
             success: false,

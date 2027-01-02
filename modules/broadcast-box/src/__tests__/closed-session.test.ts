@@ -211,6 +211,19 @@ describe('closed session', () => {
       );
     });
 
+    it("the box's clock was set back: its later reports count all the same", async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const past = () => Date.now() - 600_000;
+      await close();
+      vi.setSystemTime(Date.now() + 5000);
+      await status(false, past());
+      await vi.waitFor(async () =>
+        expect((await meta()).broadcastEnding).toBeUndefined()
+      );
+      await status(true, past());
+      expect((await meta()).broadcastEnding).toBeDefined();
+    });
+
     it('a stop that arrives before the ack is stored still counts', async () => {
       answer = async () => {
         await stopped();
@@ -491,17 +504,24 @@ describe('closed session', () => {
       const first = (await meta()).unconfirmedCloses![0]!.at;
       await close().catch(() => {});
       await open().catch(() => {}); // not confirmed either
-      expect((await meta()).unconfirmedCloses).toEqual([{ at: first }]);
+      const again = {
+        at: first,
+        lastPressAt: expect.any(String),
+      };
+      expect((await meta()).unconfirmedCloses).toEqual([
+        { ...again, returnAskedAt: expect.any(String) },
+      ]);
       answer = async () => ack('stopped');
       await close();
       expect((await meta()).unconfirmedCloses).toEqual([
-        { at: first, confirmedAt: expect.any(String) },
+        { ...again, confirmedAt: expect.any(String) },
       ]);
       await open();
       expect((await meta()).unconfirmedCloses).toEqual([
         {
-          at: first,
+          ...again,
           confirmedAt: expect.any(String),
+          returnAskedAt: expect.any(String),
           until: expect.any(String),
         },
       ]);

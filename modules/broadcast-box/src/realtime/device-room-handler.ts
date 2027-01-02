@@ -704,7 +704,8 @@ export class DeviceRoomHandler implements RoomTypeHandler {
       deviceAuth.deviceId,
       status?.streaming?.streaming,
       Number.isFinite(reportedAt) ? reportedAt : undefined,
-      parseProtocolFlags(payload)
+      parseProtocolFlags(payload),
+      clientId
     );
 
     // Create event context for the status handler
@@ -763,6 +764,9 @@ export class DeviceRoomHandler implements RoomTypeHandler {
             reportedAtMs: Number.isFinite(reportedAt) ? reportedAt : null,
             heldSessionId:
               typeof held?.session_id === 'string' ? held.session_id : null,
+            session: reported,
+            held,
+            clientId,
             uploadsPending: pendingUploads(
               (payload?.eventData ?? payload)?.upload
             ),

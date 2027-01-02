@@ -1,6 +1,7 @@
 <script setup lang="ts">
-// A recording was refused because a chosen camera or microphone is not
-// connected: name it, and offer the connected ones for this recording only.
+// A recording, or the return to public of a closed session, was refused
+// because a chosen camera or microphone is not connected: name it, and offer
+// the connected ones for this recording only.
 import {
   cleanSourceName,
   sourceNameOf,
@@ -15,6 +16,8 @@ const props = defineProps<{
   busy?: boolean;
   /** The replacements the refused try already used; they still count. */
   previous?: SourceOverride;
+  /** It was a return to public: the session is still closed. */
+  returning?: boolean;
 }>();
 const emit = defineEmits<{ start: [override: SourceOverride] }>();
 const { t } = useI18n();
@@ -37,6 +40,13 @@ const kinds = computed(() =>
     }))
     .filter((entry) => entry.names.length > 0)
 );
+const title = computed(() =>
+  props.returning
+    ? t('settings.broadcastBox.live.returnMissing', {
+        name: kinds.value.flatMap((entry) => entry.names).join(', '),
+      })
+    : k('title')
+);
 const replaceable = computed(() =>
   kinds.value.every((entry) => entry.options.length > 0)
 );
@@ -57,12 +67,12 @@ watch(
     variant="subtle"
     icon="i-lucide-unplug"
     data-testid="start-refused"
-    :title="k('title')"
+    :title="title"
   >
     <template #description>
       <div class="space-y-3">
         <div v-for="entry in kinds" :key="entry.kind" class="space-y-1">
-          <p>
+          <p v-if="!returning">
             {{ k(`${entry.kind}Missing`, { name: entry.names.join(', ') }) }}
           </p>
           <p
@@ -92,7 +102,11 @@ watch(
             data-testid="start-refused-start"
             @click="emit('start', { ...previous, ...choice })"
           >
-            {{ k('start') }}
+            {{
+              returning
+                ? t('settings.broadcastBox.live.resumePublic')
+                : k('start')
+            }}
           </UButton>
         </template>
         <p v-else>{{ k('connect') }}</p>

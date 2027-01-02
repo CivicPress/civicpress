@@ -26,9 +26,21 @@ export interface BroadcastDevice {
   publicKey?: string;
   activeSources?: ActiveSources; // Currently active sources from status messages
   pipConfig?: PiPConfiguration; // Current PiP configuration from status messages
+  /** What it last said of its control page, while that has a PIN. */
+  lastControl?: LastControl;
   lastSeenAt?: Date;
   createdAt: Date;
   updatedAt: Date;
+}
+
+/** Kept of a device's reports about its control page. */
+export interface LastControl {
+  running: boolean;
+  port: number;
+  addresses: string[];
+  /** The operators were told of these two. */
+  wrongPins: boolean;
+  notOpen: boolean;
 }
 
 export type DeviceStatus =
@@ -373,9 +385,14 @@ export interface SessionMetadata {
    * about whether the session is public or in camera (two reports in a row,
    * so a report that crossed a switch in flight does not count). The device
    * is what actually records, so the operator must be told; cleared when the
-   * two agree again or a new switch is confirmed.
+   * two agree again or a new switch is confirmed. `returnNotApplied`: both are
+   * in camera, but a return to public was asked for and could not be applied.
    */
-  visibilityMismatch?: { deviceReports: SessionVisibility; since: string };
+  visibilityMismatch?: {
+    deviceReports: SessionVisibility;
+    since: string;
+    returnNotApplied?: true;
+  };
 
   /**
    * Set on a `stopping` session when the device no longer holds it and
@@ -425,7 +442,8 @@ export interface SessionMetadata {
   /**
    * Stop reconciliation (P0 contract section 7, cmd_dedupe devices only):
    * how many times stop was re-sent because the device still reported the
-   * session as capturing, and when.
+   * session as capturing, and when. Count 0: the stop itself was not
+   * acknowledged. `lastResult`: the answer to the last one sent.
    */
   stopResend?: { count: number; lastSentAt: string; lastResult?: string };
 
@@ -449,6 +467,12 @@ export interface SessionMetadata {
     visibility: SessionVisibility;
     at: string;
     userId?: number;
+    /** With `in_camera`: record the closed part privately. */
+    recordPrivate?: boolean;
+    /** The device's switch number the page showed at the press. */
+    seenSeq?: number;
+    /** When a return was sent after all, without an answer to the resume. */
+    sentAt?: string;
   };
 
   /**
@@ -477,7 +501,7 @@ export interface SessionMetadata {
    * not been proven ended: the ack said `broadcast: "stopping"`, or a status
    * says that it is on. Removed only on proof: `streaming.rtmp.stopped`, or a
    * newer status saying it is not streaming, from a device that advertises
-   * `protocol.broadcast_proof`. `deviceAckAt` is the device's clock.
+   * `protocol.broadcast_proof`. `deviceAckAt`: the ack, by the device's clock.
    */
   broadcastEnding?: { since: string; deviceAckAt?: string; alertedAt?: string };
 
@@ -488,12 +512,74 @@ export interface SessionMetadata {
    * treated as closed from `at` until `until` (closed-time.ts).
    */
   unconfirmedCloses?: UnconfirmedClose[];
+
+  /**
+   * What the device says it records, against what was asked. Absent for a
+   * device that does not report it.
+   */
+  recordingState?: SessionRecordingState;
+
+  /** The newest switch number (`switch.seq`) taken over from the device. */
+  switchSeq?: number;
+
+  /**
+   * The closed periods of this session, from its manifest. The record's
+   * `capture.gaps` is built from those of all its sessions.
+   */
+  closedGaps?: ClosedGap[];
+
+  /** The device says that the whole session was closed and not recorded. */
+  nothingRecorded?: { at: string };
 }
 
 export interface UnconfirmedClose {
   at: string;
   confirmedAt?: string;
   until?: string;
+  /** Record the closed part privately, as chosen at the latest press. */
+  recordPrivate?: boolean;
+  /** The device's switch number the page showed at the press. */
+  seenSeq?: number;
+  /** The latest press, when it was pressed again. */
+  lastPressAt?: string;
+  /** A return to public asked for since, and not confirmed. */
+  returnAskedAt?: string;
+  /** When the operator was told that the device never closed. */
+  lostAlertedAt?: string;
+}
+
+/** `recording` as a device reports it (protocol `recordingState`). */
+export type DeviceRecordingActivity =
+  | 'on'
+  | 'starting'
+  | 'private'
+  | 'stopping'
+  | 'off';
+
+export interface SessionRecordingState {
+  reported: DeviceRecordingActivity;
+  since: string;
+  expected: 'off' | 'private' | 'on';
+  alertedAt?: string;
+  /** With `alertedAt`: no report had come since. */
+  unheard?: boolean;
+}
+
+/** One closed period, as stored on the session and on the record. */
+export interface ClosedGap {
+  /** Position in the recording in seconds, when known. */
+  at?: number;
+  wall_start: string;
+  wall_end: string;
+  reason: 'closed';
+  /** true = recorded privately, false = not recorded. */
+  recorded: boolean;
+}
+
+/** A closed period as the device's manifest declares it. */
+export interface DeviceGap extends ClosedGap {
+  /** The device knew the server's time at both ends. */
+  clock_sure: boolean;
 }
 
 /** Kinds of `capture.alert` (P0 contract section 3, P1 section 8). */
@@ -567,7 +653,15 @@ export interface SessionVisibilityState {
   /** When the operator asked for it; absent when nobody did (a resume). */
   requestedAt?: string;
   /** Every device-confirmed change, oldest first. */
-  transitions: Array<{ visibility: SessionVisibility; at: string }>;
+  transitions: Array<{
+    visibility: SessionVisibility;
+    at: string;
+    recordPrivate?: boolean;
+  }>;
+  /** While in camera: a person chose to record this part privately. */
+  recordPrivate?: boolean;
+  /** The latest change was made on the device's own page. */
+  by?: 'box';
 }
 
 /**

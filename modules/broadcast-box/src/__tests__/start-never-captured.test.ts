@@ -97,6 +97,17 @@ describe('startNeverCaptured', () => {
     ).toBe(false);
   });
 
+  it('is false when the device says there was nothing to record', () => {
+    expect(
+      startNeverCaptured(
+        session({
+          captureAlerts: [alert('start_failed')],
+          nothingRecorded: { at: '2027-01-01T11:00:00Z' },
+        })
+      )
+    ).toBe(false);
+  });
+
   it('is false when the capped alert list is full: older entries may be lost', () => {
     const full = Array.from({ length: MAX_CAPTURE_ALERTS }, () =>
       alert('start_failed')

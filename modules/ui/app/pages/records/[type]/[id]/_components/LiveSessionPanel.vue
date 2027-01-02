@@ -7,10 +7,24 @@
 // for. When this panel can no longer vouch for that (a switch that was not
 // confirmed, or polling that keeps failing) it says so instead of guessing.
 import {
+  apiErrorCode,
+  controlPageUrls,
+  hasFeature,
+  sourceMissingOf,
   useBroadcastBox,
+  type BroadcastDevice,
   type BroadcastSession,
   type SessionVisibility,
+  type SourceMissing,
+  type SourceOverride,
+  type SwitchOptions,
 } from '~/composables/useBroadcastBox';
+import {
+  closedSessionOf,
+  formatElapsed,
+  useClosedReminder,
+} from '~/composables/useClosedSession';
+import StartRefused from '~/components/broadcast-box/StartRefused.vue';
 
 const props = defineProps<{
   /** The CivicPress session record this page is showing. */
@@ -35,6 +49,16 @@ const canManage = computed(() =>
 
 const FINALIZING = ['stopping', 'encoding', 'uploading'];
 const session = ref<BroadcastSession | null>(null);
+const now = ref(Date.now());
+// What the device says it records. Absent: an older one, which always records.
+const recordingState = computed(() => session.value?.metadata?.recordingState);
+const isBeingRecorded = computed(
+  () =>
+    !recordingState.value ||
+    ['on', 'private', 'stopping'].includes(recordingState.value.reported)
+);
+const closed = computed(() => closedSessionOf(session.value));
+const reminder = useClosedReminder(closed, now);
 const isRecording = computed(() => session.value?.status === 'recording');
 // The configured camera or microphone is not connected, and the device is
 // recording from another input instead. Known from the moment it starts.
@@ -62,6 +86,16 @@ const captureGap = computed(() => {
       gap.to = a.at;
     }
   }
+  // A return to public starts a new recording, which reports no "continued".
+  const state = recordingState.value;
+  if (
+    gap &&
+    !gap.to &&
+    (state?.reported === 'on' || state?.reported === 'private') &&
+    state.since > gap.from
+  ) {
+    gap.to = state.since;
+  }
   return gap;
 });
 const clockTime = (iso?: string) => {
@@ -71,6 +105,36 @@ const clockTime = (iso?: string) => {
 const visibility = computed<SessionVisibility>(
   () => session.value?.metadata?.visibility?.current ?? 'public'
 );
+// Public, and the device has not proven yet that it records.
+const notRecording = computed(
+  () =>
+    isRecording.value &&
+    visibility.value === 'public' &&
+    !!recordingState.value &&
+    recordingState.value.reported !== 'on'
+);
+// What the operators were alerted of: no proof in time.
+const alertText = computed(() => {
+  const state = recordingState.value;
+  if (!state?.alertedAt || state.expected === 'private') return undefined;
+  const key =
+    state.expected === 'on'
+      ? state.unheard
+        ? 'returnUnknown'
+        : 'returnNotRecording'
+      : state.unheard
+        ? 'closeUnknown'
+        : 'closeStillRecording';
+  return t(`settings.broadcastBox.live.${key}`);
+});
+const title = computed(() => {
+  const k = (key: string) => t(`settings.broadcastBox.live.${key}`);
+  if (!isRecording.value) return k('finalizing');
+  if (isBeingRecorded.value) return k('recording');
+  return closed.value?.recording === 'not_recorded'
+    ? k('closedNotRecorded')
+    : k('inProgress');
+});
 // Set by the server when the device's own reports keep saying something
 // else than the state above. What is recorded follows the device, so this
 // must never be quiet.
@@ -81,14 +145,14 @@ const pendingResume = computed<SessionVisibility | null>(
 );
 // ... and it could not be applied after the resume: the device records with
 // the other visibility. Never quiet.
-const pendingNotApplied = computed<SessionVisibility | null>(() =>
-  pendingResume.value &&
-  session.value?.metadata?.visibilityMismatch &&
-  session.value.metadata.visibilityMismatch.deviceReports !==
-    pendingResume.value
-    ? pendingResume.value
-    : null
-);
+const pendingNotApplied = computed<SessionVisibility | null>(() => {
+  const mismatch = session.value?.metadata?.visibilityMismatch;
+  const pending = pendingResume.value;
+  if (pending) {
+    return mismatch && mismatch.deviceReports !== pending ? pending : null;
+  }
+  return mismatch?.returnNotApplied ? 'public' : null;
+});
 const deviceDisagrees = computed<SessionVisibility | null>(() => {
   const reported = session.value?.metadata?.visibilityMismatch?.deviceReports;
   return reported && reported !== visibility.value ? reported : null;
@@ -124,28 +188,108 @@ const latestFailed = (list: BroadcastSession[]) => {
   return latest?.status === 'failed';
 };
 
+// The device, for its features, its own page and the names of its inputs.
+// Not everybody may see devices: the panel works without it.
+const device = ref<BroadcastDevice | null>(null);
+// The last known address when the device is offline: that is when its page is
+// needed.
+const controlUrls = ref<string[]>([]);
+const loadDevice = async () => {
+  const id = session.value?.deviceId;
+  if (!id || !authStore.hasPermission('broadcast-box:devices:view')) return;
+  const list = await bb
+    .listDevices({ suppressErrorToast: true })
+    .catch(() => []);
+  const found = list.find((d) => d.id === id);
+  if (!found) return;
+  device.value = found;
+  controlUrls.value = controlPageUrls(found.control ?? found.lastControl);
+};
+const noControlPage = computed(() => {
+  if (!device.value || controlUrls.value.length > 0) return false;
+  return !!device.value.control || !hasFeature(device.value, 'control_page');
+});
+const canChooseRecording = computed(
+  () => !!recordingState.value || hasFeature(device.value, 'closed_recording')
+);
+
 const busy = ref(false);
 const stopBusy = ref(false);
 // Stays on screen until the next confirmed switch: the operator must not be
 // left believing the room went in camera when it did not.
 const switchError = ref('');
 const confirmPublicOpen = ref(false);
+const closeOpen = ref(false);
+const recordChoice = ref<'no' | 'private'>('no');
+// The device's switch number on this page when the return was asked for.
+const seenSeq = ref<number | undefined>(undefined);
+// The return was refused because a chosen input is not connected.
+const refusal = ref<SourceMissing | null>(null);
+// The replacements of the refused try; they still count in the next one.
+const replaced = ref<SourceOverride>({});
 
-const switchVisibility = async (next: SessionVisibility) => {
+const openCloseWindow = () => {
+  recordChoice.value = 'no';
+  closeOpen.value = true;
+  void loadDevice();
+};
+const openReturnWindow = () => {
+  seenSeq.value = session.value?.metadata?.switchSeq;
+  replaced.value = {};
+  confirmPublicOpen.value = true;
+};
+// Closed by somebody else meanwhile: "you are still in public" is not true.
+watch(visibility, (next) => {
+  if (next === 'in_camera') closeOpen.value = false;
+  else refusal.value = null;
+  // It says what the state was before this.
+  switchError.value = '';
+});
+
+/** What a refused return says; empty when it was not refused. */
+const refusedText = (err: unknown): string => {
+  switch (apiErrorCode(err)) {
+    case 'ERR_CLOSED_ON_BOX': {
+      const age = (
+        err as {
+          data?: { error?: { details?: { switch?: { age_s?: number } } } };
+        }
+      ).data?.error?.details?.switch?.age_s;
+      return t('settings.broadcastBox.live.closedOnBox', {
+        time: clockTime(new Date(Date.now() - (age ?? 0) * 1000).toISOString()),
+      });
+    }
+    case 'ERR_STATE_CHANGED':
+    case 'ERR_SUPERSEDED':
+      return t('settings.broadcastBox.live.stateChanged');
+    default:
+      return '';
+  }
+};
+
+const switchVisibility = async (
+  next: SessionVisibility,
+  options: SwitchOptions
+) => {
   const current = session.value;
   if (!current) return;
+  const before = visibility.value;
   busy.value = true;
   try {
-    const updated = await bb.setSessionVisibility(current.id, next);
+    const updated = await bb.setSessionVisibility(current.id, next, options);
     answers += 1;
     session.value = updated;
     switchError.value = '';
+    refusal.value = null;
     if (updated?.metadata?.visibilityPendingResume?.visibility === next) {
       // kept for the resume, not confirmed: the standing notice says so
       return;
     }
     // in camera, but maybe still on air: the red warning, not a success
     if (broadcastEnding.value) return;
+    // ... and the same for a recording that is not as asked
+    const state = recordingState.value;
+    if (state && state.reported !== state.expected) return;
     toast.add({
       title: t('common.success'),
       description:
@@ -156,12 +300,24 @@ const switchVisibility = async (next: SessionVisibility) => {
     });
   } catch (err: unknown) {
     console.error('Visibility change failed:', err);
-    // 409: the device answered that it is not recording this session. That is
-    // not "try again" — re-read the session, which the server has now failed.
+    // 409: the device answered that it is not recording this session, or it
+    // refused the return. That is not "try again": re-read the session.
     if ((err as { status?: number })?.status === 409) {
       answers += 1;
       await load().catch(() => undefined);
       if (!session.value) return;
+      // Somebody else did it meanwhile.
+      if (before !== next && visibility.value === next) return;
+    }
+    refusal.value = next === 'public' ? sourceMissingOf(err) : null;
+    if (refusal.value) {
+      switchError.value = '';
+      return;
+    }
+    const refused = refusedText(err);
+    if (refused) {
+      switchError.value = refused;
+      return;
     }
     switchError.value =
       next === 'in_camera'
@@ -185,7 +341,21 @@ const switchVisibility = async (next: SessionVisibility) => {
 // discussion, so it takes a second, deliberate tap.
 const confirmResumePublic = async () => {
   confirmPublicOpen.value = false;
-  await switchVisibility('public');
+  await switchVisibility('public', { afterSeq: seenSeq.value });
+};
+const returnWith = (sourceOverride: SourceOverride) => {
+  replaced.value = sourceOverride;
+  return switchVisibility('public', {
+    afterSeq: seenSeq.value,
+    sourceOverride,
+  });
+};
+
+const confirmClose = async () => {
+  closeOpen.value = false;
+  await switchVisibility('in_camera', {
+    recordPrivate: canChooseRecording.value && recordChoice.value === 'private',
+  });
 };
 
 const stop = async () => {
@@ -257,19 +427,6 @@ const retry = async () => {
   }
 };
 
-const now = ref(Date.now());
-const formatElapsed = (fromIso?: string) => {
-  if (!fromIso) return '—';
-  const total = Math.max(
-    0,
-    Math.floor((now.value - new Date(fromIso).getTime()) / 1000)
-  );
-  const h = Math.floor(total / 3600);
-  const mm = String(Math.floor((total % 3600) / 60)).padStart(2, '0');
-  const ss = String(total % 60).padStart(2, '0');
-  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
-};
-
 let clockTimer: ReturnType<typeof setInterval> | undefined;
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 onMounted(async () => {
@@ -280,6 +437,7 @@ onMounted(async () => {
     // No panel: the record page works without it.
     return;
   }
+  void loadDevice();
   clockTimer = setInterval(() => (now.value = Date.now()), 1000);
   pollTimer = setInterval(poll, POLL_MS);
 });
@@ -308,20 +466,22 @@ onUnmounted(() => {
       <div class="flex items-center justify-between gap-3">
         <div class="min-w-0">
           <h3 class="text-lg font-semibold">
-            {{
-              isRecording
-                ? t('settings.broadcastBox.live.recording')
-                : t('settings.broadcastBox.live.finalizing')
-            }}
+            {{ title }}
           </h3>
           <p
-            v-if="isRecording"
+            v-if="isRecording && (isBeingRecorded || closed)"
             class="text-sm text-gray-600 dark:text-gray-400 font-mono"
+            data-testid="live-clock"
           >
-            {{ formatElapsed(session.startedAt) }}
+            {{
+              formatElapsed(
+                isBeingRecorded ? session.startedAt : closed?.since,
+                now
+              )
+            }}
           </p>
           <p
-            v-else-if="!uploadMissing"
+            v-else-if="!isRecording && !uploadMissing"
             class="text-sm text-gray-600 dark:text-gray-400"
             data-testid="live-finalizing-help"
           >
@@ -329,7 +489,9 @@ onUnmounted(() => {
           </p>
         </div>
         <span
-          v-if="isRecording && !(captureGap && !captureGap.to)"
+          v-if="
+            isRecording && isBeingRecorded && !(captureGap && !captureGap.to)
+          "
           class="relative flex h-3 w-3 shrink-0"
           data-testid="live-rec-dot"
         >
@@ -368,12 +530,33 @@ onUnmounted(() => {
       data-testid="live-broadcast-ending"
     />
     <UAlert
-      v-if="closeUnconfirmed"
-      :title="t('settings.broadcastBox.live.closeNotConfirmed')"
-      :description="
-        t('settings.broadcastBox.live.closeNotConfirmedHelp', {
+      v-if="closeUnconfirmed?.lostAlertedAt"
+      :title="
+        t('settings.broadcastBox.live.closeNeverArrived', {
           time: clockTime(closeUnconfirmed.at),
         })
+      "
+      color="error"
+      variant="solid"
+      icon="i-lucide-triangle-alert"
+      class="mb-4"
+      role="alert"
+      data-testid="live-close-never-arrived"
+    />
+    <UAlert
+      v-else-if="closeUnconfirmed"
+      :title="t('settings.broadcastBox.live.closeNotConfirmed')"
+      :description="
+        [
+          t('settings.broadcastBox.live.closeNotConfirmedHelp', {
+            time: clockTime(closeUnconfirmed.at),
+          }),
+          controlUrls.length > 0
+            ? t('settings.broadcastBox.live.orCloseOnBox')
+            : '',
+        ]
+          .join(' ')
+          .trim()
       "
       color="error"
       variant="solid"
@@ -385,7 +568,75 @@ onUnmounted(() => {
 
     <template v-if="isRecording">
       <UAlert
-        v-if="captureGap && !captureGap.to"
+        v-if="closed?.recording === 'still_recording'"
+        :title="t('settings.broadcastBox.live.stillRecording')"
+        :description="alertText"
+        color="error"
+        variant="solid"
+        icon="i-lucide-triangle-alert"
+        class="mb-4"
+        role="alert"
+        data-testid="live-still-recording"
+      />
+      <UAlert
+        v-else-if="closed?.recording === 'private_stopped'"
+        :title="t('settings.broadcastBox.live.privateStopped')"
+        color="error"
+        variant="solid"
+        icon="i-lucide-triangle-alert"
+        class="mb-4"
+        role="alert"
+        data-testid="live-private-stopped"
+      />
+      <UAlert
+        v-else-if="closed && session.metadata?.interruptedAt"
+        :title="t('settings.broadcastBox.live.restartedClosed')"
+        color="warning"
+        variant="subtle"
+        icon="i-lucide-refresh-cw"
+        class="mb-4"
+        data-testid="live-restarted-closed"
+      />
+      <UAlert
+        v-else-if="notRecording && !(captureGap && !captureGap.to)"
+        :title="t('settings.broadcastBox.live.notRecordingYet')"
+        :description="alertText"
+        color="error"
+        variant="solid"
+        icon="i-lucide-triangle-alert"
+        class="mb-4"
+        role="alert"
+        data-testid="live-not-recording"
+      />
+      <UAlert
+        v-if="reminder"
+        :title="reminder"
+        color="warning"
+        variant="solid"
+        icon="i-lucide-alarm-clock"
+        class="mb-4"
+        role="status"
+        data-testid="live-closed-reminder"
+      />
+      <UAlert
+        v-if="
+          visibility === 'public' && session.metadata?.visibility?.by === 'box'
+        "
+        :title="
+          t('settings.broadcastBox.live.returnedOnBox', {
+            time: clockTime(session.metadata.visibility.changedAt),
+          })
+        "
+        color="warning"
+        variant="subtle"
+        icon="i-lucide-eye"
+        class="mb-4"
+        data-testid="live-returned-on-box"
+      />
+      <UAlert
+        v-if="
+          captureGap && !captureGap.to && closed?.recording !== 'not_recorded'
+        "
         :title="
           captureGap.kind === 'device_lost'
             ? t('settings.broadcastBox.live.captureLostSource')
@@ -404,7 +655,7 @@ onUnmounted(() => {
         data-testid="live-capture-lost"
       />
       <UAlert
-        v-else-if="captureGap"
+        v-else-if="captureGap?.to"
         :title="t('settings.broadcastBox.live.captureBack')"
         :description="
           t('settings.broadcastBox.live.captureBackHelp', {
@@ -459,7 +710,9 @@ onUnmounted(() => {
         :class="
           visibility === 'in_camera'
             ? 'bg-red-600 text-white'
-            : 'bg-green-100 text-green-900 dark:bg-green-900/40 dark:text-green-100'
+            : notRecording
+              ? 'bg-gray-100 text-gray-900 dark:bg-gray-800 dark:text-gray-100'
+              : 'bg-green-100 text-green-900 dark:bg-green-900/40 dark:text-green-100'
         "
         data-testid="live-visibility"
         role="status"
@@ -467,19 +720,23 @@ onUnmounted(() => {
       >
         <div class="text-xl font-bold uppercase tracking-wide">
           {{
-            visibility === 'in_camera'
-              ? t('settings.broadcastBox.live.inCamera')
-              : t('settings.broadcastBox.live.public')
+            closed?.recording === 'not_recorded'
+              ? t('settings.broadcastBox.live.closedNotRecorded')
+              : closed?.recording === 'private'
+                ? t('settings.broadcastBox.live.closedPrivate')
+                : closed
+                  ? t('settings.broadcastBox.live.inCamera')
+                  : t('settings.broadcastBox.live.public')
           }}
         </div>
         <div class="text-sm opacity-90">
           <template v-if="visibility === 'in_camera'">
             {{ t('settings.broadcastBox.live.inCameraHelp') }} ·
             <span class="font-mono">{{
-              formatElapsed(session.metadata?.visibility?.changedAt)
+              formatElapsed(session.metadata?.visibility?.changedAt, now)
             }}</span>
           </template>
-          <template v-else>
+          <template v-else-if="!notRecording">
             {{ t('settings.broadcastBox.live.publicHelp') }}
           </template>
         </div>
@@ -518,7 +775,12 @@ onUnmounted(() => {
         v-else-if="pendingResume"
         :title="
           pendingResume === 'in_camera'
-            ? t('settings.broadcastBox.live.pendingResumeInCamera')
+            ? t(
+                recordingState &&
+                  !session.metadata?.visibilityPendingResume?.recordPrivate
+                  ? 'settings.broadcastBox.live.pendingResumeNotRecorded'
+                  : 'settings.broadcastBox.live.pendingResumeInCamera'
+              )
             : t('settings.broadcastBox.live.pendingResumePublic')
         "
         color="warning"
@@ -537,6 +799,16 @@ onUnmounted(() => {
         class="mb-4"
         data-testid="live-switch-error"
       />
+      <StartRefused
+        v-if="refusal && canManage"
+        class="mb-4"
+        :refusal="refusal"
+        :device="device"
+        :busy="busy"
+        :previous="replaced"
+        returning
+        @start="returnWith"
+      />
 
       <div v-if="canManage" class="grid gap-3 sm:grid-cols-2">
         <UButton
@@ -547,7 +819,7 @@ onUnmounted(() => {
           icon="i-lucide-eye-off"
           :loading="busy"
           data-testid="go-in-camera"
-          @click="switchVisibility('in_camera')"
+          @click="openCloseWindow"
         >
           {{ t('settings.broadcastBox.live.goInCamera') }}
         </UButton>
@@ -561,7 +833,7 @@ onUnmounted(() => {
           icon="i-lucide-eye"
           :loading="busy"
           data-testid="resume-public"
-          @click="confirmPublicOpen = true"
+          @click="openReturnWindow"
         >
           {{ t('settings.broadcastBox.live.resumePublic') }}
         </UButton>
@@ -575,10 +847,87 @@ onUnmounted(() => {
           data-testid="stop-recording"
           @click="stop"
         >
-          {{ t('settings.broadcastBox.live.stopRecording') }}
+          {{ t('settings.broadcastBox.live.endMeeting') }}
         </UButton>
       </div>
+      <p
+        v-if="controlUrls.length > 0"
+        class="mt-4 text-sm text-gray-600 dark:text-gray-400"
+        data-testid="live-control-page"
+      >
+        {{
+          t(
+            device?.control
+              ? 'settings.broadcastBox.live.controlPage'
+              : 'settings.broadcastBox.live.controlPageLastKnown'
+          )
+        }}
+        <a
+          v-for="url in controlUrls"
+          :key="url"
+          :href="url"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="underline mr-2"
+          >{{ url }}</a
+        >
+      </p>
     </template>
+
+    <UModal
+      v-model:open="closeOpen"
+      :title="t('settings.broadcastBox.live.closeTitle')"
+      :description="t('settings.broadcastBox.live.closeStillPublic')"
+    >
+      <template #body>
+        <div class="space-y-4" data-testid="close-window">
+          <template v-if="canChooseRecording">
+            <URadioGroup
+              v-model="recordChoice"
+              :legend="t('settings.broadcastBox.live.closeQuestion')"
+              :items="[
+                {
+                  value: 'no',
+                  label: t('settings.broadcastBox.live.closeDontRecord'),
+                },
+                {
+                  value: 'private',
+                  label: t('settings.broadcastBox.live.closeRecordPrivately'),
+                  description: t(
+                    'settings.broadcastBox.live.closeRecordPrivatelyHelp'
+                  ),
+                },
+              ]"
+              value-key="value"
+              data-testid="close-choice"
+            />
+          </template>
+          <p v-else data-testid="close-older-box">
+            {{ t('settings.broadcastBox.live.closeOlderBox') }}
+          </p>
+          <UAlert
+            v-if="noControlPage"
+            :title="t('settings.broadcastBox.live.closeNoBoxPage')"
+            color="warning"
+            variant="subtle"
+            icon="i-lucide-triangle-alert"
+            data-testid="close-no-box-page"
+          />
+          <div class="flex justify-end gap-2">
+            <UButton color="neutral" variant="ghost" @click="closeOpen = false">
+              {{ t('common.cancel') }}
+            </UButton>
+            <UButton
+              color="error"
+              data-testid="confirm-close"
+              @click="confirmClose"
+            >
+              {{ t('settings.broadcastBox.live.closeNow') }}
+            </UButton>
+          </div>
+        </div>
+      </template>
+    </UModal>
 
     <UModal
       v-model:open="confirmPublicOpen"
@@ -586,6 +935,13 @@ onUnmounted(() => {
       :description="t('settings.broadcastBox.live.confirmPublicBody')"
     >
       <template #body>
+        <p
+          v-if="recordingState"
+          class="mb-4"
+          data-testid="confirm-public-recording"
+        >
+          {{ t('settings.broadcastBox.live.returnHelp') }}
+        </p>
         <div class="flex justify-end gap-2">
           <UButton
             color="neutral"

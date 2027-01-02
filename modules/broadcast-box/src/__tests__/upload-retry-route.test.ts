@@ -194,4 +194,21 @@ describe('POST /devices/:id/uploads/retry', () => {
     const res = await post({});
     expect(res.status).toBe(504);
   });
+
+  it('a switch to or from in camera is not a generic device command', async () => {
+    role = 'admin';
+    device = { id: 'dev-1', deviceUuid: UUID };
+    const res = await fetch(`${base}/devices/${UUID}/command`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        action: 'set_visibility',
+        payload: { visibility: 'public' },
+      }),
+    });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as any).error.message).toMatch(
+      /^Invalid action: set_visibility.*\/sessions\/:id\/visibility/
+    );
+  });
 });

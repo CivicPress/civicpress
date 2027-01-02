@@ -15,6 +15,7 @@ import type {
   RoomFactory,
 } from '@civicpress/realtime';
 import { isCameraPreview } from '../utils/camera-preview.js';
+import { redactSecretFields } from '../services/device-command-service.js';
 
 // Type for WebSocket connection (compatible with ws package)
 type WebSocketConnection = {
@@ -298,7 +299,6 @@ export class DeviceRoom implements Room {
           connectionDetails,
         }
       );
-
     }
 
     // Try sending to connections in order of quality (fallback on failure)
@@ -356,16 +356,13 @@ export class DeviceRoom implements Room {
           messageAction: message.action,
           commandId: message.id,
           timestamp: message.timestamp,
-          payload: message.payload,
+          payload: redactSecretFields(message.payload),
           messageSize: messageJson.length,
           totalOpenConnections: scoredConnections.length,
           usedFallback: attemptCount > 1,
         };
 
-        log(
-          '📤 Command sent directly to device via WebSocket',
-          commandDetails
-        );
+        log('📤 Command sent directly to device via WebSocket', commandDetails);
 
         return true;
       } catch (error) {
@@ -382,7 +379,6 @@ export class DeviceRoom implements Room {
           error: lastError.message,
           remainingAttempts: allAttempts.length - attemptCount,
         });
-
       }
     }
 

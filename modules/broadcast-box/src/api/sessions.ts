@@ -20,6 +20,7 @@ interface AuthenticatedRequest extends Request {
 import {
   SessionLostOnDeviceError,
   SourceMissingError,
+  SwitchRefusedError,
   PublishRefusedError,
   VisibilityNotConfirmedError,
   cleanSourceOverride,
@@ -300,6 +301,10 @@ export function createSessionsRouter(
    * Switch a recording session between public and in-camera. Succeeds only
    * once the device has confirmed the change. 502 otherwise: the visibility is
    * unchanged, and the time of an unconfirmed switch to in camera is kept.
+   * Optional: `record_private` (closing; only `true` records the closed part),
+   * `after_seq` (return; the switch number the page shows) and
+   * `source_override` (return; inputs chosen after a refusal). 409 with a code
+   * and details when a return is refused; the session stays closed.
    */
   router.post(
     '/:id/visibility',
@@ -308,6 +313,13 @@ export function createSessionsRouter(
       body('visibility')
         .isIn(['public', 'in_camera'])
         .withMessage("visibility must be 'public' or 'in_camera'"),
+      // A closing is never refused for what comes with it.
+      body('after_seq')
+        .if(body('visibility').equals('public'))
+        .optional({ nullable: true })
+        .isInt({ min: 0 })
+        .toInt()
+        .withMessage('after_seq must be a whole number'),
     ],
     requirePermission('broadcast-box:sessions:manage', logger),
     async (req: AuthenticatedRequest, res: Response) => {
@@ -326,7 +338,13 @@ export function createSessionsRouter(
         const session = await sessionController.setSessionVisibility(
           req.params.id,
           req.body.visibility,
-          req.user?.id
+          req.user?.id,
+          req.body.visibility === 'in_camera'
+            ? { recordPrivate: req.body.record_private === true }
+            : {
+                afterSeq: req.body.after_seq ?? undefined,
+                sourceOverride: cleanSourceOverride(req.body.source_override),
+              }
         );
 
         // P2 section 5: the device is restarting and holds the recording;
@@ -345,6 +363,21 @@ export function createSessionsRouter(
           sessionId: req.params.id,
           error: error instanceof Error ? error.message : String(error),
         });
+
+        // Refused, and still closed.
+        if (
+          error instanceof SwitchRefusedError ||
+          error instanceof SourceMissingError
+        ) {
+          return res.status(409).json({
+            success: false,
+            error: {
+              code: error.code,
+              message: error.message,
+              details: error.details ?? null,
+            },
+          });
+        }
 
         // The device has lost the session: it is now `failed`, and the client
         // must stop offering controls for it (a retry cannot succeed).

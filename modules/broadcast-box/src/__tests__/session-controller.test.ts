@@ -1667,7 +1667,11 @@ describe('SessionController', () => {
       expect(executeCommand).toHaveBeenCalledWith({
         deviceId: 'device-id',
         action: 'set_visibility',
-        payload: { visibility: 'in_camera' },
+        payload: {
+          sessionId: 'bsid',
+          visibility: 'in_camera',
+          record_private: false,
+        },
         source: { type: 'user', userId: 7 },
       });
       expect(result.metadata.visibility?.current).toBe('in_camera');

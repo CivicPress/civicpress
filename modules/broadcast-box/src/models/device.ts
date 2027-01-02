@@ -12,6 +12,7 @@ import type {
   DeviceConfig,
   ActiveSources,
   PiPConfiguration,
+  LastControl,
 } from '../types/index.js';
 
 export class DeviceModel {
@@ -145,6 +146,7 @@ export class DeviceModel {
       publicKey: string;
       activeSources: ActiveSources;
       pipConfig: PiPConfiguration;
+      lastControl: LastControl | null;
       lastSeenAt: Date;
     }>
   ): Promise<BroadcastDevice> {
@@ -191,6 +193,13 @@ export class DeviceModel {
     if (updates.pipConfig !== undefined) {
       setClauses.push('pip_config = ?');
       params.push(updates.pipConfig ? JSON.stringify(updates.pipConfig) : null);
+    }
+
+    if (updates.lastControl !== undefined) {
+      setClauses.push('last_control = ?');
+      params.push(
+        updates.lastControl ? JSON.stringify(updates.lastControl) : null
+      );
     }
 
     if (updates.lastSeenAt !== undefined) {
@@ -253,6 +262,7 @@ export class DeviceModel {
         ? JSON.parse(row.active_sources)
         : undefined,
       pipConfig: row.pip_config ? JSON.parse(row.pip_config) : undefined,
+      lastControl: row.last_control ? JSON.parse(row.last_control) : undefined,
       lastSeenAt: row.last_seen_at ? new Date(row.last_seen_at) : undefined,
       createdAt: new Date(row.created_at),
       updatedAt: new Date(row.updated_at),

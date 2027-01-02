@@ -157,6 +157,9 @@ describe('small rules', () => {
       error: 'image_invalid',
     };
     expect(parseDisplayStatus(good)).toEqual(good);
+    expect(parseDisplayStatus({ ...good, state: 'closed' })?.state).toBe(
+      'closed'
+    );
     expect(
       parseDisplayStatus({
         connected: 'yes',

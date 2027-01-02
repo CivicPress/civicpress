@@ -293,6 +293,7 @@ export const DISPLAY_STATES = [
   'recording_live',
   'interrupted',
   'no_camera',
+  'closed',
   'ended',
   'error',
 ] as const;
