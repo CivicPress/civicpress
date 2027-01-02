@@ -638,6 +638,11 @@ export class RecordStore {
       path?: string;
       /** Only to repair a creation time written wrong (S12); never moves it later. */
       created_at?: string;
+      /**
+       * Leave updated_at as it is: a change that is not an edit of the
+       * record (the "Internal only" mark) must not move it in "Last updated".
+       */
+      keep_updated_at?: boolean;
     }
   ): Promise<void> {
     const fields: string[] = [];
@@ -692,7 +697,7 @@ export class RecordStore {
       values.push(createdAt);
     }
 
-    fields.push('updated_at = CURRENT_TIMESTAMP');
+    if (!updates.keep_updated_at) fields.push('updated_at = CURRENT_TIMESTAMP');
     values.push(id);
 
     await this.adapter.execute(

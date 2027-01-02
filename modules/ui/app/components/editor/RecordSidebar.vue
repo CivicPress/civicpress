@@ -116,6 +116,17 @@ onMounted(async () => {
 // Expose method to refresh YAML (for parent components to call after save)
 defineExpose({
   refreshYaml: () => fetchFrontmatterYaml(true),
+  // "View history" in the editor menu: open Activity and bring it into view.
+  openActivity: () => {
+    if (!openSections.value.includes('activity')) {
+      openSections.value = [...openSections.value, 'activity'];
+    }
+    nextTick(() => {
+      document
+        .querySelector('[data-sidebar-section="activity"]')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  },
 });
 </script>
 
@@ -237,6 +248,7 @@ defineExpose({
             <EditorActivity
               v-else-if="item.value === 'activity'"
               :record-id="recordId"
+              data-sidebar-section="activity"
             />
 
             <!-- Technical Details Section -->

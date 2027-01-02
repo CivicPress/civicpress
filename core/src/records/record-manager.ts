@@ -859,6 +859,8 @@ export class RecordManager {
           skipFileGeneration: undefined,
           skipAudit: undefined,
           skipHooks: undefined,
+          keepUpdatedAt: undefined,
+          commitMessage: undefined,
         };
         return this.updateRecord(id, guardedRequest, user);
       }

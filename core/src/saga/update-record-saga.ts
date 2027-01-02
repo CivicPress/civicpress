@@ -78,7 +78,9 @@ class UpdateInRecordsStep extends BaseSagaStep<
       // Update the record
       const updatedRecord: RecordData = {
         ...existingRecord,
-        updated_at: new Date().toISOString(),
+        updated_at: context.request.keepUpdatedAt
+          ? existingRecord.updated_at
+          : new Date().toISOString(),
       };
 
       // Normalize source field if it's a string
@@ -167,7 +169,10 @@ class UpdateInRecordsStep extends BaseSagaStep<
       });
 
       // Update in database
-      await this.db.updateRecord(context.recordId, dbUpdates);
+      await this.db.updateRecord(context.recordId, {
+        ...dbUpdates,
+        ...(request.keepUpdatedAt ? { keep_updated_at: true } : {}),
+      });
 
       context.updatedRecord = updatedRecord;
       this.logStep('complete', context, updatedRecord);
@@ -217,6 +222,7 @@ class UpdateInRecordsStep extends BaseSagaStep<
         if (original.path) {
           dbUpdates.path = original.path;
         }
+        if (context.request.keepUpdatedAt) dbUpdates.keep_updated_at = true;
 
         await this.db.updateRecord(context.recordId, dbUpdates);
 
@@ -407,7 +413,8 @@ class CommitToGitStep extends BaseSagaStep<UpdateRecordContext, string> {
     try {
       const record = context.updatedRecord;
       const filePath = context.filePath;
-      const message = `Update record: ${record.title}`;
+      const message =
+        context.request.commitMessage || `Update record: ${record.title}`;
 
       // Commit to Git
       const commitHash = await this.git.commit(message, [filePath]);

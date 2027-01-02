@@ -185,6 +185,22 @@ describe('record detail page', () => {
     expect(rd.goBack).toHaveBeenCalledTimes(1);
   });
 
+  it('offers no "View Raw" on the not-found page (it leads to the same answer)', () => {
+    const viewRaw = () =>
+      mountPage()
+        .findComponent({ name: 'HeaderActions' })
+        .props('actions')
+        .find((a: any) => a.icon === 'i-lucide-code');
+    rdMock.mockReturnValue(
+      makeRd({
+        error: 'This record does not exist, or you do not have access to it.',
+      })
+    );
+    expect(viewRaw().show).toBe(false);
+    rdMock.mockReturnValue(makeRd({ record: rec() }));
+    expect(viewRaw().show).toBe(true);
+  });
+
   it('gates the edit header action on canEditRecords', () => {
     rdMock.mockReturnValue(makeRd({ record: rec(), canEditRecords: true }));
     const editable = mountPage()

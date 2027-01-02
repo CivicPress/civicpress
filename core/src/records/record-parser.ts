@@ -15,6 +15,20 @@ import { parseFrontmatter } from '../utils/frontmatter.js';
 
 /** The editorial state a record file carries (as `internal_only: true`). */
 export const INTERNAL_ONLY_STATE = 'internal_only';
+
+const NOT_MARKED = new Set(['', 'false', 'no', 'off', '0', 'n']);
+
+/**
+ * The file's `internal_only:` value as a mark. Only an explicit "no" (false,
+ * no, off, 0, or an empty value) leaves the record public; any other value
+ * marks it, the safe side for a value nobody meant to be public.
+ */
+export function readInternalOnlyMark(value: unknown): boolean {
+  if (value === undefined || value === null || value === false) return false;
+  if (value === true) return true;
+  if (typeof value === 'number') return value !== 0;
+  return !NOT_MARKED.has(String(value).trim().toLowerCase());
+}
 import { stringify } from 'yaml';
 import { RecordData } from './record-manager.js';
 import { Logger } from '../utils/logger.js';
@@ -173,6 +187,14 @@ export class RecordParser {
 
       // Normalize old format to new format
       const normalized = this.normalizeFormat(frontmatter);
+      // A mark written by hand (`yes`, `on`, `1`, `"true"`…) still marks:
+      // failing the schema would drop the file from a rebuild, and staff
+      // would lose the record with it.
+      if ('internal_only' in normalized) {
+        normalized.internal_only = readInternalOnlyMark(
+          normalized.internal_only
+        );
+      }
 
       // Schema validation (fail fast on schema errors)
       const recordType = normalized.type;

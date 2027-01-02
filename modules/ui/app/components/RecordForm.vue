@@ -569,6 +569,7 @@ const {
   savedStatus,
   revertRefusedStatus,
   publishedVersion,
+  showSidebar,
 });
 
 // Save. Not while someone else holds the lock (the person's own lock never
