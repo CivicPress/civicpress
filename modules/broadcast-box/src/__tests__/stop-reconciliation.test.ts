@@ -268,6 +268,115 @@ describe('stop reconciliation (P0 contract section 7)', () => {
     }
   });
 
+  describe('a stop the box has not acknowledged', () => {
+    const NOTICE = 'bb:stop-not-received:s-n';
+    const open = async () =>
+      (await inbox())
+        .filter((n) => n.status !== 'dismissed')
+        .map((n) => n.dedupeKey);
+    /** Stop pressed while the link is down. Returns when. */
+    const pressedWithoutLink = async () => {
+      await makeSession('s-n');
+      device.capturing = 's-n';
+      device.loseStops = 1;
+      await tracker.unregisterConnection(DEVICE, 'client-1');
+      deviceRow.capabilities = { protocol: FLAGS };
+      await controller.stopSession('s-n');
+      return (await sessions.getById('s-n'))!.stoppedAt!.getTime();
+    };
+    const reconnect = async (clientId: string) => {
+      await tracker.registerConnection(DEVICE, clientId, 'local');
+      tracker.setProtocol(DEVICE, FLAGS);
+    };
+
+    it('is sent on the first report of a new connection', async () => {
+      const t0 = await pressedWithoutLink();
+      await reconnect('client-2');
+      await report(t0 + 3_000);
+      expect(device.stops()).toHaveLength(2);
+      expect(device.capturing).toBeNull();
+      await report(t0 + 6_000);
+      expect(device.stops()).toHaveLength(2);
+    });
+
+    it('also after a restart of CivicPress', async () => {
+      const t0 = await pressedWithoutLink();
+      (controller as any).stopResends.clear();
+      await reconnect('client-2');
+      await report(t0 + 3_000);
+      expect(device.capturing).toBeNull();
+    });
+
+    it('lost again: once per connection, otherwise on the backoff', async () => {
+      const t0 = await pressedWithoutLink();
+      device.loseStops = 1000;
+      await reconnect('client-2');
+      const sentAt: number[] = [];
+      for (let t = 1_000; t <= 100_000; t += 1_000) {
+        if (t === 50_000) await reconnect('client-3');
+        const before = device.stops().length;
+        await report(t0 + t);
+        if (device.stops().length > before) sentAt.push(t);
+      }
+      expect(sentAt).toEqual([1_000, 50_000]);
+    });
+
+    it('an acknowledged one waits for the backoff on a new connection too', async () => {
+      await makeSession('s-n');
+      device.capturing = 's-n';
+      await controller.stopSession('s-n');
+      expect(await open()).toEqual([]);
+      device.capturing = 's-n'; // its report crossed the stop
+      const t0 = (await sessions.getById('s-n'))!.stoppedAt!.getTime();
+      await reconnect('client-2');
+      await report(t0 + 3_000);
+      expect(device.stops()).toHaveLength(1);
+    });
+
+    it('is not sent when the box records another session', async () => {
+      const t0 = await pressedWithoutLink();
+      await makeSession('s-other');
+      device.capturing = 's-other';
+      await reconnect('client-2');
+      for (let t = 0; t <= 120_000; t += 30_000) await report(t0 + t);
+      expect(device.stops()).toHaveLength(1);
+      expect(device.capturing).toBe('s-other');
+    });
+
+    it('says so to the operator until the box has stopped', async () => {
+      const t0 = await pressedWithoutLink();
+      const [row] = await inbox();
+      expect(row).toMatchObject({
+        dedupeKey: NOTICE,
+        severity: 'warning',
+        title:
+          'The box has not received the stop; it is still recording: Meeting s-n',
+      });
+      await reconnect('client-2');
+      device.loseStops = 1;
+      await report(t0 + 3_000);
+      expect(await open()).toEqual([NOTICE]);
+      await report(t0 + 120_000);
+      expect(device.capturing).toBeNull();
+      expect(await open()).toEqual([]);
+    });
+
+    it('stopped some other way: the notice goes with the next report', async () => {
+      const t0 = await pressedWithoutLink();
+      device.capturing = null;
+      await reconnect('client-2');
+      await report(t0 + 3_000);
+      expect(device.stops()).toHaveLength(1);
+      expect(await open()).toEqual([]);
+    });
+
+    it('the recording arrived: the notice goes with it', async () => {
+      await pressedWithoutLink();
+      await controller.handleSessionComplete('s-n');
+      expect(await open()).toEqual([]);
+    });
+  });
+
   it('keeps re-sending on the backoff while the device keeps capturing', async () => {
     await makeSession('s-b');
     device.capturing = 's-b';

@@ -442,7 +442,8 @@ export interface SessionMetadata {
   /**
    * Stop reconciliation (P0 contract section 7, cmd_dedupe devices only):
    * how many times stop was re-sent because the device still reported the
-   * session as capturing, and when.
+   * session as capturing, and when. Count 0: the stop itself was not
+   * acknowledged. `lastResult`: the answer to the last one sent.
    */
   stopResend?: { count: number; lastSentAt: string; lastResult?: string };
 

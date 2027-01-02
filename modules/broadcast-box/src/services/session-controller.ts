@@ -44,6 +44,7 @@ import {
 import { sessionTitleForDevice } from './display-settings.js';
 import {
   stuckStoppingKey,
+  stopNotReceivedKey,
   recordingResumedKey,
   recordingInterruptedKey,
   recordingResumeFailedKey,
@@ -688,6 +689,20 @@ export const ABANDONABLE_STATUSES: SessionStatus[] = [
   'uploading',
 ];
 
+/** Answers to a stop that mean: the session it names is not being recorded. */
+const STOP_NOT_RUNNING = ['ERR_SESSION_NOT_ACTIVE', 'ERR_SESSION_MISMATCH'];
+
+/** The device's answer to a stop, as kept in `metadata.stopResend`. */
+const stopAnswer = (
+  result:
+    | { success?: boolean; errorCode?: string; error?: string }
+    | null
+    | undefined
+): string =>
+  result?.success
+    ? 'acknowledged'
+    : result?.errorCode || result?.error || 'not acknowledged';
+
 /** Delay before the (count+1)-th re-send of stop. */
 export function stopResendDelay(count: number): number {
   return count < STOP_RESEND_BACKOFF_MS.length
@@ -833,8 +848,18 @@ export class SessionController {
   /** sessionId → stop re-send bookkeeping (contract section 7). */
   private stopResends = new Map<
     string,
-    { count: number; lastSentAt: number; inFlight?: Promise<void> }
+    {
+      count: number;
+      lastSentAt: number;
+      /** The device has not acknowledged the last one sent. */
+      unheard?: boolean;
+      /** The connection it was sent on; unknown after a server start. */
+      clientId?: string;
+      inFlight?: Promise<void>;
+    }
   >();
+  /** Stopped sessions whose `stop-not-received` notice is known to be closed. */
+  private stopNoticeClosed = new Set<string>();
   /** sessionId → when its device last reported it as its active session. */
   private lastActiveReport = new Map<string, number>();
   /**
@@ -901,6 +926,7 @@ export class SessionController {
           | 'dismissKey'
           | 'closedPartWithdrawn'
           | 'closedOnRequest'
+          | 'stopNotReceived'
           | 'closedPartUnclear'
           | 'manifestOfOtherRecording'
           | 'broadcastNotEnded'
@@ -1503,6 +1529,10 @@ export class SessionController {
     // in `stopping` for ever waiting for an upload that will never come.
     // Every other outcome (acknowledged, timed out, device unreachable) is
     // treated as before: the stop is recorded and the upload decides the rest.
+    let unheard: string | undefined;
+    const clientId = this.connectionTracker.getCurrentClientId?.(
+      session.deviceId
+    );
     if (this.deviceCommandService) {
       const result = await this.deviceCommandService.executeCommand({
         deviceId: session.deviceId,
@@ -1510,6 +1540,13 @@ export class SessionController {
         payload: { sessionId: session.id },
         source: { type: 'api' },
       });
+      if (
+        !result?.success &&
+        !STOP_NOT_RUNNING.includes(result?.errorCode ?? '') &&
+        (await this.supportsCmdDedupe(session.deviceId))
+      ) {
+        unheard = stopAnswer(result);
+      }
       if (!result?.success && result?.errorCode === 'ERR_SESSION_NOT_ACTIVE') {
         // P1 contract section 8: a device that dedupes commands checks the
         // session id, so "not active" for the session being stopped means
@@ -1545,12 +1582,43 @@ export class SessionController {
     // Overwriting that with `stopping` would make the stuck-stopping sweep
     // raise a false alert for a recording that was delivered.
     const now = new Date();
-    const updated = await this.sessionModel.update(
-      sessionId,
-      { status: 'stopping', stoppedAt: now },
-      { expectStatus: 'recording' }
-    );
+    if (unheard !== undefined) {
+      // Before the status: the next report may come at once.
+      this.stopResends.set(sessionId, {
+        count: 0,
+        lastSentAt: now.getTime(),
+        unheard: true,
+        clientId,
+      });
+    }
+    const updated = await withSessionLock(sessionId, async () => {
+      const fresh =
+        unheard !== undefined
+          ? await this.sessionModel.getById(sessionId)
+          : null;
+      return this.sessionModel.update(
+        sessionId,
+        {
+          status: 'stopping',
+          stoppedAt: now,
+          ...(fresh
+            ? {
+                metadata: {
+                  ...(fresh.metadata ?? {}),
+                  stopResend: {
+                    count: 0,
+                    lastSentAt: now.toISOString(),
+                    lastResult: unheard,
+                  },
+                },
+              }
+            : {}),
+        },
+        { expectStatus: 'recording' }
+      );
+    });
     if (updated.status !== 'stopping') {
+      this.stopResends.delete(sessionId);
       coreInfo('Session moved on while the stop was in flight; left as is', {
         operation: 'broadcast-box:session:stop-raced',
         sessionId: session.id,
@@ -1580,6 +1648,17 @@ export class SessionController {
       sessionId: session.id,
       deviceId: session.deviceId,
     });
+
+    if (unheard !== undefined) {
+      await this.alerts?.stopNotReceived?.({
+        sessionId,
+        deviceId: session.deviceId,
+        civicpressSessionId: session.civicpressSessionId,
+        label: labelOf(session),
+        at: now.toISOString(),
+      });
+      this.stopNoticeClosed.delete(sessionId);
+    }
 
     return updated;
   }
@@ -4181,7 +4260,10 @@ export class SessionController {
     });
   }
 
-  /** Re-send stop if the backoff since the last send has elapsed. */
+  /**
+   * Re-send stop if the backoff since the last send has elapsed, or at once
+   * on a new connection when the device has not acknowledged the last one.
+   */
   private maybeResendStop(session: BroadcastSession, now: number): void {
     let state = this.stopResends.get(session.id);
     if (!state) {
@@ -4191,11 +4273,26 @@ export class SessionController {
         session.stoppedAt?.getTime() ||
         // A failed session was never stopped by us: the first stop goes now.
         now - STOP_RESEND_MAX_MS;
-      state = { count: persisted?.count ?? 0, lastSentAt: last };
+      state = {
+        count: persisted?.count ?? 0,
+        lastSentAt: last,
+        unheard:
+          !!persisted?.lastResult && persisted.lastResult !== 'acknowledged',
+      };
       this.stopResends.set(session.id, state);
     }
     if (state.inFlight) return;
-    if (now - state.lastSentAt < stopResendDelay(state.count)) return;
+    const clientId = this.connectionTracker.getCurrentClientId?.(
+      session.deviceId
+    );
+    const reconnected =
+      state.unheard && clientId !== undefined && clientId !== state.clientId;
+    if (
+      !reconnected &&
+      now - state.lastSentAt < stopResendDelay(state.count)
+    ) {
+      return;
+    }
     const entry = state;
     entry.inFlight = this.resendStop(session, 'still-capturing', now).finally(
       () => {
@@ -4227,6 +4324,9 @@ export class SessionController {
     };
     state.count += 1;
     state.lastSentAt = now;
+    state.clientId = this.connectionTracker.getCurrentClientId?.(
+      session.deviceId
+    );
     this.stopResends.set(session.id, state);
 
     let lastResult = 'sent';
@@ -4237,13 +4337,18 @@ export class SessionController {
         payload: { sessionId: session.id },
         source: { type: 'api' },
       });
-      lastResult = result?.success
-        ? 'acknowledged'
-        : result?.errorCode || result?.error || 'not acknowledged';
+      lastResult = stopAnswer(result);
+      if (
+        result?.success ||
+        STOP_NOT_RUNNING.includes(result?.errorCode ?? '')
+      ) {
+        await this.closeStopNotice(session);
+      }
     } catch (error) {
       lastResult = error instanceof Error ? error.message : String(error);
     }
     lastResult = lastResult.slice(0, 200);
+    state.unheard = lastResult !== 'acknowledged';
 
     try {
       await withSessionLock(session.id, async () => {
@@ -4286,6 +4391,14 @@ export class SessionController {
       count: state.count,
       result: lastResult,
     });
+  }
+
+  /** The device has stopped: a stop it had not confirmed is no news any more. */
+  private async closeStopNotice(session: BroadcastSession): Promise<void> {
+    if (!session.metadata?.stopResend || this.stopNoticeClosed.has(session.id))
+      return;
+    this.stopNoticeClosed.add(session.id);
+    await this.alerts?.dismissKey?.(stopNotReceivedKey(session.id));
   }
 
   // -- Stuck `stopping` sweep + abandon (contract section 7) -------------------
@@ -4536,6 +4649,12 @@ export class SessionController {
       status: 'stopping',
     });
     for (const session of stopping) {
+      if (
+        report.sessionId !== session.id &&
+        report.heldSessionId !== session.id
+      ) {
+        await this.closeStopNotice(session);
+      }
       const onItsWay =
         report.sessionId === session.id ||
         report.heldSessionId === session.id ||
@@ -4875,6 +4994,7 @@ export class SessionController {
       status: 'complete',
       completedAt: new Date(),
     });
+    await this.closeStopNotice(session);
 
     this.connectionTracker.updateDeviceState(session.deviceId, {
       status: 'idle',
@@ -5516,6 +5636,7 @@ export class SessionController {
     });
     for (const key of [
       stuckStoppingKey(sessionId),
+      stopNotReceivedKey(sessionId),
       recordingUnconfirmedKey(sessionId),
       recordingNeedsAttentionKey(sessionId),
     ]) {

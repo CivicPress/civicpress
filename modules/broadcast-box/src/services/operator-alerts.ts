@@ -17,6 +17,8 @@
  *   bb:unclean-boot                        the API did not shut down cleanly
  *   bb:capture-alert:<sessionId>:<kind>    the device's capture.alert event
  *   bb:session-stuck-stopping:<sessionId>  `stopping` with no device report
+ *   bb:stop-not-received:<sessionId>       a stop the device did not confirm;
+ *                                          dismissed when it has stopped
  *   bb:manifest-changed-after-redaction:<recordId>
  *                                          a different manifest arrived after
  *                                          the public version was published
@@ -82,6 +84,8 @@ export const captureAlertKey = (sessionOrDevice: string, kind: string) =>
   `bb:capture-alert:${sessionOrDevice}:${kind}`;
 export const stuckStoppingKey = (sessionId: string) =>
   `bb:session-stuck-stopping:${sessionId}`;
+export const stopNotReceivedKey = (sessionId: string) =>
+  `bb:stop-not-received:${sessionId}`;
 export const manifestChangedAfterRedactionKey = (recordId: string) =>
   `bb:manifest-changed-after-redaction:${recordId}`;
 /**
@@ -587,6 +591,32 @@ export class BroadcastBoxAlerts {
       },
       dedupeKey: broadcastNotEndedKey(input.sessionId, input.since),
       severity: 'critical',
+    });
+  }
+
+  /** Stop was pressed and the device did not confirm it. */
+  stopNotReceived(input: {
+    sessionId: string;
+    deviceId: string;
+    civicpressSessionId?: string;
+    label: string;
+    at: string;
+  }): Promise<number | null> {
+    return this.raise({
+      title: `The box has not received the stop; it is still recording: ${input.label}`,
+      body:
+        `Stop was pressed at ${input.at}, and the box did not confirm it. The ` +
+        `room may still be recorded until the box is connected again: the ` +
+        `stop is then sent again. This notice goes away when the box has ` +
+        `stopped.`,
+      data: {
+        sessionId: input.sessionId,
+        deviceId: input.deviceId,
+        civicpressSessionId: input.civicpressSessionId,
+        stopPressedAt: input.at,
+      },
+      dedupeKey: stopNotReceivedKey(input.sessionId),
+      severity: 'warning',
     });
   }
 
