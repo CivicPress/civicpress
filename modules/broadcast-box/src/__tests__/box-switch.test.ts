@@ -658,6 +658,40 @@ describe('switches of a device that numbers them', () => {
     });
   });
 
+  describe('switches made without a link, and the session stopped since', () => {
+    const START = Date.now();
+    const stopped = async (switchAt: number, visibility: any) => {
+      vi.useFakeTimers({ toFake: ['Date'], now: START });
+      if (visibility === 'public') await close(true);
+      box.offline = true;
+      box.switchTo(visibility, 'box', START + switchAt * MIN);
+      vi.setSystemTime(START + 40 * MIN);
+      await controller.stopSession(ID);
+      box.offline = false;
+      vi.setSystemTime(START + 42 * MIN);
+      await report(Date.now(), { clientId: 'c2' });
+      await report(Date.now(), { clientId: 'c2' });
+      const session = (await sessions.getById(ID))!;
+      expect(session.status).toBe('stopping');
+      return session.metadata!;
+    };
+    const at = (min: number) => new Date(START + min * MIN).toISOString();
+
+    it.each(['public', 'in_camera'])('%s: taken over', async (visibility) => {
+      const m = await stopped(5, visibility);
+      expect(m.visibility!.current).toBe(visibility);
+      const list = m.visibility!.transitions;
+      expect(list).toHaveLength(visibility === 'public' ? 2 : 1);
+      expect(list.at(-1)).toMatchObject({ visibility, at: at(5) });
+      expect(await inbox()).toHaveLength(visibility === 'public' ? 1 : 0);
+    });
+
+    it('made after the stop: counts from the stop', async () => {
+      const m = await stopped(41, 'public');
+      expect(m.visibility!.changedAt).toBe(at(40));
+    });
+  });
+
   describe('a closing that never arrived', () => {
     const lost = async (recordPrivate = false) => {
       await report();
@@ -799,7 +833,9 @@ describe('switches of a device that numbers them', () => {
       expect(box.visibility).toBe('public');
       expect(await until()).toBe(at(13));
       const rows = (await notifier.list()).notifications as any[];
-      expect(rows.map((r) => r.dedupeKey)).toEqual(['bb:returned-on-box:s-1:2']);
+      expect(rows.map((r) => r.dedupeKey)).toEqual([
+        'bb:returned-on-box:s-1:2',
+      ]);
       expect(rows[0].body).toContain(`pressed in CivicPress at ${at(0)}`);
     });
 
@@ -874,7 +910,10 @@ describe('switches of a device that numbers them', () => {
         at: at(0),
         seenSeq: 0,
       };
-      await put({ unconfirmedCloses: undefined, visibilityPendingResume: kept });
+      await put({
+        unconfirmedCloses: undefined,
+        visibilityPendingResume: kept,
+      });
       on('in_camera', 3);
       on('public', 13);
       await reconnected(20);

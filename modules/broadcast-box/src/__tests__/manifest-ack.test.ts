@@ -394,7 +394,11 @@ describe('P1-D manifest ack over WS', () => {
       {
         success: true,
         clientMetadata: { isDevice: true },
-        deviceAuth: { deviceId: DEVICE, deviceUuid: 'uuid-1', organizationId: 'o' },
+        deviceAuth: {
+          deviceId: DEVICE,
+          deviceUuid: 'uuid-1',
+          organizationId: 'o',
+        },
       }
     );
     expect(sent).toHaveLength(1);
@@ -468,7 +472,9 @@ describe('P1-D idempotent apply and redaction', () => {
     expect(c.redaction_status).toBe('complete');
     expect(c.public_file).toBe('public-1');
     expect(c.redaction_attempts).toBe(1);
-    expect(rec.attachedFiles).toEqual([{ id: 'public-1', category: 'Recording' }]);
+    expect(rec.attachedFiles).toEqual([
+      { id: 'public-1', category: 'Recording' },
+    ]);
     expect(h.notifier.systemError).toHaveBeenCalledTimes(1);
     expect(h.notifier.systemError.mock.calls[0][0]).toMatchObject({
       dedupeKey: manifestChangedAfterRedactionKey(RECORD),
@@ -513,9 +519,15 @@ describe('P1-D fault injection: socket down when the upload completes', () => {
     const h = await makeHarness({ redaction_status: 'pending' });
     const media: MediaProcessor = {
       available: vi.fn(async () => true),
-      probe: vi.fn(async () => ({ durationS: 60, hasAudio: true, hasVideo: true })),
+      probe: vi.fn(async () => ({
+        durationS: 60,
+        hasAudio: true,
+        hasVideo: true,
+      })),
       copy: vi.fn(async (_i: string, out: string) => fs.writeFile(out, 'copy')),
-      blank: vi.fn(async (_i: string, out: string) => fs.writeFile(out, 'blank')),
+      blank: vi.fn(async (_i: string, out: string) =>
+        fs.writeFile(out, 'blank')
+      ),
       frameMaxLuma: vi.fn(async () => 16),
       meanVolumeDb: vi.fn(async () => -91),
     };
@@ -573,7 +585,9 @@ describe('P1-D HTTP fallback route', () => {
   beforeEach(async () => {
     authenticated = true;
     h = await makeHarness({});
-    fallthrough = vi.fn((_req, res) => res.status(418).json({ operator: true }));
+    fallthrough = vi.fn((_req, res) =>
+      res.status(418).json({ operator: true })
+    );
     const app = express();
     app.use(express.json());
     app.use(
@@ -591,7 +605,11 @@ describe('P1-D HTTP fallback route', () => {
             });
             return;
           }
-          req.device = { deviceId: DEVICE, deviceUuid: 'uuid-1', organizationId: 'o' };
+          req.device = {
+            deviceId: DEVICE,
+            deviceUuid: 'uuid-1',
+            organizationId: 'o',
+          };
           next();
         },
         logger
@@ -621,7 +639,11 @@ describe('P1-D HTTP fallback route', () => {
     expect(r1.status).toBe(200);
     expect(await r1.json()).toEqual({
       success: true,
-      data: { status: 'applied', digest: p.digest, server_time: expect.any(String) },
+      data: {
+        status: 'applied',
+        digest: p.digest,
+        server_time: expect.any(String),
+      },
     });
     // The same manifest over WS afterwards is a duplicate.
     await h.send(signedPayload({ segments: SEGMENTS }, Date.now() + 500));
@@ -652,9 +674,9 @@ describe('P1-D HTTP fallback route', () => {
     const stale = await r.json();
     expect(stale.error.code).toBe('ERR_SIGNATURE_STALE');
     // Over HTTP the nack is the device's only clock while the WS is down.
-    expect(Math.abs(Date.parse(stale.error.server_time) - Date.now())).toBeLessThan(
-      5_000
-    );
+    expect(
+      Math.abs(Date.parse(stale.error.server_time) - Date.now())
+    ).toBeLessThan(5_000);
 
     r = await post(RECORD, { ...signedPayload(capture), signature: 'AAAA' });
     expect(r.status).toBe(422);
@@ -717,7 +739,11 @@ describe('processSessionManifest', () => {
       DEVICE,
       { deviceManager: { getDevice: vi.fn() } as any }
     );
-    expect(out).toMatchObject({ ok: false, code: 'ERR_TRANSIENT', retryable: true });
+    expect(out).toMatchObject({
+      ok: false,
+      code: 'ERR_TRANSIENT',
+      retryable: true,
+    });
   });
 
   it('an invalid device digest is ignored: the server digest is echoed', async () => {
@@ -833,18 +859,21 @@ describe('a manifest and a manual publish', () => {
         },
       ],
     ],
-  ])('publish is refused with %s and changes nothing', async (code, segments, sessions) => {
-    const h = await makeHarness({
-      redaction_status: 'awaiting_visibility',
-      duration_s: 60,
-      ...(segments ? { segments } : {}),
-    });
-    h.sessions = sessions;
-    await expect(
-      h.controller.overrideRedaction(RECORD, 'publish_public', 'clerk')
-    ).rejects.toMatchObject({ name: 'PublishRefusedError', code });
-    expect(h.records.writes).toBe(0);
-  });
+  ])(
+    'publish is refused with %s and changes nothing',
+    async (code, segments, sessions) => {
+      const h = await makeHarness({
+        redaction_status: 'awaiting_visibility',
+        duration_s: 60,
+        ...(segments ? { segments } : {}),
+      });
+      h.sessions = sessions;
+      await expect(
+        h.controller.overrideRedaction(RECORD, 'publish_public', 'clerk')
+      ).rejects.toMatchObject({ name: 'PublishRefusedError', code });
+      expect(h.records.writes).toBe(0);
+    }
+  );
 
   it('publish refuses when the closed manifest arrives just before the write', async () => {
     const h = await makeHarness({ redaction_status: 'awaiting_visibility' });
@@ -998,8 +1027,11 @@ describe('a manifest and a manual publish', () => {
       { start: 60, end: 120, visibility: 'in_camera' },
     ];
     /** The capture block the firmware sends: no start or end time. */
-    const manifest = (av_file: string, segments: unknown[], duration_s: number) =>
-      signedPayload({ device: DEVICE, av_file, duration_s, segments });
+    const manifest = (
+      av_file: string,
+      segments: unknown[],
+      duration_s: number
+    ) => signedPayload({ device: DEVICE, av_file, duration_s, segments });
     const first = manifest('raw-1', SEGMENTS, 60);
     const second = manifest(RAW_2, PART_2, 120);
 
@@ -1048,7 +1080,10 @@ describe('a manifest and a manual publish', () => {
       'its manifest with %s leaves the transcript of the earlier one alone',
       async (_w, segments) => {
         for (const transcript_av_file of ['raw-1', undefined]) {
-          const t = await twoSessions({ ...EARLIER_PUBLIC, transcript_av_file });
+          const t = await twoSessions({
+            ...EARLIER_PUBLIC,
+            transcript_av_file,
+          });
           Object.assign(t.rec.metadata, reviewed());
           await t.link();
           expect(t.capture().transcript_av_file).toBe('raw-1');
@@ -1101,7 +1136,11 @@ describe('a manifest and a manual publish', () => {
       expect(earlier()).toMatchObject({ published_by_hand_at: 'then' });
       expect(t.rec.attachedFiles).toHaveLength(2);
       await t.h.send(
-        manifest('raw-1', [...OPEN, { start: 60, end: 90, visibility: 'in_camera' }], 90)
+        manifest(
+          'raw-1',
+          [...OPEN, { start: 60, end: 90, visibility: 'in_camera' }],
+          90
+        )
       );
       expect(t.rec.attachedFiles).toEqual([{ id: 'agenda' }]);
       expect(earlier().public_file).toBeUndefined();
@@ -1383,7 +1422,10 @@ describe('a manifest that hides time already public', () => {
         body: expect.not.stringContaining('new manual publish'),
       })
     );
-    const again = await publishedByTheWorker({ all_public: true, segments: [] });
+    const again = await publishedByTheWorker({
+      all_public: true,
+      segments: [],
+    });
     await again.h.send(
       signedPayload({
         duration_s: 90,
@@ -1479,23 +1521,41 @@ describe('a closed part recorded privately', () => {
       ],
     ],
     ['nothing of it', [range(0, 50, 'public')]],
-  ])('a manifest that closes %s is held, with an alert', async (_w, segments) => {
-    const t = await held();
-    await t.send({ segments });
-    expect(t.capture().segments).toEqual([]);
-    expect(resolveVisibility(t.capture()).kind).toBe('hold');
-    expect(t.keys()).toEqual([UNCLEAR]);
-    // The record still says that there was a closed part.
-    expect(t.capture().gaps).toEqual([entry(10, 31, true)]);
-    await expect(
-      t.h.controller.overrideRedaction(RECORD, 'publish_public', 'clerk')
-    ).rejects.toMatchObject({ code: 'CLOSED_PART_UNKNOWN' });
-    await t.send({ segments });
-    expect(lastFrame(t.h).payload.status).toBe('duplicate');
-    expect(t.keys()).toEqual([UNCLEAR]);
-    // A corrected manifest still ends it.
-    await t.send({ segments: right });
-    expect(resolveVisibility(t.capture()).kind).toBe('partial');
+  ])(
+    'a manifest that closes %s is held, with an alert',
+    async (_w, segments) => {
+      const t = await held();
+      await t.send({ segments });
+      expect(t.capture().segments).toEqual([]);
+      expect(resolveVisibility(t.capture()).kind).toBe('hold');
+      expect(t.keys()).toEqual([UNCLEAR]);
+      // The record still says that there was a closed part.
+      expect(t.capture().gaps).toEqual([entry(10, 31, true)]);
+      await expect(
+        t.h.controller.overrideRedaction(RECORD, 'publish_public', 'clerk')
+      ).rejects.toMatchObject({ code: 'CLOSED_PART_UNKNOWN' });
+      await t.send({ segments });
+      expect(lastFrame(t.h).payload.status).toBe('duplicate');
+      expect(t.keys()).toEqual([UNCLEAR]);
+      // A corrected manifest still ends it.
+      await t.send({ segments: right });
+      expect(resolveVisibility(t.capture()).kind).toBe('partial');
+    }
+  );
+
+  it('returned on the box without a link: published when its clock is sure', async () => {
+    for (const clock_sure of [true, false]) {
+      const t = await held();
+      const { visibility } = t.h.sessions[0].metadata;
+      visibility.transitions.pop();
+      visibility.current = 'in_camera';
+      await t.send({
+        segments: right,
+        gaps: [{ ...entry(10, 31, true), at: 600, clock_sure }],
+      });
+      expect(t.capture().segments).toEqual(clock_sure ? right : []);
+      expect(t.keys()).toEqual(clock_sure ? [] : [UNCLEAR]);
+    }
   });
 
   it('a box that does not trust its clock: held, told, its times are ours', async () => {

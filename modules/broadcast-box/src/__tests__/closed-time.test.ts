@@ -482,6 +482,24 @@ describe('private recordings the declared segments do not account for', () => {
     );
   });
 
+  it('a return only the device knows of ends them, when its clock is sure', () => {
+    const segments = [pub(0, 10), cam(10, 15), pub(15, 90)];
+    const entry = (over = {}) => ({
+      gaps: [gap(10.02, 15, { recorded: true, ...over })],
+    });
+    expect(missing([[10]], segments, entry())).toBe(0);
+    // Declared shorter than the device itself says.
+    const cut = [pub(0, 10), cam(10, 10.02), pub(10.02, 90)];
+    expect(missing([[10]], cut, entry())).toBeGreaterThan(4 * MIN);
+    for (const other of [
+      { clock_sure: false },
+      { recorded: false, wall_end: at(10.5 * MIN) },
+      { wall_start: at(9 * MIN) },
+    ]) {
+      expect(missing([[10]], segments, entry(other))).toBeGreaterThan(70 * MIN);
+    }
+  });
+
   it('are found when a clock that went back moved the closed part away', () => {
     // A restart at 30; the box declares a moment instead of 10 to 31.
     const resumes = [

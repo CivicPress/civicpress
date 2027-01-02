@@ -2211,7 +2211,8 @@ export class SessionController {
   /**
    * Take over what the device says of a session it runs or holds: its latest
    * switch, whoever made it, and what it records. Nothing for an older device
-   * (no `switch`). Returns the session as it is now. Never throws.
+   * (no `switch`). Of a session that is stopping, only a newer switch. Returns
+   * the session as it is now. Never throws.
    */
   private async followDevice(
     session: BroadcastSession,
@@ -2239,8 +2240,18 @@ export class SessionController {
       let ended: string | undefined;
       const updated = await withSessionLock(session.id, async () => {
         const fresh = await this.sessionModel.getById(session.id);
-        if (!fresh || fresh.status !== 'recording') return fresh;
+        if (!fresh) return fresh;
         const before = fresh.metadata ?? {};
+        if (fresh.status === 'stopping') {
+          // Made while there was no link, before the stop.
+          if (sw.seq <= (before.switchSeq ?? 0)) return fresh;
+          followed = true;
+          const atMs = Math.min(sw.atMs, fresh.stoppedAt?.getTime() ?? sw.atMs);
+          return this.sessionModel.update(session.id, {
+            metadata: followSwitch(before, { ...sw, atMs }, said.recordPrivate),
+          });
+        }
+        if (fresh.status !== 'recording') return fresh;
         let metadata: SessionMetadata = { ...before };
         const current = metadata.visibility?.current ?? 'public';
         const open = openClose(metadata);
@@ -2503,10 +2514,7 @@ export class SessionController {
     }
     const pressedAt = open.lastPressAt ?? open.at;
     const returned = lost && closedAndReturned(open, sw);
-    if (
-      !returned &&
-      report.now - Date.parse(pressedAt) <= CLOSE_RESEND_MS
-    ) {
+    if (!returned && report.now - Date.parse(pressedAt) <= CLOSE_RESEND_MS) {
       // Not awaited: the ack arrives on the socket this report came from.
       void this.setSessionVisibility(id, 'in_camera', undefined, {
         resend: true,
@@ -3108,6 +3116,20 @@ export class SessionController {
       interrupted.push(session);
     }
 
+    const running = report.sessionId
+      ? await this.sessionModel.getById(report.sessionId)
+      : null;
+    if (
+      running?.status === 'stopping' &&
+      running.deviceId === (device?.id ?? deviceId)
+    ) {
+      await this.followDevice(running, {
+        block: report.session,
+        held: false,
+        clientId: report.clientId,
+        now,
+      });
+    }
     await this.reconcileStoppedSessions(device?.id ?? deviceId, report, now);
 
     const devId = device?.id ?? deviceId;
@@ -5004,7 +5026,8 @@ export class SessionController {
         named ?? (sessions.length > 1 ? UNNAMED_RECORDING : null);
     }
     const gaps = deviceGaps(capture.gaps);
-    const mine = owner ?? (ofRecording.length === 1 ? ofRecording[0] : undefined);
+    const mine =
+      owner ?? (ofRecording.length === 1 ? ofRecording[0] : undefined);
     const unclear = closedPartUnclear(overlay, gaps, mine, ofRecording);
     // No position can be relied on: nothing is published from this.
     if (unclear) overlay.segments = [];

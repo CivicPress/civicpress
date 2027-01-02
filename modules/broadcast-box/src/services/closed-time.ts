@@ -439,7 +439,21 @@ export function missingPrivateTime(
       from ??= at;
     }
   }
-  if (from !== null) inPrivate.push({ start: from, end: endMs });
+  if (from !== null) {
+    // No return known here: made on the device without a link, perhaps. Its
+    // list shows it, when it is sure of its clock.
+    const closedAt = from;
+    const returned = gaps
+      .filter(
+        (g) =>
+          g.clock_sure &&
+          g.recorded &&
+          Math.abs(Date.parse(g.wall_start) - closedAt) <= CLOSE_MARGIN_S * 1000
+      )
+      .map((g) => Date.parse(g.wall_end));
+    const end = returned.length ? Math.max(...returned) : endMs;
+    inPrivate.push({ start: closedAt, end: Math.min(end, endMs) });
+  }
   if (inPrivate.length === 0) return 0;
 
   const unrecorded = unrecordedTime(
