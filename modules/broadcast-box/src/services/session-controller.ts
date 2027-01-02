@@ -4287,10 +4287,7 @@ export class SessionController {
     );
     const reconnected =
       state.unheard && clientId !== undefined && clientId !== state.clientId;
-    if (
-      !reconnected &&
-      now - state.lastSentAt < stopResendDelay(state.count)
-    ) {
+    if (!reconnected && now - state.lastSentAt < stopResendDelay(state.count)) {
       return;
     }
     const entry = state;
@@ -5279,7 +5276,11 @@ export class SessionController {
         civicpressSessionId,
         segments: capture.segments?.length ?? 0,
       });
-      await this.alertClosedOnRequest(civicpressSessionId, closedOnRequest);
+      await this.alertClosedOnRequest(
+        civicpressSessionId,
+        closedOnRequest,
+        overlay
+      );
       await this.alertClosedPartUnclear(record, unclear);
       return {
         status: 'applied',
@@ -5498,7 +5499,11 @@ export class SessionController {
     if (withdrawn) {
       await this.finishWithdrawal(civicpressSessionId, record.title, withdrawn);
     }
-    await this.alertClosedOnRequest(civicpressSessionId, closedOnRequest);
+    await this.alertClosedOnRequest(
+      civicpressSessionId,
+      closedOnRequest,
+      overlay
+    );
     if (!ofOther) await this.alertClosedPartUnclear(record, unclear);
     if (ofOther) {
       coreWarn('Manifest of another recording than the current one', {
@@ -5772,16 +5777,21 @@ export class SessionController {
 
   private async alertClosedOnRequest(
     recordId: string,
-    windows: TimeRange[]
+    windows: TimeRange[],
+    /** The declaration with them closed. */
+    declared: Record<string, unknown>
   ): Promise<void> {
     if (windows.length === 0) return;
+    const { segments, duration_s } = declared as SessionCapture;
+    const nothingPublic =
+      resolveVisibility({ segments, duration_s }).kind === 'none_public';
     coreWarn('Part of a recording is kept closed: asked for, not confirmed', {
       operation: 'broadcast-box:session:closed-on-request',
       recordId,
       windows,
     });
     await this.alerts
-      ?.closedOnRequest?.({ recordId, windows })
+      ?.closedOnRequest?.({ recordId, windows, nothingPublic })
       .catch(() => null);
   }
 

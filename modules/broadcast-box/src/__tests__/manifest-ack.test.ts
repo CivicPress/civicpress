@@ -1625,6 +1625,28 @@ describe('a switch to in camera that was never confirmed', () => {
     segments: [{ start: 0, end: 600, visibility: 'public' }],
   };
 
+  it('says that nothing is public when no public part is left', async () => {
+    const h = await makeHarness({ redaction_status: 'pending' });
+    h.sessions = [
+      session({
+        unconfirmedCloses: [
+          {
+            at: new Date(T0 + 3_000).toISOString(),
+            until: new Date(T0 + 597_000).toISOString(),
+          },
+        ],
+      }),
+    ];
+    await h.send(signedPayload(allPublic));
+    expect(h.records.byId.get(RECORD).metadata.capture.segments).toEqual([
+      { start: 0, end: 600, visibility: 'in_camera' },
+    ]);
+    const [told] = h.notifier.systemError.mock.calls[0];
+    expect(told.title).toBe(`Nothing of this recording is public: ${RECORD}`);
+    expect(told.body).toContain('nothing of this recording is public');
+    expect(told.body).not.toContain('left out of');
+  });
+
   it('closes the recording from the press to the confirmed return, and says so', async () => {
     const h = await makeHarness({ redaction_status: 'pending' });
     h.sessions = [
@@ -1648,6 +1670,7 @@ describe('a switch to in camera that was never confirmed', () => {
       expect.objectContaining({
         dedupeKey: `bb:closed-on-request:${RECORD}`,
         severity: 'warning',
+        title: `Part of a recording kept closed: ${RECORD}`,
         body: expect.stringContaining('0:03:15 to 0:06:45'),
       })
     );

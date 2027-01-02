@@ -533,10 +533,12 @@ export class BroadcastBoxAlerts {
   /**
    * Parts of a recording are kept closed because the operator asked for it
    * and the device never confirmed: public time may be hidden with them.
+   * `nothingPublic`: with them closed, no public part is left.
    */
   closedOnRequest(input: {
     recordId: string;
     windows: Array<{ start: number; end: number }>;
+    nothingPublic?: boolean;
   }): Promise<number | null> {
     const clock = (s: number) => {
       const t = Math.round(s);
@@ -548,12 +550,18 @@ export class BroadcastBoxAlerts {
       .map((w) => `${clock(w.start)} to ${clock(w.end)}`)
       .join(', ');
     return this.raise({
-      title: `Part of a recording kept closed: ${input.recordId}`,
+      title: input.nothingPublic
+        ? `Nothing of this recording is public: ${input.recordId}`
+        : `Part of a recording kept closed: ${input.recordId}`,
       body:
         `The switch to in camera was asked for, but the device did not ` +
         `confirm it at the time, and its description of the recording calls ` +
         `this part public: ${parts}. CivicPress treats it as closed until ` +
-        `the confirmed return to public. It is left out of the public video and transcript. ` +
+        `the confirmed return to public. ` +
+        (input.nothingPublic
+          ? `With it closed, no public part is left: nothing of this ` +
+            `recording is public, and no public video or transcript is made. `
+          : `It is left out of the public video and transcript. `) +
         `The times are estimated on the safe side, so some public minutes may ` +
         `be hidden too; the original recording is complete.`,
       data: { recordId: input.recordId, windows: input.windows },
