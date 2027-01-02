@@ -3756,7 +3756,10 @@ export class SessionController {
         }
       }
       // Known only of a device that can leave a closed part unrecorded.
+      // Its own `resumed` alert means that it records again: closed here only
+      // until a report tells of the return made on the device.
       notRecorded =
+        input.source === 'ack' &&
         metadata.visibility?.current === 'in_camera' &&
         metadata.visibility.recordPrivate === false;
       if (

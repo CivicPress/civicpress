@@ -1097,6 +1097,17 @@ describe('switches of a device that numbers them', () => {
       );
     });
 
+    it('returned on the box meanwhile: its own alert comes before the switch', async () => {
+      await close();
+      box.switchTo('public', 'box');
+      await controller.noteDeviceResumed(DEVICE, ID, { detail: 'gap 9 s' });
+      await report(Date.now(), { clientId: 'c2' });
+      expect(await title('recording-resumed')).toBe(
+        'Recording resumed after a device restart: Council'
+      );
+      expect((await meta()).visibility?.current).toBe('public');
+    });
+
     it('a report that does not say whether it was public: resumed closed, with an alert', async () => {
       box.older = true;
       box.held = true;
