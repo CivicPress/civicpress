@@ -14,6 +14,8 @@ const NO_SITE = 'box.invalid';
 
 const SUBJECT_ALT_NAME = '551d11'; // 2.5.29.17
 const NAME_CONSTRAINTS = '551d1e'; // 2.5.29.30
+const EXTENDED_KEY_USAGE = '551d25'; // 2.5.29.37
+const SERVER_AUTH = '2b06010505070301'; // 1.3.6.1.5.5.7.3.1
 
 interface Der {
   tag: number;
@@ -104,7 +106,12 @@ function permittedAddresses(value: Buffer): string[] {
   return out;
 }
 
-/** Limited to its own addresses, `address` among them? */
+/** For web servers and nothing else: no software, e-mail or persons? */
+function onlyServers(value: Buffer): boolean {
+  return only(only(value, 0x30), 0x06).toString('hex') === SERVER_AUTH;
+}
+
+/** Limited to its own addresses, `address` among them, as a web server? */
 export function isLimitedToBox(
   cert: X509Certificate,
   address: string
@@ -117,7 +124,9 @@ export function isLimitedToBox(
     const extensions = extensionsOf(cert.raw);
     const constraints = extensions.get(NAME_CONSTRAINTS);
     const names = extensions.get(SUBJECT_ALT_NAME);
-    if (!constraints?.critical || !names) return false;
+    const usage = extensions.get(EXTENDED_KEY_USAGE);
+    if (!constraints?.critical || !names || !usage) return false;
+    if (!onlyServers(usage.value)) return false;
     const own = ownAddresses(names.value);
     const permitted = permittedAddresses(constraints.value);
     return (

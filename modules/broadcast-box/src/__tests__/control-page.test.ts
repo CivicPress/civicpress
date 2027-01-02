@@ -72,8 +72,14 @@ const SAN = 'subjectAltName=IP:127.0.0.1';
 const LIMITED =
   'nameConstraints=critical,permitted;IP:127.0.0.1/255.255.255.255,permitted;DNS:box.invalid';
 
+const SERVER = 'extendedKeyUsage=serverAuth';
+
 /** A self-signed certificate; by default as a box on 127.0.0.1 makes it. */
-function certificate(name: string, extensions = [SAN, LIMITED], days = 820) {
+function certificate(
+  name: string,
+  extensions = [SAN, LIMITED, SERVER],
+  days = 820
+) {
   const [key, crt] = [join(dir, `${name}.key`), join(dir, `${name}.pem`)];
   execFileSync(
     'openssl',
@@ -194,10 +200,10 @@ describe('the certificate', () => {
   const noSite = 'permitted;DNS:box.invalid';
   const own = 'permitted;IP:127.0.0.1/255.255.255.255';
   it.each([
-    ['no limits', [SAN], 820],
+    ['no limits', [SAN, SERVER], 820],
     [
       'limits that may be ignored',
-      [SAN, LIMITED.replace('critical,', '')],
+      [SAN, LIMITED.replace('critical,', ''), SERVER],
       820,
     ],
     [
@@ -205,23 +211,36 @@ describe('the certificate', () => {
       [
         SAN,
         `nameConstraints=critical,permitted;IP:127.0.0.0/255.0.0.0,${noSite}`,
+        SERVER,
       ],
       820,
     ],
     [
       'another address',
-      [SAN, `${LIMITED},permitted;IP:192.0.2.1/255.255.255.255`],
+      [SAN, `${LIMITED},permitted;IP:192.0.2.1/255.255.255.255`, SERVER],
       820,
     ],
-    ['names not shut out', [SAN, `nameConstraints=critical,${own}`], 820],
-    ['another site', [SAN, `${LIMITED},permitted;DNS:example.org`], 820],
+    [
+      'names not shut out',
+      [SAN, `nameConstraints=critical,${own}`, SERVER],
+      820,
+    ],
+    [
+      'another site',
+      [SAN, `${LIMITED},permitted;DNS:example.org`, SERVER],
+      820,
+    ],
     [
       'only an exclusion',
-      [SAN, 'nameConstraints=critical,excluded;DNS:example.org'],
+      [SAN, 'nameConstraints=critical,excluded;DNS:example.org', SERVER],
       820,
     ],
-    ['a name of its own', [`${SAN},DNS:example.org`, LIMITED], 820],
-    ['too long a life', [SAN, LIMITED], 900],
+    ['a name of its own', [`${SAN},DNS:example.org`, LIMITED, SERVER], 820],
+    ['too long a life', [SAN, LIMITED, SERVER], 900],
+    ['no stated use', [SAN, LIMITED], 820],
+    ['a second use', [SAN, LIMITED, `${SERVER},codeSigning`], 820],
+    ['another use', [SAN, LIMITED, 'extendedKeyUsage=emailProtection'], 820],
+    ['any use', [SAN, LIMITED, 'extendedKeyUsage=anyExtendedKeyUsage'], 820],
   ])('with %s is refused', (_what, extensions, days) => {
     const { crt } = certificate('other', extensions, days);
     const made = new X509Certificate(readFileSync(crt));
