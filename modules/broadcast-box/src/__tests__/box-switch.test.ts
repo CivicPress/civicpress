@@ -980,13 +980,49 @@ describe('switches of a device that numbers them', () => {
       );
       await report(pressed + 50_000, { clientId: 'c2' });
       expect(box.commands).toHaveLength(1);
+      await notAppliedAndForgotten(pressed + 10 * MIN);
     });
+
+    /** Shown until the next switch; a later restart does not open the room. */
+    const notAppliedAndForgotten = async (later: number) => {
+      box.offline = false;
+      expect(await title('not-applied')).toBe(
+        'Return to public was NOT applied after a device restart — the session is still closed: Council'
+      );
+      expect(await meta()).toMatchObject({
+        visibilityMismatch: { returnNotApplied: true },
+      });
+      vi.setSystemTime(later);
+      expect(await resumed(later)).toMatchObject({ visibility: 'in_camera' });
+      expect(box.visibility).toBe('in_camera');
+      const m = await meta();
+      expect(m.visibility?.current).toBe('in_camera');
+      expect(m.visibilityPendingResume).toBeUndefined();
+      expect(m.visibilityMismatch?.returnNotApplied).toBe(true);
+      await open();
+      expect(await meta()).toMatchObject({ visibility: { current: 'public' } });
+      expect((await meta()).visibilityMismatch).toBeUndefined();
+    };
 
     it('too long ago: nothing is sent, a person is told', async () => {
       const pressed = await resumedUnheard();
       await report(pressed + 5 * MIN, { clientId: 'c2' });
       expect(box.commands).toEqual([]);
       expect(await inbox()).toContain('bb:visibility-not-applied:s-1');
+      await report(pressed + 6 * MIN, { clientId: 'c2' });
+      await notAppliedAndForgotten(pressed + 40 * MIN);
+    });
+
+    it('sent, and CivicPress stopped before the answer: not applied either', async () => {
+      const pressed = await resumedUnheard();
+      const kept = (await meta()).visibilityPendingResume!;
+      await put({
+        visibilityPendingResume: { ...kept, sentAt: kept.at },
+      });
+      boot();
+      vi.setSystemTime(pressed + 10 * MIN);
+      await resumed(pressed + 10 * MIN);
+      await notAppliedAndForgotten(pressed + 20 * MIN);
     });
 
     it('closed again on the box since: nothing is sent', async () => {

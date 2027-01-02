@@ -2319,7 +2319,25 @@ export class SessionController {
       });
       if (followed) await this.announceSwitch(session, sw, ended);
       if (!updated) return session;
-      if (report.held) return updated;
+      if (report.held) {
+        const kept = updated.metadata?.visibilityPendingResume;
+        if (
+          updated.status !== 'recording' ||
+          kept?.visibility !== 'public' ||
+          !kept.sentAt ||
+          this.switching.has(session.id)
+        ) {
+          return updated;
+        }
+        // Sent once before, and nobody knows what became of it.
+        await this.flagVisibilityNotApplied(
+          updated,
+          kept,
+          'in_camera',
+          'the device restarted again'
+        );
+        return (await this.sessionModel.getById(session.id)) ?? updated;
+      }
       await this.sendKeptReturn(updated, sw, report.now);
       return await this.settleLostClose(
         updated,
@@ -2413,7 +2431,7 @@ export class SessionController {
     if (now - Date.parse(kept.at) > CLOSE_RESEND_MS) {
       await this.flagVisibilityNotApplied(
         session,
-        'public',
+        kept,
         'in_camera',
         'it was asked for too long ago'
       );
@@ -3665,7 +3683,12 @@ export class SessionController {
           if (said.seq !== undefined) metadata.switchSeq = said.seq;
           this.applyRecordingAck(fresh, metadata, said, input.ack, at);
         }
-        delete metadata.visibilityMismatch;
+        if (
+          input.visibility === 'public' ||
+          !metadata.visibilityMismatch?.returnNotApplied
+        ) {
+          delete metadata.visibilityMismatch;
+        }
         this.visibilityDisagreesSince.delete(session.id);
         if (kept && kept.visibility !== input.visibility) {
           // Kept until the device confirms it (set_visibility below).
@@ -3784,12 +3807,7 @@ export class SessionController {
         !(error instanceof SessionLostOnDeviceError) &&
         !(error instanceof SwitchRefusedError)
       ) {
-        await this.flagVisibilityNotApplied(
-          session,
-          kept.visibility,
-          recording,
-          message
-        );
+        await this.flagVisibilityNotApplied(session, kept, recording, message);
       }
     }
   }
@@ -3800,25 +3818,36 @@ export class SessionController {
    * `bb:visibility-not-applied:<id>`; `visibilityPendingResume` stays until
    * the device confirms a switch, and `visibilityMismatch` is set so the
    * reconcile path (which compares with the pending switch) keeps it
+   * visible. A return to public does not stay: a later resume must not open
+   * what was declared closed. `visibilityMismatch.returnNotApplied` keeps it
    * visible. Never throws.
    */
   private async flagVisibilityNotApplied(
     session: BroadcastSession,
-    requested: SessionVisibility,
+    kept: NonNullable<SessionMetadata['visibilityPendingResume']>,
     recording: SessionVisibility,
     error: string
   ): Promise<void> {
     const since = new Date().toISOString();
+    const requested = kept.visibility;
+    const keptAt = kept.at;
+    const reopening = requested === 'public';
     try {
       await withSessionLock(session.id, async () => {
         const fresh = await this.sessionModel.getById(session.id);
         if (!fresh) return;
-        await this.sessionModel.update(session.id, {
-          metadata: {
-            ...(fresh.metadata ?? {}),
-            visibilityMismatch: { deviceReports: recording, since },
+        const metadata: SessionMetadata = {
+          ...fresh.metadata,
+          visibilityMismatch: {
+            deviceReports: recording,
+            since,
+            ...(reopening ? { returnNotApplied: true } : {}),
           },
-        });
+        };
+        if (reopening && metadata.visibilityPendingResume?.at === keptAt) {
+          delete metadata.visibilityPendingResume;
+        }
+        await this.sessionModel.update(session.id, { metadata });
       });
       await this.deviceEventModel.create({
         id: uuidv4(),
@@ -3833,16 +3862,21 @@ export class SessionController {
         error: e instanceof Error ? e.message : String(e),
       });
     }
-    const asked = requested === 'in_camera' ? 'IN CAMERA' : 'public';
     await this.alerts?.raise({
-      title:
-        `Requested visibility (${asked}) was NOT applied after a device ` +
-        `restart — the recording may be public: ${labelOf(session)}`,
-      body:
-        `The switch to ${asked} asked for while the device was restarting ` +
-        `could not be applied after the recording resumed (${error}). The ` +
-        `device is recording ${recording === 'in_camera' ? 'in camera' : 'IN PUBLIC'}. ` +
-        `Switch the visibility again and check that the device confirms it.`,
+      title: reopening
+        ? `Return to public was NOT applied after a device restart — the ` +
+          `session is still closed: ${labelOf(session)}`
+        : `Requested visibility (IN CAMERA) was NOT applied after a device ` +
+          `restart — the recording may be public: ${labelOf(session)}`,
+      body: reopening
+        ? `The return to public asked for while the device was restarting ` +
+          `could not be applied (${error}). The session is still closed, and ` +
+          `the return is not tried again. If the meeting is public, press ` +
+          `Return to public again and check that the device confirms it.`
+        : `The switch to IN CAMERA asked for while the device was restarting ` +
+          `could not be applied after the recording resumed (${error}). The ` +
+          `device is recording ${recording === 'in_camera' ? 'in camera' : 'IN PUBLIC'}. ` +
+          `Switch the visibility again and check that the device confirms it.`,
       data: {
         sessionId: session.id,
         deviceId: session.deviceId,
@@ -4519,6 +4553,8 @@ export class SessionController {
 
     if (reported === recorded) {
       this.visibilityDisagreesSince.delete(session.id);
+      // A return that failed: shown until the next switch.
+      if (flagged?.returnNotApplied && reported === 'in_camera') return;
       if (flagged) {
         await withSessionLock(session.id, async () => {
           const fresh =

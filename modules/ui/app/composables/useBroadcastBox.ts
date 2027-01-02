@@ -455,7 +455,12 @@ export interface BroadcastSession {
     /** The appliance restarted and holds the session since. */
     interruptedAt?: string;
     /** The device keeps reporting a different state than `visibility`. */
-    visibilityMismatch?: { deviceReports: SessionVisibility; since: string };
+    visibilityMismatch?: {
+      deviceReports: SessionVisibility;
+      since: string;
+      /** A return to public failed after a restart; still in camera. */
+      returnNotApplied?: true;
+    };
     /** In camera, and no proof yet that the live broadcast has ended. */
     broadcastEnding?: { since: string; alertedAt?: string };
     /** Switches to in camera that were not confirmed; closed from `at`. */

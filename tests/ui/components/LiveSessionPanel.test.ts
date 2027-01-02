@@ -218,6 +218,30 @@ describe('LiveSessionPanel', () => {
     ).toBe(false);
   });
 
+  it('a return to public that failed after a restart: says so, and that it is still closed', async () => {
+    list = [
+      {
+        ...inCamera,
+        metadata: {
+          ...inCamera.metadata,
+          visibilityMismatch: {
+            deviceReports: 'in_camera',
+            since: 'x',
+            returnNotApplied: true,
+          },
+        },
+      },
+    ];
+    const w = mountPanel();
+    await flushPromises();
+    expect(
+      w.find('[data-testid="live-visibility-not-applied"]').text()
+    ).toContain('settings.broadcastBox.live.pendingNotAppliedPublic');
+    expect(w.find('[data-testid="live-visibility-mismatch"]').exists()).toBe(
+      false
+    );
+  });
+
   it('keeps showing PUBLIC, with a standing warning, when the device does not confirm', async () => {
     onVisibility = () => Promise.reject(new Error('502'));
     const w = mountPanel();

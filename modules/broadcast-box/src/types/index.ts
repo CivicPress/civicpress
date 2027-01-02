@@ -385,9 +385,14 @@ export interface SessionMetadata {
    * about whether the session is public or in camera (two reports in a row,
    * so a report that crossed a switch in flight does not count). The device
    * is what actually records, so the operator must be told; cleared when the
-   * two agree again or a new switch is confirmed.
+   * two agree again or a new switch is confirmed. `returnNotApplied`: both are
+   * in camera, but a return to public was asked for and could not be applied.
    */
-  visibilityMismatch?: { deviceReports: SessionVisibility; since: string };
+  visibilityMismatch?: {
+    deviceReports: SessionVisibility;
+    since: string;
+    returnNotApplied?: true;
+  };
 
   /**
    * Set on a `stopping` session when the device no longer holds it and

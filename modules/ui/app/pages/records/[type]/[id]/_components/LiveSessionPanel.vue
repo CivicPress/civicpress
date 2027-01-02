@@ -145,14 +145,14 @@ const pendingResume = computed<SessionVisibility | null>(
 );
 // ... and it could not be applied after the resume: the device records with
 // the other visibility. Never quiet.
-const pendingNotApplied = computed<SessionVisibility | null>(() =>
-  pendingResume.value &&
-  session.value?.metadata?.visibilityMismatch &&
-  session.value.metadata.visibilityMismatch.deviceReports !==
-    pendingResume.value
-    ? pendingResume.value
-    : null
-);
+const pendingNotApplied = computed<SessionVisibility | null>(() => {
+  const mismatch = session.value?.metadata?.visibilityMismatch;
+  const pending = pendingResume.value;
+  if (pending) {
+    return mismatch && mismatch.deviceReports !== pending ? pending : null;
+  }
+  return mismatch?.returnNotApplied ? 'public' : null;
+});
 const deviceDisagrees = computed<SessionVisibility | null>(() => {
   const reported = session.value?.metadata?.visibilityMismatch?.deviceReports;
   return reported && reported !== visibility.value ? reported : null;
