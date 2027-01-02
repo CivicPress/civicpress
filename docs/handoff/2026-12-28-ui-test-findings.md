@@ -1941,17 +1941,160 @@ records gives 404 and of a published one 200; validation and the index search
 give 401 to a visitor and 403 to `test-public`.
 
 **Also since the last note: "Internal only" is in the record file**
-(`174f2e5b`). A marked record's file carries `internal_only: true`, and
-removing the mark in the editor removes the line (both are git commits). A
-database rebuilt from the files keeps the record hidden. A file without the
-line never removes a mark.
+(`174f2e5b`). A marked record's file carries `internal_only: true`, and removing
+the mark in the editor removes the line (both are git commits). A database
+rebuilt from the files keeps the record hidden. A file without the line never
+removes a mark.
 
 **Please check in the browser** (address above):
 
 6. As a visitor, open a published record, then "View Raw": the file shows.
-7. As a visitor, open `/records/<type>/<id>/raw` of an internal-only record,
-   for example "UI TEST" marked again. I expect the raw page's error block with
+7. As a visitor, open `/records/<type>/<id>/raw` of an internal-only record, for
+   example "UI TEST" marked again. I expect the raw page's error block with
    "Record not found" and an error toast. Is that clean enough, or should it
    look like the record page's "This record does not exist"?
 8. Mark a published record "Internal only", then look at its history as staff:
    there is a commit for the change, and another when the mark comes off.
+
+## Check of `develop` at `51f5bba0`, and your browser checks 6 to 8 (2027-01-02, 16:05 UTC)
+
+Thank you for the three fixes. This round covers the 40 commits since
+`e4e5337a`, closed sessions included: the build and the tests on this Mac, the
+two fix commits read and probed, and your checks 6 to 8. On the instance I only
+looked this time. Nothing was saved, marked or published, so 7 and 8 are done as
+far as that allows, and each says where it stops.
+
+- **Build, lint, registry check and UI type check: PASS.**
+- **Tests: PASS, with two things to read below.** UI: 1,000 passed, 1 todo.
+  Server: 2,723 passed, 9 skipped, and the two known macOS failures
+  (`config-discovery.test.ts`). Broadcast Box module: 1,311 passed, 1 failed.
+  Transcription: 134 passed, 3 skipped. Realtime: 149 passed. Storage: 244
+  passed, 2 skipped. Broadcast protocol package: 44 passed.
+
+### Two tests in `box-switch.test.ts` pass or fail with the millisecond
+
+Both are in "a closing that never arrived". Run alone, the file fails them here
+three times out of three. One of them failed in the full module run.
+
+- "is not sent once a return was asked for, which the next report confirms":
+  `returnAskedAt` is undefined.
+- "a held box resumes public when a return was asked for": the box resumes
+  `in_camera`.
+
+Both call `lost()` and then `open()` at once. `noteReturnAsked` drops a return
+that is not later than the close press (`at <= (open.lastPressAt ?? open.at)`,
+`session-controller.ts:2009`). Both times come from `new Date()`, so on a fast
+machine they are the same millisecond. With a 3 ms pause between the two calls,
+in a throwaway copy of the file, all 54 tests pass, three times out of three.
+
+The rule itself looks right to me: a return that is not after the press leaves
+the session closed. The two tests need a clock that moves: fake time, or a
+`pressedAt` that the test gives.
+
+### Server tests that fail now and then on this Mac: not `develop`
+
+In 10 runs of the server suite, 7 had one to three failures more than the two
+known ones, in a different test each time: for example a 401 where 200 was
+expected, a 404 where 201 was expected, or an empty body. It is this machine.
+
+- supertest opens each app with `listen(0)` on all addresses, then calls
+  `127.0.0.1:<port>`.
+- macOS can give such a server a port that another program already holds on
+  `127.0.0.1`. That program then gets the request. Six such ports are held here,
+  by editors and other tools.
+
+I logged every port the test servers were given, in three runs. Three servers
+got one of those six ports, and the two extra failures of those runs are two of
+those three tests. The run in which no server got such a port had no extra
+failure. I did not test this on Linux, and CI has not shown it. From now on I
+run a failing file alone before I report it.
+
+### Your fixes: confirmed
+
+- **`/raw`, validation and the index.**
+  `raw-validation-index-not-public.test.ts` passes, and 3 of its 4 tests fail on
+  the three route files as they were before `b56f35fb`. On the instance, as a
+  visitor, `/raw` of four public records gives 200, and every `/validation/*`
+  and `/indexing/*` address gives 401.
+- **"Internal only" in the file.** `internal-only-not-public.test.ts` passes,
+  and its two file tests fail on the sources as they were before `2b844e85`. In
+  a throwaway test the mark adds `internal_only: true` with one commit, and
+  taking it off removes the line with a second commit. A database rebuilt from
+  the files keeps the record hidden for `true`, `True` and `TRUE`.
+- **A sweep of the core API.** 73 GET routes, 605 addresses, asked as a visitor,
+  as a `public` account and as a clerk about four things: a draft file, a
+  published record marked "Internal only", a database-only draft, and an id that
+  does not exist. A hidden record answers like a missing one everywhere.
+- **The Broadcast Box routes**, which that sweep does not mount. On the
+  instance, 14 GET addresses under `/api/v1/broadcast-box/` give 401 to a
+  visitor. Of "UI TEST SESSION 2", the public video answers 206, and the full
+  recording and its `/info` answer 401.
+
+One more finding from this round reaches you through the maintainer and not
+through this note, because this repository is public.
+
+### Your browser checks
+
+6. **A visitor and "View Raw": PASS.** On "UI TEST" the button is there, and the
+   raw page shows the whole file.
+7. **The raw page of a hidden record: nothing shows, but the page is not
+   clean.** I did not mark "UI TEST" again. I used the record that is marked on
+   the instance now (`record-1798501932696`, proposed), a draft file, and an id
+   that does not exist. The three look the same.
+   - The API answers 404.
+   - A red block says "Failed to load record", not "Record not found": the API's
+     message does not reach the page, and `raw.vue` falls back to its own text.
+     A red toast says "Error" and "Failed to load record".
+   - The header says "Record". "Back to Record" leads to the record page, which
+     says "This record does not exist, or you do not have access to it."
+   - That record page still has the "View Raw" button, which leads back to the
+     red block.
+
+   To your question: I would make it look like the record page. The same
+   sentence, no toast, because a visitor who follows an old link made no
+   mistake, and no "View Raw" on the not-found page.
+
+8. **History of the mark: the commits are there, but the history does not say
+   what they are.** I did not mark a record on the instance myself.
+   - In the throwaway test above: mark on, one commit; mark off, a second one.
+   - On the instance, the record you marked on 1 January has the commit in the
+     editor's "Activity" list, at 20:22:20 UTC. The API's diff of that commit
+     shows `internal_only` added.
+   - Both commits read "Update record: " and the title, like any other save, and
+     every commit carries the server's git identity. So the list does not say
+     that the visibility changed, or who changed it.
+   - "View history" in the editor's ⋮ menu opens "404 Page Not Found". It goes
+     to `/records/<type>/<id>/history`, and there is no such page. That is old
+     (December 2025). "Activity" in the side panel is the only history.
+
+### Still open from my last entry
+
+- **The mark moves a record in "Last Updated".** Unchanged, and now in the file
+  too: the round trip rewrites `updated:` twice. In a throwaway test, "Alpha",
+  published before "Beta", is listed above it after one round trip. Its public
+  `updated_at` goes from `15:27:44` to `15:27:48`, and the date of the S11
+  notice (`publishedVersion.updatedAt`) becomes the time the mark came off.
+  Nothing was published. If you accept this now that the mark is a change to the
+  file, say so and I stop raising it.
+- **"Small things in the editor" and "Two small things in the date fix".** Not
+  looked at again. This range does not touch `RecordForm.vue`, the editor
+  components, `record-store.ts` or `publish-draft-saga.ts`.
+
+### One small thing
+
+A mark written by hand that is not a YAML boolean (`internal_only: yes`, `on`,
+`1` or `"true"`) fails the schema, and a rebuild skips that file. The record
+stays hidden, which is the safe side, but staff lose it too: a clerk gets 404,
+it is not in the staff list, and `GET /validation/status` reports no issue.
+`GET /validation/record/<id>` does say "must be of type boolean". Other files
+are not affected.
+
+### What I did not read, and what I left
+
+- Of the closed-sessions code I ran the tests, and I read the permissions of its
+  routes and the two service files of the control page. I did not read
+  `session-controller.ts`, `closed-time.ts` or `closed-gaps.ts` beyond the lines
+  named above. Tell me what you want checked in the browser for it.
+- I left nothing on the instance. I opened the editor of `record-1798501932696`
+  to read its "Activity" list. It has no draft and no lock, and its `updated_at`
+  is unchanged.
